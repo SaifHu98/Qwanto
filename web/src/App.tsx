@@ -216,6 +216,28 @@ export default function App() {
     setError("")
     const controller = new AbortController()
     abortRef.current = controller
+    let pendingDelta = ""
+    let rafId: number | null = null
+    let firstTokenAt: number | null = null
+    let streamedChunks = 0
+    const flushPending = () => {
+      rafId = null
+      if (!pendingDelta) return
+      const chunk = pendingDelta
+      pendingDelta = ""
+      setMessages((current) => current.map((item) => item.id === assistant.id ? { ...item, content: item.content + chunk } : item))
+      if (firstTokenAt !== null) {
+        const elapsedSinceFirst = Math.max((performance.now() - firstTokenAt) / 1000, 0.001)
+        setSessionUsage((current) => ({
+          ...current,
+          completionTokens: streamedChunks,
+          elapsedMs: performance.now() - startedAt,
+          ttftMs: current.ttftMs ?? (firstTokenAt! - startedAt),
+          tokensPerSecond: streamedChunks / elapsedSinceFirst,
+          queueState: "streaming",
+        }))
+      }
+    }
     try {
       const result = await streamChat({
         baseUrl,
@@ -226,8 +248,23 @@ export default function App() {
         maxTokens: desktopShell ? profile.maxTokens : maxTokens,
         enableThinking: false,
         signal: controller.signal,
-        onDelta: (delta) => setMessages((current) => current.map((item) => item.id === assistant.id ? { ...item, content: item.content + delta } : item)),
+        onDelta: (delta) => {
+          if (firstTokenAt === null) firstTokenAt = performance.now()
+          streamedChunks += 1
+          pendingDelta += delta
+          if (rafId === null) {
+            if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+              rafId = window.requestAnimationFrame(flushPending)
+            } else {
+              flushPending()
+            }
+          }
+        },
       })
+      if (rafId !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId)
+      }
+      flushPending()
       const elapsedMs = performance.now() - startedAt
       setSessionUsage({
         promptTokens: result.usage?.prompt_tokens ?? null,
@@ -242,6 +279,10 @@ export default function App() {
       })
       setSearchContext("")
     } catch (cause) {
+      if (rafId !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId)
+      }
+      flushPending()
       if (!controller.signal.aborted) {
         setError(cause instanceof Error ? cause.message : "Generation failed.")
         addLog("error", `Generation: ${cause instanceof Error ? cause.message : cause}`)
@@ -321,6 +362,7 @@ export default function App() {
     onSend={() => void send()}
     onStop={() => abortRef.current?.abort()}
     onClear={clear}
+    usage={sessionUsage}
     loading={loading}
     error={error}
   />

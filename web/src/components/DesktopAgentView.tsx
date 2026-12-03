@@ -30,6 +30,8 @@ import { cn } from "@/lib/utils"
 import { modelIsSelectable } from "@/lib/gateway"
 import type { AgentProfile } from "@/lib/agent"
 import { capabilitiesNeedApproval, resolveSkillInvocation } from "@/lib/extensions"
+import { QwantoMark } from "./QwantoMark"
+import { MarkdownMessage } from "./MarkdownMessage"
 import type { SessionUsage } from "./DesktopSettingsView"
 
 type DesktopSection = "project" | "chats" | "files" | "changes" | "settings"
@@ -229,7 +231,7 @@ export function DesktopAgentView(props: DesktopAgentViewProps) {
     <div className="desktop-agent-shell qwn-studio-shell" data-testid="desktop-agent-shell">
       <aside className={cn("desktop-sidebar qwn-nav-shell", sidebarCollapsed && "is-collapsed")}>
         <div className="desktop-sidebar-head">
-          {!sidebarCollapsed && <div className="desktop-wordmark"><img className="brand-icon" src="/qwanto-icon.png" alt="Qwanto Code" /><span>Qwanto Code</span></div>}
+          {!sidebarCollapsed && <div className="desktop-wordmark"><QwantoMark size={28} /><span>Qwanto Code</span></div>}
           <button className="icon-button" aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={() => setSidebarCollapsed((value) => !value)}>
             {sidebarCollapsed ? <ChevronRight className="size-4" /> : <ChevronLeft className="size-4" />}
           </button>
@@ -270,7 +272,7 @@ export function DesktopAgentView(props: DesktopAgentViewProps) {
 
       <main className="desktop-main-column">
         <header className="desktop-topbar qwn-command-bar">
-          <div className="desktop-topbar-brand"><img className="brand-icon" src="/qwanto-icon.png" alt="Qwanto Native" /><span><strong>Qwanto Code</strong><small>Local coding agent</small></span></div>
+          <div className="desktop-topbar-brand"><QwantoMark size={30} /><span><strong>Qwanto Code</strong><small>Local coding agent</small></span></div>
           <div className="desktop-topbar-model"><label className="desktop-label" htmlFor="desktop-model-select">MODEL</label><select id="desktop-model-select" aria-label="Active validated QWN model" value={props.model} onChange={(event) => props.onSelectModel(event.target.value)} disabled={!props.connected}>
             <option value="">No model selected</option>
             {qwnModels.map((candidate) => <option key={candidate.path} value={candidate.path}>{candidate.name}</option>)}
@@ -361,14 +363,14 @@ function ChatPanel(props: ChatPanelProps) {
       <Button size="sm" variant="ghost" onClick={props.onClear} disabled={!props.messages.length}>Clear</Button>
     </div>
       {!props.messages.length && <section className="qwn-welcome-panel" aria-label="Qwanto Code welcome">
-        <div className="qwn-welcome-mark" aria-hidden="true"><img src="/qwanto-icon.png" alt="" /><span /></div>
-        <div className="desktop-eyebrow">LOCAL-FIRST INTELLIGENCE</div>
+        <div className="qwn-welcome-mark" aria-hidden="true"><QwantoMark size={44} /><span /></div>
+        <div className="desktop-eyebrow">VERIFIABLE LOCAL INTELLIGENCE</div>
         <h2>Build at the speed of thought.</h2>
-        <p>Qwanto Code turns your local model and workspace into one focused engineering studio. Your files stay on your machine.</p>
+        <p>Qwanto Code turns your local `.qwn` model and workspace into a verifiable engineering studio. Zero cloud uploads.</p>
         <div className="qwn-prompt-grid">
-          <button type="button" onClick={() => props.onDraftChange("Map this project and identify the highest-impact next step.")}><strong>Map the project</strong><span>Understand structure, risks, and momentum.</span></button>
-          <button type="button" onClick={() => props.onDraftChange("Review the current working tree and suggest a safe implementation plan.")}><strong>Review changes</strong><span>Turn the working tree into a clear plan.</span></button>
-          <button type="button" onClick={() => props.onDraftChange("Find the slowest local runtime path and propose a measured optimization.")}><strong>Find the bottleneck</strong><span>Optimize from evidence, not assumptions.</span></button>
+          <button type="button" className="qwn-prompt-teal" onClick={() => props.onDraftChange("Map this project and identify the highest-impact next step.")}><strong>Map the project</strong><span>Understand structure, risks, and momentum.</span></button>
+          <button type="button" className="qwn-prompt-cyan" onClick={() => props.onDraftChange("Review the current working tree and suggest a safe implementation plan.")}><strong>Review changes</strong><span>Turn the working tree into a clear plan.</span></button>
+          <button type="button" className="qwn-prompt-purple" onClick={() => props.onDraftChange("Find the slowest local runtime path and propose a measured optimization.")}><strong>Find the bottleneck</strong><span>Optimize from evidence, not assumptions.</span></button>
         </div>
       </section>}
       {(!props.connected || !props.model) && <div className="desktop-no-model" role="status">
@@ -380,15 +382,26 @@ function ChatPanel(props: ChatPanelProps) {
       <p>{props.mode === "plan" ? "Read-only planning is active. Approved execution stays off until you switch modes." : "Agent actions stay visible and approval-gated."}</p>
     </div>
     <div className="desktop-timeline" data-testid="desktop-timeline">
-      {props.messages.map((message) => <article key={message.id} className={cn("desktop-message", message.role)}>
-        <div className={cn("desktop-message-avatar", message.role === "assistant" && "desktop-message-avatar-assistant")}>{message.role === "user" ? "You" : "Q"}</div>
-        <div className="desktop-message-content">
-          <span className="role-label">{message.role === "user" ? "You" : message.role === "assistant" ? "Qwanto Code" : message.role}</span>
-          {message.skill && <small className="chat-skill-badge">Active skill: @{message.skill.id} · {message.skill.capabilities.join(", ")}{capabilitiesNeedApproval(message.skill.capabilities) ? " · approval required" : ""}</small>}
-          <p>{message.content}</p>
-          {message.attachments?.map((attachment) => <span className="chat-attachment-note" key={attachment.id}>Local attachment: {attachment.name} · not sent because this runtime does not report file or image input support.</span>)}
-        </div>
-      </article>)}
+      {props.messages.map((message, idx) => {
+        const isStreamingThis = Boolean(props.loading && message.role === "assistant" && idx === props.messages.length - 1)
+        return (
+          <article key={message.id} className={cn("desktop-message", message.role)}>
+            <div className={cn("desktop-message-avatar", message.role === "assistant" && "desktop-message-avatar-assistant")}>
+              {message.role === "user" ? "You" : <QwantoMark size={24} glow={false} />}
+            </div>
+            <div className="desktop-message-content">
+              <span className="role-label">{message.role === "user" ? "You" : message.role === "assistant" ? "Qwanto Code" : message.role}</span>
+              {message.skill && <small className="chat-skill-badge">Active skill: @{message.skill.id} · {message.skill.capabilities.join(", ")}{capabilitiesNeedApproval(message.skill.capabilities) ? " · approval required" : ""}</small>}
+              {message.role === "assistant" ? (
+                <MarkdownMessage content={message.content} streaming={isStreamingThis} />
+              ) : (
+                <p>{message.content}</p>
+              )}
+              {message.attachments?.map((attachment) => <span className="chat-attachment-note" key={attachment.id}>Local attachment: {attachment.name} · not sent because this runtime does not report file or image input support.</span>)}
+            </div>
+          </article>
+        )
+      })}
     </div>
     {draftSkill && <div className="chat-skill-preview" role="status">
       <strong>Skill preview</strong>

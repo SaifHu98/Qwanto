@@ -1,59 +1,92 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" fill="none">
   <defs>
-    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#070b12"/>
-      <stop offset="55%" stop-color="#0f172a"/>
-      <stop offset="100%" stop-color="#0a1f21"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="78%" cy="35%" r="55%">
-      <stop offset="0%" stop-color="#14b8a6" stop-opacity="0.22"/>
-      <stop offset="100%" stop-color="#070b12" stop-opacity="0"/>
+    <radialGradient id="bgGlowTeal" cx="0.78" cy="0.22" r="0.62">
+      <stop offset="0%" stop-color="#14b8a6" stop-opacity="0.24" />
+      <stop offset="55%" stop-color="#0ea5e9" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#060d13" stop-opacity="0" />
     </radialGradient>
-    <linearGradient id="tealLine" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#2dd4bf"/>
-      <stop offset="100%" stop-color="#38bdf8"/>
+    <radialGradient id="bgGlowViolet" cx="0.16" cy="0.88" r="0.52">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#060d13" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="accentBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2dd4bf" />
+      <stop offset="60%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#a78bfa" />
+    </linearGradient>
+    <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2dd4bf" />
+      <stop offset="55%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#a78bfa" />
+    </linearGradient>
+    <linearGradient id="wingGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2dd4bf" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+    <linearGradient id="bodyGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#34d399" />
+      <stop offset="100%" stop-color="#0ea5e9" />
+    </linearGradient>
+    <linearGradient id="cardBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0d1b26" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#08121a" stop-opacity="0.94" />
     </linearGradient>
   </defs>
 
-  <rect width="1280" height="640" fill="url(#bgGrad)"/>
-  <rect width="1280" height="640" fill="url(#glow)"/>
-  <rect x="24" y="24" width="1232" height="592" rx="22" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <!-- Base Obsidian Canvas -->
+  <rect width="1280" height="640" fill="#060d13" />
+  <rect width="1280" height="640" fill="url(#bgGlowTeal)" />
+  <rect width="1280" height="640" fill="url(#bgGlowViolet)" />
 
-  <!-- Top Pill -->
-  <rect x="64" y="64" width="338" height="34" rx="17" fill="#0f2926" stroke="#14b8a6" stroke-width="1.2"/>
-  <text x="233" y="86" text-anchor="middle" fill="#5eead4" font-size="14" font-weight="600">Apache-2.0 · Zero-Dependency C11 + CUDA</text>
+  <!-- Outer Crisp Luminous Frame -->
+  <rect x="20" y="20" width="1240" height="600" rx="22" fill="none" stroke="#2dd4bf" stroke-opacity="0.22" stroke-width="1.5" />
 
-  <!-- Title & Tagline -->
-  <text x="64" y="172" fill="#f8fafc" font-size="68" font-weight="800" letter-spacing="-1">Qwanto Native</text>
-  <rect x="64" y="194" width="220" height="4" rx="2" fill="url(#tealLine)"/>
-  <text x="64" y="246" fill="#cbd5e1" font-size="25" font-weight="500">Local LLM &amp; Hybrid Gated-DeltaNet Runtime with</text>
-  <text x="64" y="280" fill="#cbd5e1" font-size="25" font-weight="500">Validated .qwn Containers &amp; Tiered NVMe/RAM/VRAM</text>
+  <!-- Top Pill Badge -->
+  <rect x="64" y="64" width="356" height="36" rx="18" fill="#0b242a" stroke="#2dd4bf" stroke-opacity="0.5" stroke-width="1.2" />
+  <circle cx="84" cy="82" r="4.5" fill="#34d399" />
+  <text x="98" y="87" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="14" font-weight="600" fill="#5eead4">Apache-2.0 · Zero-Dependency C11 + CUDA</text>
 
-  <!-- 3 Feature Cards -->
-  <rect x="64" y="346" width="368" height="204" rx="14" fill="#111b2b" stroke="#243247" stroke-width="1.5"/>
-  <text x="88" y="384" fill="#2dd4bf" font-size="18" font-weight="700">GPU-Resident CUDA &amp; SIMD</text>
-  <text x="88" y="418" fill="#cbd5e1" font-size="15">Async FP16 KV + GDN stream</text>
-  <text x="88" y="446" fill="#cbd5e1" font-size="15">Dense · Hybrid Qwen3.5 · Granite MoE</text>
-  <text x="88" y="474" fill="#cbd5e1" font-size="15">AVX2 / opt-in VNNI CPU fallback</text>
-  <text x="88" y="520" fill="#64748b" font-size="13" font-weight="600">261 tok/s (0.135B) · 69 tok/s (4B Q8_0)</text>
+  <!-- Hero Title & Accent Line -->
+  <text x="64" y="168" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="68" font-weight="800" letter-spacing="-2" fill="#f8fafc">Qwanto Native</text>
+  <rect x="66" y="188" width="184" height="5" rx="2.5" fill="url(#accentBar)" />
 
-  <rect x="456" y="346" width="368" height="204" rx="14" fill="#111b2b" stroke="#243247" stroke-width="1.5"/>
-  <text x="480" y="384" fill="#38bdf8" font-size="18" font-weight="700">Fail-Closed .qwn Security</text>
-  <text x="480" y="418" fill="#cbd5e1" font-size="15">4 KiB header · 64 B padded tensors</text>
-  <text x="480" y="446" fill="#cbd5e1" font-size="15">Mandatory SHA-256 verification</text>
-  <text x="480" y="474" fill="#cbd5e1" font-size="15">Loopback /v1 auth &amp; _is_safe_path()</text>
-  <text x="480" y="520" fill="#64748b" font-size="13" font-weight="600">Zero silent bypasses · Zero bundled weights</text>
+  <!-- Subtitle -->
+  <text x="64" y="242" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="25" font-weight="500" fill="#cbd5e1">A Verifiable, Tiered-Memory Local LLM Runtime</text>
+  <text x="64" y="278" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="20" font-weight="400" fill="#8fa8b9">NVMe mmap · Host RAM · GPU VRAM · 9/9 GitHub CI Verified</text>
 
-  <rect x="848" y="346" width="368" height="204" rx="14" fill="#111b2b" stroke="#243247" stroke-width="1.5"/>
-  <text x="872" y="384" fill="#a78bfa" font-size="18" font-weight="700">OpenAI /v1 + Web + Desktop</text>
-  <text x="872" y="418" fill="#cbd5e1" font-size="15">Stdlib HTTP SSE streaming server</text>
-  <text x="872" y="446" fill="#cbd5e1" font-size="15">Chat-only Qwanto Web console</text>
-  <text x="872" y="474" fill="#cbd5e1" font-size="15">Tauri v2 approval-gated Qwanto Code</text>
-  <text x="872" y="520" fill="#64748b" font-size="13" font-weight="600">github.com/SaifHu98/Qwanto</text>
+  <!-- Right Emblem: Glowing Orbital Ring & Hummingbird -->
+  <circle cx="1076" cy="176" r="98" fill="#091b22" stroke="url(#ringGrad)" stroke-width="3.5" />
+  <circle cx="1076" cy="176" r="82" fill="#14b8a6" fill-opacity="0.08" />
+  <path d="M1018 182 C1038 128 1084 106 1122 114 C1110 148 1086 174 1044 194 Z" fill="url(#wingGrad)" />
+  <path d="M1040 194 C1060 166 1094 160 1118 172 C1110 198 1080 220 1036 224 Z" fill="url(#bodyGrad)" />
+  <path d="M1102 168 L1152 210 L1094 184 Z" fill="#f8fafc" />
+  <circle cx="1095" cy="148" r="6" fill="#060d13" />
 
-  <!-- Brand Emblem top-right (geometric stylized vector mark echoing Qwanto) -->
-  <circle cx="1116" cy="166" r="88" fill="#0d2326" stroke="#14b8a6" stroke-width="2.5"/>
-  <path d="M 1068 186 Q 1106 106 1168 118 Q 1144 162 1152 198 Q 1114 218 1068 186 Z" fill="url(#tealLine)" opacity="0.92"/>
-  <path d="M 1118 164 L 1184 224" stroke="#f8fafc" stroke-width="10" stroke-linecap="round"/>
-  <circle cx="1136" cy="144" r="6" fill="#070b12"/>
+  <!-- 3 Bottom Feature Cards -->
+  <!-- Card 1: Teal -->
+  <rect x="64" y="340" width="366" height="232" rx="18" fill="url(#cardBg)" stroke="#2dd4bf" stroke-opacity="0.28" stroke-width="1.3" />
+  <text x="90" y="384" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="21" font-weight="700" fill="#2dd4bf">GPU-Resident CUDA &amp; SIMD</text>
+  <text x="90" y="424" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="16" fill="#cbd5e1">Async FP16/Q8 KV + GDN stream</text>
+  <text x="90" y="454" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="16" fill="#cbd5e1">Dense · Hybrid Qwen3.5 · Granite MoE</text>
+  <text x="90" y="484" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="16" fill="#cbd5e1">AVX2 · VNNI Batch · 0 CPU Fallbacks</text>
+  <line x1="90" y1="518" x2="404" y2="518" stroke="#2dd4bf" stroke-opacity="0.16" />
+  <text x="90" y="546" font-family="JetBrains Mono, Consolas, monospace" font-size="14" fill="#5eead4">261 tok/s (0.135B) · 69 tok/s (4B Q8_0)</text>
+
+  <!-- Card 2: Cyan -->
+  <rect x="457" y="340" width="366" height="232" rx="18" fill="url(#cardBg)" stroke="#38bdf8" stroke-opacity="0.28" stroke-width="1.3" />
+  <text x="483" y="384" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="21" font-weight="700" fill="#38bdf8">Fail-Closed .qwn Security</text>
+  <text x="483" y="424" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="16" fill="#cbd5e1">4 KiB header · 64 B padded tensors</text>
+  <text x="483" y="454" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="16" fill="#cbd5e1">Mandatory SHA-256 verification</text>
+  <text x="483" y="484" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="16" fill="#cbd5e1">4-arm parity (Scalar == AVX2 == CUDA)</text>
+  <line x1="483" y1="518" x2="797" y2="518" stroke="#38bdf8" stroke-opacity="0.16" />
+  <text x="483" y="546" font-family="JetBrains Mono, Consolas, monospace" font-size="14" fill="#7dd3fc">Zero silent bypasses · Zero bundled weights</text>
+
+  <!-- Card 3: Violet -->
+  <rect x="850" y="340" width="366" height="232" rx="18" fill="url(#cardBg)" stroke="#a78bfa" stroke-opacity="0.28" stroke-width="1.3" />
+  <text x="876" y="384" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="21" font-weight="700" fill="#a78bfa">OpenAI /v1 + Web + Desktop</text>
+  <text x="876" y="424" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="16" fill="#cbd5e1">Stdlib HTTP SSE streaming gateway</text>
+  <text x="876" y="454" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="16" fill="#cbd5e1">60fps batched React Web Studio</text>
+  <text x="876" y="484" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="16" fill="#cbd5e1">Tauri v2 approval-gated Qwanto Code</text>
+  <line x1="876" y1="518" x2="1190" y2="518" stroke="#a78bfa" stroke-opacity="0.16" />
+  <text x="876" y="546" font-family="JetBrains Mono, Consolas, monospace" font-size="14" fill="#c4b5fd">github.com/SaifHu98/Qwanto</text>
 </svg>

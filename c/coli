@@ -118,18 +118,20 @@ def sprite_lines():
 
 def banner(sub=""):
     sp=sprite_lines()
+    w=max(56, min(term_w()-4, 72))
     txt=[
-        f"{C.teal}{C.b}qwanto{C.r} {C.dim}v1.0{C.r}",
-        f"{C.dim}tiny engine, immense model{C.r}",
-        f"{C.gray}Qwanto Native .qwn · CUDA & AVX2/VNNI · Tiered VRAM/RAM/NVMe (incl. GLM-5.2){C.r}",
-        f"{C.dgray}{sub}{C.r}" if sub else "",
+        f"{C.teal}{C.b}qwanto{C.r} {C.cyan}native{C.r}  {C.dim}· Apache-2.0 · Verifiable Tiered Runtime{C.r}",
+        f"{C.gray}VRAM -> Host RAM -> NVMe mmap · CUDA · AVX2 · VNNI · SHA-256{C.r}",
+        f"{C.cyan}{C.b}›{C.r} {C.b}{sub}{C.r}" if sub else "",
+        "",
         "",
     ]
     print()
+    print(f"  {C.dgray}╭{'─'*w}╮{C.r}")
     for i,s in enumerate(sp):
         t = txt[i] if i<len(txt) else ""
-        print(f"  {s}   {t}")
-    print(f"  {C.dgray}{'─'*58}{C.r}")
+        print(f"  {C.dgray}│{C.r} {s}  {t}")
+    print(f"  {C.dgray}╰{'─'*w}╯{C.r}")
 
 def hline(w): return f"{C.dgray}{'─'*w}{C.r}"
 
@@ -502,7 +504,22 @@ def cmd_doctor(a):
         return 2
     engine_for_doctor = (_here_qwn if os.path.exists(_here_qwn) else os.path.join(_LIBEXEC, "qwnrun" + _EXE)) if str(a.model).lower().endswith(".qwn") else GLM
     report=run_doctor(a.model,ram,ctx,devices,vram,engine_path=engine_for_doctor)
-    print(json.dumps(report,indent=2) if a.json else format_doctor(report))
+    if a.json:
+        print(json.dumps(report,indent=2))
+        return exit_code(report)
+    banner("doctor · SHA-256, tiering & accelerator diagnostics")
+    formatted = format_doctor(report)
+    if TTY:
+        formatted = (
+            formatted.replace("[  ok]", f"{C.grn}[  ok]{C.r}")
+                     .replace("[warn]", f"{C.yel}[warn]{C.r}")
+                     .replace("[fail]", f"{C.mag}[fail]{C.r}")
+                     .replace("[skip]", f"{C.dim}[skip]{C.r}")
+                     .replace("result ok", f"{C.grn}{C.b}result ok{C.r}")
+                     .replace("result warning", f"{C.yel}{C.b}result warning{C.r}")
+                     .replace("result error", f"{C.mag}{C.b}result error{C.r}")
+        )
+    print(formatted)
     return exit_code(report)
 
 def cmd_run_generic(a, backend):
@@ -863,15 +880,16 @@ def cmd_web(a):
     if not getattr(a, "no_browser", False):
         import threading, urllib.request, webbrowser
         def opener():
-            for _ in range(600):                    # the 744B engine takes minutes to load
-                time.sleep(2)
+            for attempt in range(600):              # fast 250ms startup poll, then 1.5s backoff
+                time.sleep(0.25 if attempt < 16 else 1.5)
                 try:
                     urllib.request.urlopen(f"http://{a.host}:{a.port}/health", timeout=2)
                     webbrowser.open(url); return
                 except OSError:
                     continue
         threading.Thread(target=opener, daemon=True).start()
-    print(f"dashboard: {url}  (opens automatically when the engine is ready)")
+    banner("web · OpenAI gateway + obsidian-teal studio")
+    print(f"  {C.teal}◆{C.r} dashboard: {C.cyan}{url}{C.r}  {C.dim}(opens automatically when ready){C.r}")
     cmd_serve(a)
 
 def cmd_bench(a):

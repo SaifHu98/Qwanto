@@ -15,7 +15,7 @@ Run quantized models locally with **`VRAM -> Host RAM -> NVMe mmap`** layer-ahea
 [![Runtime: C11 · CUDA · AVX2 · VNNI · AVX-512](https://img.shields.io/badge/Engine-C11%20%7C%20CUDA%20%7C%20AVX2%20%7C%20VNNI-f59e0b.svg)](docs/architecture.md)
 
 [Quick Start](#quick-start) ·
-[Live Web UI](#live-web-ui) ·
+[Live Web Studio](#live-web-studio) ·
 [Benchmarks & Parity](#verified-benchmarks--backend-parity) ·
 [Architecture](#architecture--tiered-memory) ·
 [Security & Integrity](#security--integrity) ·
@@ -37,7 +37,7 @@ Run quantized models locally with **`VRAM -> Host RAM -> NVMe mmap`** layer-ahea
 | **Zero-Overhead Hot Path** | Pure C99/C11 decoder + CUDA ABI (`qwn_cuda.dll` / `libqwn_cuda.so`) with load-time descriptor resolution | Scalar, AVX2, AVX-VNNI (`VNNI_BATCH_MB=4`), AVX-512, CUDA (`0` CPU fallbacks) |
 | **Fail-Closed Integrity** | Mandatory SHA-256 verification against manifest, `verified-models.json`, or `--expected-sha256` | Refuses tampered or blocked containers (`rc=1`); `thinking_level=low` returns `HTTP 400` |
 | **Drop-In OpenAI Gateway** | Thread-pooled gateway (`c/openai_server.py`) with `/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/health` | SSE streaming, opt-in `QWANTO_API_KEY`, `_is_safe_path()` + security headers |
-| **Single-Source UI** | React + TypeScript + Vite console (`web/`) served directly by the gateway or optional Tauri shell (`desktop/`) | Auto-selects active CLI model; real-time streaming chat + controls |
+| **Single-Source UI & CLI** | Obsidian-teal React + TypeScript + Vite console (`web/`) with `60fps` rAF SSE batching, Tauri desktop (`desktop/`), & modern `c/coli` CLI | Vector Hummingbird UI, Markdown + one-click Copy, zero filesystem scope in browser |
 
 ---
 
@@ -149,19 +149,25 @@ Tampered model exit code: 1 (refused fail-closed)
 
 ---
 
-## Live Web UI
+## Live Web Studio
 
-Running `c/openai_server.py` serves the built `web/dist` dashboard directly on `http://127.0.0.1:8080/`. Screenshots below were captured live via Chrome DevTools Protocol against active gateway runs:
+Running `c/openai_server.py` (or `python c/coli web --model <path.qwn>`) serves the built `web/dist` obsidian-teal studio directly on `http://127.0.0.1:8080/` with **60fps `requestAnimationFrame` token batching**, safe Markdown + fenced code blocks, one-click Copy actions, and live TTFT / `tok/s` telemetry. All screenshots below were captured live via Chrome DevTools Protocol against `q35_4b_hf_q8_0.qwn` (`CUDA`):
 
 <div align="center">
-  <img src="docs/assets/qwanto-web-demo.png" alt="Qwanto Web UI connected to live OpenAI gateway streaming response" width="94%">
+  <img src="docs/assets/qwanto-web-hero.png" alt="Qwanto Web Studio home view with glowing Hummingbird emblem and tri-accent starter cards" width="94%">
+</div>
+
+<br>
+
+<div align="center">
+  <img src="docs/assets/qwanto-web-demo.png" alt="Qwanto Web Studio live streaming Markdown and Python OpenAI example from Qwen3.5-4B" width="94%">
 </div>
 
 <details>
-<summary>Open Web Console Settings Drawer Screenshot (Live Gateway Endpoint, Model Selector, Temperature &amp; Token Controls)</summary>
+<summary>Open Web Console Settings Drawer Screenshot (Gateway Endpoint, Model Selector, Temperature &amp; Token Controls)</summary>
 
 <div align="center">
-  <img src="docs/assets/qwanto-web-settings.png" alt="Qwanto Web UI settings bar with active model selector and sampling parameters" width="94%">
+  <img src="docs/assets/qwanto-web-settings.png" alt="Qwanto Web Studio settings bar with active model selector and sampling parameters" width="94%">
 </div>
 
 </details>
