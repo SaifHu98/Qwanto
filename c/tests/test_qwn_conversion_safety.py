@@ -57,9 +57,10 @@ class QwnConversionSafetyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             exe = root / ("k-row.exe" if os.name == "nt" else "k-row")
+            extra_libs = ["-lm"] if os.name != "nt" else []
             result = subprocess.run(
                 [clang, "-std=c11", "-O2", str(HERE / "tests" / "test_qwn_kernels.c"),
-                 str(HERE / "qwanto_native.c"), str(HERE / "qwanto_kernels.c"), "-o", str(exe)],
+                 str(HERE / "qwanto_native.c"), str(HERE / "qwanto_kernels.c"), "-o", str(exe), *extra_libs],
                 capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             for dtype, block_bytes in ((qwn_convert.DT_Q2_K, 84),
@@ -94,10 +95,11 @@ class QwnConversionSafetyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             exe = root / ("iq-row.exe" if os.name == "nt" else "iq-row")
+            extra_libs = ["-lm"] if os.name != "nt" else []
             result = subprocess.run(
                 [clang, "-std=c11", "-O2", str(HERE / "tests" / "test_qwn_kernels.c"),
                  str(HERE / "qwanto_native.c"), str(HERE / "qwanto_kernels.c"),
-                 "-o", str(exe)], capture_output=True, text=True, check=False)
+                 "-o", str(exe), *extra_libs], capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             cases = ((16, qwn_convert.DT_IQ2_XXS, 66),
                      (17, qwn_convert.DT_IQ2_XS, 74),
