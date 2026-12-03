@@ -362,6 +362,7 @@ typedef enum {
  * quantization half-steps, and near-tied rows where argmax must not flip. */
 static int run_vnni_edge_case(int K, int N, EdgeKind kind) {
     if ((K & 31) != 0) return 0;
+    if (qwn_select_cpu_kernel("vnni", NULL, 0) != 0) return 0; /* unsupported: skip */
     const int blocks = K / 32;
     const size_t row_bytes = (size_t)blocks * 34;
     const size_t weight_bytes = row_bytes * (size_t)N;
@@ -369,9 +370,9 @@ static int run_vnni_edge_case(int K, int N, EdgeKind kind) {
     /* Allocate +1 float so we also exercise unaligned activation pointers. */
     float *x_raw = (float *)malloc(((size_t)K + 4) * sizeof(float));
     float *x = x_raw + 1;
-    float *y_scalar = (float *)malloc((size_t)N * sizeof(float));
-    float *y_avx2 = (float *)malloc((size_t)N * sizeof(float));
-    float *y_vnni = (float *)malloc((size_t)N * sizeof(float));
+    float *y_scalar = (float *)calloc((size_t)N, sizeof(float));
+    float *y_avx2 = (float *)calloc((size_t)N, sizeof(float));
+    float *y_vnni = (float *)calloc((size_t)N, sizeof(float));
     if (!weights || !x_raw || !y_scalar || !y_avx2 || !y_vnni) return -1;
 
     fill_payload(weights, N, K);
