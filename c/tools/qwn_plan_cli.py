@@ -38,6 +38,30 @@ from qwn_roles import classify_all
 # ---------------------------------------------------------------------------
 # Tensors enumeration
 # ---------------------------------------------------------------------------
+def _scan_qwn_meta(path: Path) -> List[TensorNode]:
+    """Read tensor nodes from a .qwn container."""
+    if not path.is_file() or path.suffix != ".qwn":
+        return []
+    try:
+        from qwn_loader import QwnModel
+        m = QwnModel.open(path)
+        return [TensorNode(name=t.name, shape=list(t.shape), dtype_id=t.dtype) for t in m.tensors]
+    except Exception:
+        return []
+
+
+def _scan_gguf_meta(path: Path) -> List[TensorNode]:
+    """Read tensor nodes from a .gguf file."""
+    if not path.is_file() or path.suffix != ".gguf":
+        return []
+    try:
+        from qwn_convert import _read_gguf_tensors
+        tensors, _ = _read_gguf_tensors(str(path), quant="none")
+        return [TensorNode(name=t["name"], shape=list(t["shape"])) for t in tensors]
+    except Exception:
+        return []
+
+
 def _scan_safetensors_meta(path: Path) -> List[TensorNode]:
     """Best-effort: read safetensors index without loading tensors.
 
@@ -76,6 +100,24 @@ def _scan_metadata(path: Path) -> Dict[str, object]:
                 out = json.loads(cfg.read_text(encoding="utf-8"))
             except Exception:
                 out = {}
+    elif path.is_file() and path.suffix == ".qwn":
+        try:
+            from qwn_loader import QwnModel
+            m = QwnModel.open(path)
+            dims = m.arch_dims
+            return {
+                "general.architecture": m.arch,
+                f"{m.arch}.embedding_length": dims[0] if len(dims) > 0 else 0,
+                f"{m.arch}.feed_forward_length": dims[1] if len(dims) > 1 else 0,
+                f"{m.arch}.attention.head_count": dims[2] if len(dims) > 2 else 0,
+                f"{m.arch}.attention.head_count_kv": dims[3] if len(dims) > 3 else 0,
+                f"{m.arch}.attention.head_dim": dims[4] if len(dims) > 4 else 0,
+                f"{m.arch}.block_count": dims[5] if len(dims) > 5 else 0,
+                f"{m.arch}.vocab_size": dims[6] if len(dims) > 6 else 0,
+                f"{m.arch}.context_length": dims[7] if len(dims) > 7 else 0,
+            }
+        except Exception:
+            return {}
     elif path.is_file() and path.suffix == ".gguf":
         # Best-effort GGUF header probe: the project's qwn_convert.py
         # knows the format; we reuse it when available.
@@ -139,7 +181,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     metadata = _scan_metadata(path)
-    nodes = _scan_safetensors_meta(path)
+    nodes = _scan_qwn_meta(path) or _scan_safetensors_meta(path) or _scan_gguf_meta(path)
     if not nodes:
         # Last-resort: synthesize UNKNOWN nodes from the config metadata so
         # the planner still produces a *plan* (conservative only).

@@ -169,6 +169,38 @@ class DoctorTest(unittest.TestCase):
         self.assertTrue(run.stdout.lstrip().startswith("{"))
         self.assertTrue(run.stdout.rstrip().endswith("}"))
 
+    def test_qwn_container_doctor_checks_structure_and_integrity(self):
+        c_dir = Path(__file__).resolve().parents[1]
+        if str(c_dir) not in sys.path:
+            sys.path.insert(0, str(c_dir))
+        from model_acquisition import convert_to_qwn
+
+        src = self.root / "weights.safetensors"
+        write_shard(src, [("weight", 128)])
+        # Convert float32 buffer properly
+        header = json.dumps({"weight": {"dtype": "F32", "shape": [1, 32], "data_offsets": [0, 128]}}).encode()
+        src.write_bytes(struct.pack("<Q", len(header)) + header + bytes(128))
+        qwn = self.root / "tiny.qwn"
+        convert_to_qwn(src, qwn, "q4_0")
+        qwnrun = self.root / "qwnrun"
+        qwnrun.write_text("#!/bin/sh\nexit 0\n")
+        qwnrun.chmod(0o755)
+
+        report = self.report(model=qwn, ram_gb=0, engine_path=qwnrun)
+        checks = self.checks_by_id(report)
+        self.assertEqual(checks["model.path"]["status"], "pass")
+        self.assertEqual(checks["model.shards"]["status"], "pass")
+        self.assertEqual(checks["model.integrity"]["status"], "pass")
+        self.assertEqual(exit_code(report), 0)
+
+        # Flip payload byte -> fail integrity
+        buf = bytearray(qwn.read_bytes())
+        buf[-24] ^= 0xFF
+        qwn.write_bytes(buf)
+        bad = self.report(model=qwn, ram_gb=0, engine_path=qwnrun)
+        self.assertEqual(self.checks_by_id(bad)["model.integrity"]["status"], "fail")
+        self.assertEqual(exit_code(bad), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

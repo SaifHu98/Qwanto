@@ -194,6 +194,8 @@ TEST_BINS += tests/test_kv_cache$(EXE)
 TEST_BINS += tests/test_turboquant_paper$(EXE)
 TEST_BINS += tests/test_runtime_config$(EXE)
 TEST_BINS += tests/test_speculative$(EXE)
+TEST_BINS += tests/test_thinking$(EXE)
+TEST_BINS += tests/test_autopilot$(EXE)
 ifneq (,$(LINUX))
 TEST_BINS += tests/test_uring$(EXE)
 endif
@@ -304,6 +306,13 @@ cuda-q8-kv-test: cuda/qwn_hypervsq2_cuda_abi.cu cuda/qwn_cuda_abi.h tests/test_c
 		-L"$(CUDA_LIBDIR)" -lcudart -o tests/test_cuda_q8_kv$(EXE)
 	./tests/test_cuda_q8_kv$(EXE)
 
+cuda-q8-0-test: cuda/qwn_hypervsq2_cuda_abi.cu cuda/qwn_cuda_abi.h tests/test_cuda_q8_0.cu
+	@command -v $(NVCC) >/dev/null 2>&1 || { echo "nvcc not found: set CUDA_HOME or NVCC" >&2; exit 1; }
+	$(NVCC) $(NVCCFLAGS) -DQWN_CUDA_ABI_BUILDING_DLL -I. \
+		cuda/qwn_hypervsq2_cuda_abi.cu tests/test_cuda_q8_0.cu \
+		-L"$(CUDA_LIBDIR)" -lcudart -o tests/test_cuda_q8_0$(EXE)
+	./tests/test_cuda_q8_0$(EXE)
+
 cuda-hypervsq2-decoder-test: tests/test_qwn_hypervsq2_cuda_decoder.c $(QWNRUN_LIB_SRCS) cuda/qwn_cuda_abi.h
 	$(CC) $(CFLAGS) $< $(QWNRUN_LIB_SRCS) -o test_qwn_hypervsq2_cuda_decoder$(EXE) $(LDFLAGS)
 	./test_qwn_hypervsq2_cuda_decoder$(EXE) experiments/results/4B_hyper_vsq2.qwn scalar
@@ -388,6 +397,12 @@ tests/test_runtime_config$(EXE): tests/test_runtime_config.c qwn_runtime_config.
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
 tests/test_speculative$(EXE): tests/test_speculative.c $(QWNRUN_LIB_SRCS)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+tests/test_thinking$(EXE): tests/test_thinking.c $(QWNRUN_LIB_SRCS)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+tests/test_autopilot$(EXE): tests/test_autopilot.c $(QWNRUN_LIB_SRCS)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
 test-c: $(TEST_BINS)

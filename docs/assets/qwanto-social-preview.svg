@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070b12"/>
+      <stop offset="55%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#0a1f21"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="78%" cy="35%" r="55%">
+      <stop offset="0%" stop-color="#14b8a6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#070b12" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tealLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2dd4bf"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1280" height="640" fill="url(#bgGrad)"/>
+  <rect width="1280" height="640" fill="url(#glow)"/>
+  <rect x="24" y="24" width="1232" height="592" rx="22" fill="none" stroke="#1e293b" stroke-width="2"/>
+
+  <!-- Top Pill -->
+  <rect x="64" y="64" width="338" height="34" rx="17" fill="#0f2926" stroke="#14b8a6" stroke-width="1.2"/>
+  <text x="233" y="86" text-anchor="middle" fill="#5eead4" font-size="14" font-weight="600">Apache-2.0 · Zero-Dependency C11 + CUDA</text>
+
+  <!-- Title & Tagline -->
+  <text x="64" y="172" fill="#f8fafc" font-size="68" font-weight="800" letter-spacing="-1">Qwanto Native</text>
+  <rect x="64" y="194" width="220" height="4" rx="2" fill="url(#tealLine)"/>
+  <text x="64" y="246" fill="#cbd5e1" font-size="25" font-weight="500">Local LLM &amp; Hybrid Gated-DeltaNet Runtime with</text>
+  <text x="64" y="280" fill="#cbd5e1" font-size="25" font-weight="500">Validated .qwn Containers &amp; Tiered NVMe/RAM/VRAM</text>
+
+  <!-- 3 Feature Cards -->
+  <rect x="64" y="346" width="368" height="204" rx="14" fill="#111b2b" stroke="#243247" stroke-width="1.5"/>
+  <text x="88" y="384" fill="#2dd4bf" font-size="18" font-weight="700">GPU-Resident CUDA &amp; SIMD</text>
+  <text x="88" y="418" fill="#cbd5e1" font-size="15">Async FP16 KV + GDN stream</text>
+  <text x="88" y="446" fill="#cbd5e1" font-size="15">Dense · Hybrid Qwen3.5 · Granite MoE</text>
+  <text x="88" y="474" fill="#cbd5e1" font-size="15">AVX2 / opt-in VNNI CPU fallback</text>
+  <text x="88" y="520" fill="#64748b" font-size="13" font-weight="600">261 tok/s (0.135B) · 69 tok/s (4B Q8_0)</text>
+
+  <rect x="456" y="346" width="368" height="204" rx="14" fill="#111b2b" stroke="#243247" stroke-width="1.5"/>
+  <text x="480" y="384" fill="#38bdf8" font-size="18" font-weight="700">Fail-Closed .qwn Security</text>
+  <text x="480" y="418" fill="#cbd5e1" font-size="15">4 KiB header · 64 B padded tensors</text>
+  <text x="480" y="446" fill="#cbd5e1" font-size="15">Mandatory SHA-256 verification</text>
+  <text x="480" y="474" fill="#cbd5e1" font-size="15">Loopback /v1 auth &amp; _is_safe_path()</text>
+  <text x="480" y="520" fill="#64748b" font-size="13" font-weight="600">Zero silent bypasses · Zero bundled weights</text>
+
+  <rect x="848" y="346" width="368" height="204" rx="14" fill="#111b2b" stroke="#243247" stroke-width="1.5"/>
+  <text x="872" y="384" fill="#a78bfa" font-size="18" font-weight="700">OpenAI /v1 + Web + Desktop</text>
+  <text x="872" y="418" fill="#cbd5e1" font-size="15">Stdlib HTTP SSE streaming server</text>
+  <text x="872" y="446" fill="#cbd5e1" font-size="15">Chat-only Qwanto Web console</text>
+  <text x="872" y="474" fill="#cbd5e1" font-size="15">Tauri v2 approval-gated Qwanto Code</text>
+  <text x="872" y="520" fill="#64748b" font-size="13" font-weight="600">github.com/SaifHu98/Qwanto</text>
+
+  <!-- Brand Emblem top-right (geometric stylized vector mark echoing Qwanto) -->
+  <circle cx="1116" cy="166" r="88" fill="#0d2326" stroke="#14b8a6" stroke-width="2.5"/>
+  <path d="M 1068 186 Q 1106 106 1168 118 Q 1144 162 1152 198 Q 1114 218 1068 186 Z" fill="url(#tealLine)" opacity="0.92"/>
+  <path d="M 1118 164 L 1184 224" stroke="#f8fafc" stroke-width="10" stroke-linecap="round"/>
+  <circle cx="1136" cy="144" r="6" fill="#070b12"/>
+</svg>

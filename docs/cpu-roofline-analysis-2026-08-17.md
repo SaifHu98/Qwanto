@@ -1,6 +1,6 @@
 # CPU Roofline Analysis — 2026-08-17
 
-This report is generated from `D:\EcoUni\qwanto\c\qwnrun_phaseA_final.exe` and the measured evidence file. It is local evidence and remains **MEASURED_LOCAL_PENDING_HOSTED_VALIDATION** until the exact final runtime commit passes hosted validation. It is not a release-quality claim.
+This report is generated from `c\qwnrun_phaseA_final.exe` and the measured evidence file. It is local evidence and remains **MEASURED_LOCAL_PENDING_HOSTED_VALIDATION** until the exact final runtime commit passes hosted validation. It is not a release-quality claim.
 
 ## Reproduction identity
 

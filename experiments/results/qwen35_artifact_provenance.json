@@ -1,0 +1,12 @@
+{
+  "q35_4b_hf_q8_0.qwn": {
+    "sha256": "797630d8318708b194a675d04706f027e71c8820225f43c5efeebb290e37b45a",
+    "bytes": 4483181840,
+    "seconds": 2.67
+  },
+  "q35_4b_hf_q8_0_broken_tokenizer.qwn": {
+    "sha256": "56232f1f4defa935b731f67e13430de4371361303b46029f1bc601da70f43bc0",
+    "bytes": 4483185936,
+    "seconds": 2.55
+  }
+}

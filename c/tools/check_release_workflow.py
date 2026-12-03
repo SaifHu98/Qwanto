@@ -18,12 +18,20 @@ def main() -> int:
         "libwebkit2gtk-4.1-dev",
         "libsoup-3.0-dev",
         "pkg-config",
+        "qwnrun-isolated-smoke",
+        "openmp_runtime_loaded=true",
+        "$ompLib.FullName",
+        "libomp140.x86_64.dll",
+        "desktop/src-tauri/resources/qwnrun.exe",
+        "desktop/src-tauri/resources/qwanto-gateway.exe",
     )
     missing = [value for value in required if value not in text]
     if missing:
         raise SystemExit(f"Release workflow contract missing: {', '.join(missing)}")
     if "production-release-gate" in text or "qwanto-icon.png release-assets" in text:
         raise SystemExit("Release workflow still contains a blocking signing gate or extra icon upload")
+    if "clang --print-file-name=libomp.lib" in text:
+        raise SystemExit("Release workflow may link LLVM libomp.dll while packaging the incompatible MSVC OpenMP runtime")
     signtool_block = text[text.index("Verify Windows Authenticode signatures"):text.index("Create Linux detached signatures")]
     if "SIGNING_ENABLED == 'true'" not in signtool_block:
         raise SystemExit("SignTool verification is not conditionally guarded by SIGNING_ENABLED")

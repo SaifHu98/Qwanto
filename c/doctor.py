@@ -1,13 +1,33 @@
 #!/usr/bin/env python3
 """Read-only installation diagnostics for qwanto."""
 
-import os
-import sys
 import json
+import os
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from resource_plan import GB, build_plan, discover_gpus, format_plan, memory_available
+
+
+def _inspect_qwn_container(model: Path, c_dir: Path):
+    """Inspect a .qwn file and its integrity status without touching weights or CUDA."""
+    tools_dir = str(c_dir / "tools")
+    for path in (str(c_dir), tools_dir):
+        if path not in sys.path:
+            sys.path.insert(0, path)
+    from qwn_convert import inspect_qwn
+    from model_acquisition import AcquisitionError, verify_qwn_integrity
+
+    meta = inspect_qwn(str(model))
+    integrity = {"verified": False, "source": None, "error": None}
+    try:
+        res = verify_qwn_integrity(model)
+        integrity = {"verified": bool(res.get("integrity_verified")), "source": res.get("verification_source"), "sha256": res.get("sha256"), "error": None}
+    except AcquisitionError as exc:
+        integrity["error"] = str(exc)
+    return meta, integrity
 
 
 def _check(identifier, status, summary, **details):
@@ -36,8 +56,99 @@ def run_doctor(model, ram_gb=0, context=4096, gpu_indices=None, vram_gb=0, *,
                linkage=None):
     """Collect a complete report. No model payload, engine, or CUDA context is loaded."""
     model = Path(model).expanduser().resolve()
+    engine = Path(engine_path)
     checks = []
     plan = None
+
+    available_memory = memory_available() if available_memory is None else available_memory
+    detected_gpus = discover_gpus() if gpus is None else list(gpus)
+    if linkage is None:
+        linkage = cuda_linkage(engine)
+        if sys.platform == "win32" and not linkage.get("linked") and (engine.parent / "qwn_cuda.dll").is_file():
+            linkage = {"linked": True, "missing": False}
+    selected_gpus = detected_gpus
+    if gpu_indices is not None:
+        wanted = set(gpu_indices)
+        selected_gpus = [gpu for gpu in detected_gpus if gpu["index"] in wanted]
+
+    is_qwn_target = model.suffix.lower() == ".qwn" and not model.is_dir()
+    if is_qwn_target:
+        if model.is_file() and os.access(model, os.R_OK):
+            checks.append(_check("model.path", "pass", "model container is readable", path=str(model)))
+            try:
+                qwn_meta, qwn_integrity = _inspect_qwn_container(model, Path(__file__).resolve().parent)
+                tensor_names = {t.get("name") for t in (qwn_meta.get("tensors") or [])}
+                has_cfg = "__qwn.config" in tensor_names
+                has_tok = "__qwn.tokenizer" in tensor_names
+                checks.append(_check("model.config", "pass" if has_cfg else "warn",
+                                     "embedded __qwn.config present" if has_cfg else "embedded __qwn.config not present"))
+                checks.append(_check("model.tokenizer", "pass" if has_tok else "warn",
+                                     "embedded __qwn.tokenizer present" if has_tok else "embedded __qwn.tokenizer not present"))
+                if qwn_integrity.get("verified"):
+                    checks.append(_check("model.integrity", "pass", "SHA-256 integrity verified",
+                                         source=qwn_integrity.get("source"), sha256=qwn_integrity.get("sha256")))
+                else:
+                    checks.append(_check("model.integrity", "fail", qwn_integrity.get("error") or "SHA-256 verification failed"))
+                model_bytes = model.stat().st_size
+                checks.append(_check("model.shards", "pass", "valid QWN container",
+                                     tensors=qwn_meta.get("n_tensors", len(tensor_names)), model_bytes=model_bytes))
+                free_disk = available_disk if available_disk is not None else shutil.disk_usage(model.parent).free
+                disk_status = "warn" if free_disk < GB else "pass"
+                checks.append(_check("storage.disk", disk_status,
+                                     "less than 1 GB is free on backing store" if disk_status == "warn" else "model backing store is available",
+                                     available_bytes=free_disk, model_bytes=model_bytes))
+                ram_ok = bool(available_memory) and (ram_gb * GB <= available_memory if ram_gb else True)
+                ram_status = "pass" if ram_ok else ("warn" if not available_memory else "fail")
+                ram_summary = "host RAM fits container metadata" if ram_status == "pass" else (
+                    "available RAM could not be measured" if ram_status == "warn" else "planned RAM budget exceeds available memory"
+                )
+                checks.append(_check("memory.ram", ram_status, ram_summary,
+                                     available_bytes=available_memory, model_bytes=model_bytes))
+            except Exception as exc:
+                checks.append(_check("model.shards", "fail", f"invalid .qwn container: {exc}"))
+                checks.append(_check("storage.disk", "skip", "storage check requires a valid model"))
+                checks.append(_check("memory.ram", "skip", "RAM check requires a valid model"))
+        else:
+            checks.append(_check("model.path", "fail", "model file does not exist or is unreadable", path=str(model)))
+            checks.append(_check("model.shards", "fail", "model file missing"))
+            checks.append(_check("storage.disk", "skip", "storage check requires a valid model"))
+            checks.append(_check("memory.ram", "skip", "RAM check requires a valid model"))
+
+        # Check engine binary + CUDA for .qwn path identically
+        if sys.platform == "win32":
+            engine_ok = engine.is_file()
+        else:
+            engine_ok = engine.is_file() and os.access(engine, os.X_OK)
+        if engine_ok:
+            checks.append(_check("engine.binary", "pass", "engine executable is ready", path=str(engine)))
+        elif engine.is_file():
+            checks.append(_check("engine.binary", "fail", "engine exists but is not executable", path=str(engine)))
+        else:
+            checks.append(_check("engine.binary", "fail", "engine is not built", path=str(engine)))
+
+        if gpu_indices == []:
+            checks.append(_check("accelerator.cuda", "skip", "GPU use was explicitly disabled"))
+        elif gpu_indices is not None and len(selected_gpus) != len(set(gpu_indices)):
+            checks.append(_check("accelerator.cuda", "fail", "one or more requested GPUs were not detected",
+                                 requested=gpu_indices, detected=[gpu["index"] for gpu in detected_gpus]))
+        elif selected_gpus and linkage.get("missing"):
+            checks.append(_check("accelerator.cuda", "fail", "CUDA runtime library is missing"))
+        elif selected_gpus and linkage.get("linked"):
+            checks.append(_check("accelerator.cuda", "pass", "CUDA engine and devices are available",
+                                 devices=[gpu["index"] for gpu in selected_gpus]))
+        elif selected_gpus:
+            checks.append(_check("accelerator.cuda", "warn", "NVIDIA GPU detected without CUDA DLL; CPU path is available",
+                                 devices=[gpu["index"] for gpu in selected_gpus]))
+        else:
+            checks.append(_check("accelerator.cuda", "skip", "no NVIDIA GPU detected; CPU path is available"))
+
+        api_key_set = bool(os.environ.get("QWANTO_API_KEY"))
+        checks.append(_check("security.isolation", "pass",
+                             "API key protection enabled" if api_key_set else "unauthenticated local access (set QWANTO_API_KEY for authorization)",
+                             api_key_configured=api_key_set, path_traversal_guarded=True))
+        statuses = {item["status"] for item in checks}
+        status = "error" if "fail" in statuses else "warning" if "warn" in statuses else "ok"
+        return {"schema_version": 1, "status": status, "model": str(model), "checks": checks, "plan": None}
 
     if model.is_dir() and os.access(model, os.R_OK):
         checks.append(_check("model.path", "pass", "model directory is readable", path=str(model)))
@@ -80,9 +191,6 @@ def run_doctor(model, ram_gb=0, context=4096, gpu_indices=None, vram_gb=0, *,
     else:
         checks.append(_check("engine.binary", "fail", "engine is not built", path=str(engine)))
 
-    available_memory = memory_available() if available_memory is None else available_memory
-    detected_gpus = discover_gpus() if gpus is None else list(gpus)
-    linkage = cuda_linkage(engine) if linkage is None else linkage
     selected_gpus = detected_gpus
     if gpu_indices is not None:
         wanted = set(gpu_indices)

@@ -1,4 +1,4 @@
-# Multi-stage production Dockerfile for Qwanto Ultra Inference Engine
+# Multi-stage Dockerfile for Qwanto Native CPU Inference + OpenAI Gateway
 FROM ubuntu:22.04 AS builder
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -6,50 +6,43 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     clang \
-    cmake \
     libomp-dev \
     python3 \
-    python3-pip \
-    python3-dev \
-    git \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY . .
+COPY c ./c
+COPY Makefile ./Makefile
 
-# Compile native binary with OpenMP, AVX2/AVX-512 vectorization
-RUN make -C c qwnrun || \
-    clang -O3 -march=x86-64-v3 -fopenmp \
-    -I/usr/include -Ic \
-    c/qwnrun.c c/qwn_runtime_config.c c/qwanto_decode.c c/qwanto_native.c c/qwanto_kernels.c \
-    c/qwanto_turboquant.c c/qwanto_thinking.c c/qwanto_speculative.c \
-    c/qwanto_agentic.c c/qwanto_autopilot.c c/qwn_paged_kv.c \
-    -lm -lomp \
-    -o c/qwnrun
+# Build native qwnrun binary (portable x86-64/host fallback if AVX2 is unsupported)
+RUN make -C c CC=gcc qwnrun
 
-# Production runtime stage
 FROM ubuntu:22.04 AS runner
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1
 ENV PORT=8000
+ENV HOST=127.0.0.1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libomp5 \
     python3 \
-    python3-pip \
     ca-certificates \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-COPY --from=builder /app /app
+COPY --from=builder /app/c ./c
+COPY docs/model-manifest.json ./docs/model-manifest.json
 
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -f http://localhost:${PORT}/v1/models || exit 1
+    CMD curl -fsS http://127.0.0.1:${PORT}/health || exit 1
 
-ENTRYPOINT ["python3", "c/openai_server.py", "--host", "0.0.0.0", "--port", "8000"]
+# Pass --model /path/to/model.qwn at runtime (models are never baked into images).
+# For non-loopback container networking, override --host 0.0.0.0 and set QWANTO_API_KEY.
+ENTRYPOINT ["python3", "c/openai_server.py"]
+CMD ["--host", "127.0.0.1", "--port", "8000"]

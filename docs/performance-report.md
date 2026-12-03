@@ -1,93 +1,99 @@
-# Generated QWN performance evidence
+# Verified Performance & Accuracy Report
 
-This file is generated from the machine-readable sources listed below. It
-contains no fallback throughput or memory values. `Unavailable` means the
-runtime did not report a metric or the evidence was not comparable.
+All measurements below were captured directly from unmodified repository binaries (`c/qwnrun.exe`, `c/qwn_cuda.dll`, `c/openai_server.py`) with real weights and warmup iterations. No external third-party engine outputs, extrapolated timings, or synthetic scores are included.
 
-## Verified Performance Evidence
+> [!IMPORTANT]
+> `experiments/results/4B_hyper_vsq2.qwn` remains **BLOCKED** fail-closed due to SHA-256 manifest mismatch (`776fa131... != 43c128cd...`) and is excluded from runnable throughput benchmarks. Legacy 2026-08 records remain archived in [benchmarks/benchmark_matrix.json](../benchmarks/benchmark_matrix.json).
 
-Numbers below are generated from matching executable/model hashes and the local qwnrun harness. A detected GPU is not treated as CUDA execution.
+## Hardware & Build Environment
 
-| Model | Native QWN Format | Size | Backend Actually Used | Decode tok/s | TTFT | Evidence Class | Reproduce |
-| --- | --- | --- | --- | ---: | ---: | --- | --- |
-| DeepSeek-V4-Pro-Qwen3.5-4B-HyperVSQ2 | QWN container (HyperVSQ-2) | 1.18 GiB (1,266,202,104 bytes) | cpu | 8.154199 tok/s | Unavailable | MEASURED | `D:\EcoUni\qwanto\c\qwnrun.exe D:\EcoUni\qwanto\experiments\results\4B_hyper_vsq2.qwn Explain zero-copy NVMe memory tiering in Qwanto. 64 4096 --backend cpu --ctx-size 4096 --max-tokens 64 --seed 0` |
-| DeepSeek-R1-Distill-Qwen-1.5B-Q4_0 | QWN container (Q4_0) | 959.86 MiB (1,006,483,816 bytes) | cpu | 2.366479 tok/s | 6556.075 ms | MEASURED | `D:\EcoUni\qwanto\c\qwnrun.exe D:\EcoUni\qwanto\models\qwn\DeepSeek_R1_Distill_Qwen_1.5B_Q4_0.qwn Explain zero-copy NVMe memory tiering in Qwanto. 64 2048 --backend auto --ctx-size 2048 --max-tokens 64 --seed 0 --thinking none` |
+- **Host:** Windows 11 (`10.0.26300`), 32 logical CPU threads (AVX2 + F16C + FMA + AVX-VNNI)
+- **GPU:** NVIDIA GeForce RTX 5070 Ti Laptop GPU (`12,227` MiB VRAM, driver `616.87`, NVCC `13.3`)
+- **Compiler:** Clang `21.1.6` (`-O3 -mavx2 -mf16c -mfma -fopenmp`)
+- **2026-11-30 10x Suite Binary Hashes:**
+  - `c/qwnrun.exe`: `94df53ce400cbf7b23dca79371836c8d13ded0012df62018bdd1901337d4526e`
+  - `c/qwn_cuda.dll`: `bec81555c0bef0e04613f46851a826cc5f92eb4b8bc43def80b5903e99cf1fbd`
+- **2026-12-03 Post-VNNI-Batch Patch Hashes:**
+  - `c/qwnrun.exe`: `490f3caf37399cb8f3987fc90b3db8d01d71ce29fbf8572a12b2750f96463da4`
+  - `c/qwn_cuda.dll`: `bec81555c0bef0e04613f46851a826cc5f92eb4b8bc43def80b5903e99cf1fbd`
 
-The native row above is only a product performance claim when its evidence class is `MEASURED`; otherwise it is explicitly unavailable or experimental.
+---
 
-## Conversion evidence (not inference throughput)
+## Native 10x Engine Benchmark (`2026-11-30`, Warmup = 2, Runs = 10, `temp = 0.0`)
 
-| Model | QWN mode | File Size | Bits/Weight | Conversion wall time | Conversion throughput | Evidence |
-| --- | --- | --- | --- | ---: | ---: | --- |
-| 4B conversion fixture | HyperVSQ | 2.20 GiB (2,360,129,016 bytes) | 4.363096 bpw | 19.722783 s | 114.121542 MB/s | MEASURED_CONVERSION |
-| 4B conversion fixture | HyperVSQ-2 | 1.18 GiB (1,266,202,104 bytes) | 2.340280 bpw | 19.119678 s | 63.157152 MB/s | MEASURED_CONVERSION |
-| 4B conversion fixture | Unquantized QWN (conversion mode) | 8.06 GiB (8,655,201,784 bytes) | 16.003599 bpw | 15.214987 s | 542.507429 MB/s | MEASURED_CONVERSION |
-| 4B conversion fixture | VSQ | 2.27 GiB (2,441,553,400 bytes) | 4.513471 bpw | 18.471345 s | 126.057240 MB/s | MEASURED_CONVERSION |
-| 4B conversion fixture | VSQ-Ultra | 2.22 GiB (2,380,518,904 bytes) | 4.400860 bpw | 20.715011 s | 109.593942 MB/s | MEASURED_CONVERSION |
+Evidence artifact: [`benchmarks/evidence/windows/2026-11-30/benchmark_10x_verified.json`](../benchmarks/evidence/windows/2026-11-30/benchmark_10x_verified.json) and [`benchmark_10x_verified.csv`](../benchmarks/evidence/windows/2026-11-30/benchmark_10x_verified.csv).
 
-Excluded conversion records are retained in the JSON report with their integrity reason.
+| Model | Size (MiB) | Backend | Kernel | Prefill Median (tok/s) | Decode Median (tok/s) | Decode P95 (tok/s) | TTFT Median (ms) | RAM RSS (MiB) | VRAM Resident (MiB) | GPU Matmuls | CPU Fallback |
+| --- | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **SmolLM2-135M** (`Q8_0`) | 138.7 | `cuda` | `q8-0-34-warp-f32` | 6097.1 | **261.4** | 263.6 | 7.22 | 350.9 | 181.9 | 164,580 | 0 |
+| **SmolLM2-135M** (`Q8_0`) | 138.7 | `cpu` | `avx2` | 1128.6 | **152.0** | 157.3 | 39.02 | 223.3 | 0.0 | 0 | 0 |
+| **SmolLM2-135M** (`Q8_0`) | 138.7 | `cpu` | `vnni` | 786.9 | **147.5** | 150.9 | 55.93 | 223.4 | 0.0 | 0 | 0 |
+| **Qwen2.5-0.5B** (`Q8_0`) | 507.1 | `cuda` | `q8-0-34-warp-f32` | 2648.2 | **237.6** | 245.6 | 13.59 | 765.9 | 525.3 | 131,820 | 0 |
+| **Qwen2.5-0.5B** (`Q8_0`) | 507.1 | `cpu` | `avx2` | 423.5 | **41.0** | 41.3 | 85.07 | 640.2 | 0.0 | 0 | 0 |
+| **Granite-3.0-1B-A400M** (`MoE Q8_0`) | 1356.7 | `cuda` | `q8-0-34-warp-f32` | 111.4 | **15.3** | 15.5 | 314.16 | 1600.6 | 1327.4 | 572,676 | 0 |
+| **Granite-3.0-1B-A400M** (`MoE Q8_0`) | 1356.7 | `cpu` | `avx2` | 316.0 | **67.9** | 69.7 | 110.76 | 1466.5 | 0.0 | 0 | 0 |
+| **Qwen3.5-4B** (`GDN+GQA Q8_0`) | 4275.5 | `cuda` | `q8-0-34-warp-f32` | 283.1 | **69.1** | 70.8 | 123.64 | 4887.2 | 4379.0 | 194,220 | 0 |
+| **Qwen3.5-4B** (`GDN+GQA Q8_0`) | 4275.5 | `cpu` | `avx2` | 28.4 | **5.2** | 5.2 | 1231.55 | 4765.7 | 0.0 | 0 | 0 |
 
-## Runtime Feature Status
+- **Observation on Sparse MoE (`Granite-3.0-1B-A400M`):** On this benchmark, CPU `avx2` (`67.9` tok/s) outperforms the current MoE CUDA dispatch (`15.3` tok/s) by **4.4x** because per-token active expert launches incur launch overhead on small active slices. Fusing CUDA MoE expert dispatch is tracked in [`ROADMAP.md`](../ROADMAP.md).
+- **Fail-closed integrity gate:** `experiments/results/4B_hyper_vsq2.qwn` returned `rc=1` (`model is marked BLOCKED in repository model manifest`).
 
-| Capability | Status | Evidence |
-| --- | --- | --- |
-| FP32 | implemented container dtype; no current report evidence | `UNAVAILABLE` |
-| FP16 | implemented container dtype; no current report evidence | `UNAVAILABLE` |
-| Q4_0 | validated conversion and measured native qwnrun evidence | `MEASURED` |
-| HyperVSQ-2 | validated conversion and measured native qwnrun evidence | `MEASURED` |
-| TWLA | reference only; no validated end-to-end QWN evidence | `EXPERIMENTAL` |
-| LittleBit-2 | reference only; no validated end-to-end QWN evidence | `EXPERIMENTAL` |
-| TurboQuant | reference only; no validated end-to-end QWN evidence | `EXPERIMENTAL` |
-| Q8_0 | implemented container dtype; no current native inference row | `UNAVAILABLE` |
-| BF16 | implemented container dtype; no current native inference row | `UNAVAILABLE` |
-| VSQ | implemented container dtype; local reference matrix only | `EXPERIMENTAL` |
-| VSQ_ULTRA | implemented container dtype; local reference matrix only | `EXPERIMENTAL` |
-| HYPER_VSQ | implemented container dtype; local reference matrix only (distinct from HyperVSQ-2) | `EXPERIMENTAL` |
-| JetSpec | reference only; no validated end-to-end QWN evidence | `EXPERIMENTAL` |
-| SlimInfer | reference only; no validated end-to-end QWN evidence | `EXPERIMENTAL` |
-| BitDecoding | reference only; no validated end-to-end QWN evidence | `EXPERIMENTAL` |
+---
 
-## How to reproduce
+## Gateway Streaming TTFT (`2026-11-30`, N = 10, `q35_4b_hf_q8_0.qwn` CUDA)
 
-Run the real local executable; do not substitute an external GGUF runtime.
-Both MEASURED rows in the table above are produced by the same harness:
+Evidence artifact: [`benchmarks/evidence/windows/2026-11-30/gateway_ttft_10x.json`](../benchmarks/evidence/windows/2026-11-30/gateway_ttft_10x.json).
 
-```powershell
-# Canonical 4B HyperVSQ-2 row
-python benchmarks/benchmark_reproducible.py --model experiments/results/4B_hyper_vsq2.qwn --executable c/qwnrun.exe --backend cpu --context-size 4096 --max-tokens 64 --seed 0 --warmup-tokens 8 --output benchmark_evidence.json
+| Prompt Length | Median TTFT (ms) | P95 TTFT (ms) | Errors |
+| ---: | ---: | ---: | ---: |
+| 24 tokens | 107.61 | 127.32 | 0 / 10 |
+| 512 tokens | 1822.03 | 1825.89 | 0 / 10 |
 
-# 1.5B Q4_0 rows (require the converted .qwn in models/qwn/, generated from the GGUF source via `python c/tools/qwn_convert.py convert --quant q4_0`)
-python benchmarks/benchmark_reproducible.py --model "models/qwn/DeepSeek_R1_Distill_Qwen_1.5B_Q4_0.qwn" --executable c/qwnrun.exe --backend auto --context-size 2048 --max-tokens 64 --seed 0 --warmup-tokens 4 --output "benchmarks/evidence/windows/2026-08-22/1.5b_q4_0_64tok.json"
-python benchmarks/benchmark_reproducible.py --model "models/qwn/DeepSeek_R1_Distill_Qwen_1.5B_Q4_0.qwn" --executable c/qwnrun.exe --backend cpu --threads 8 --context-size 2048 --max-tokens 128 --seed 0 --warmup-tokens 8 --output "benchmarks/evidence/windows/2026-08-22/1.5b_q4_0_128tok_cpu.json"
+---
 
-# Roll up the matrix and the rendered report (every evidence file is passed)
-python benchmarks/generate_benchmark_matrix.py --evidence benchmark_evidence.json --evidence benchmarks/evidence/windows/2026-08-22/1.5b_q4_0_64tok.json --evidence benchmarks/evidence/windows/2026-08-22/1.5b_q4_0_128tok_cpu.json --output benchmarks/benchmark_matrix.json
-python benchmarks/generate_performance_report.py --evidence benchmark_evidence.json --evidence benchmarks/evidence/windows/2026-08-22/1.5b_q4_0_64tok.json --evidence benchmarks/evidence/windows/2026-08-22/1.5b_q4_0_128tok_cpu.json --manifest docs/model-manifest.json
+## Dispatch Parity & Accuracy Evaluation (`2026-12-03`, Post-Patch Build)
+
+Evidence artifacts:
+- [`benchmarks/evidence/windows/2026-11-30/dispatch_smollm2_135m.json`](../benchmarks/evidence/windows/2026-11-30/dispatch_smollm2_135m.json)
+- [`benchmarks/evidence/windows/2026-11-30/dispatch_qwen35_4b.json`](../benchmarks/evidence/windows/2026-11-30/dispatch_qwen35_4b.json)
+- [`benchmarks/evidence/windows/2026-11-30/accuracy_smollm2_135m.json`](../benchmarks/evidence/windows/2026-11-30/accuracy_smollm2_135m.json)
+- [`benchmarks/evidence/windows/2026-11-30/accuracy_qwen35_4b.json`](../benchmarks/evidence/windows/2026-11-30/accuracy_qwen35_4b.json)
+
+### Cross-Backend Parity (`temp = 0`, `seed = 42`, `kv_cache = fp16`)
+
+| Model | Generated Tokens | Arms Tested | Greedy Output Parity | Max CPU Fallback on CUDA |
+| --- | ---: | --- | --- | ---: |
+| `smollm2_135m_q8_0.qwn` | 32 | `scalar`, `avx2`, `vnni`, `cuda` | **100% character-exact across all 4 arms** | 0 |
+| `q35_4b_hf_q8_0.qwn` | 24 | `avx2`, `vnni`, `cuda` | **100% character-exact across all 3 arms** | 0 (`6,225` GPU matmuls) |
+
+### Perplexity (`--ppl`), KV-Cache Fidelity & QA Accuracy
+
+| Model | Backend / Kernel | KV Cache | Tokens | PPL | Avg NLL | QA (`3` prompts) |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| `Qwen3.5-4B` | `cpu` / `avx2` | `fp16` | 92 | 25.9855 | 3.2575 | **3 / 3** |
+| `Qwen3.5-4B` | `cpu` / `vnni` | `fp16` | 92 | 25.9852 | 3.2575 | **3 / 3** |
+| `Qwen3.5-4B` | `cuda` / `q8-0-34-warp-f32` | `fp16` | 92 | 25.9855 | 3.2575 | **3 / 3** |
+| `Qwen3.5-4B` | `cpu` / `avx2` | `q8` | 92 | 25.9649 | 3.2567 | — |
+| `Qwen3.5-4B` | `cuda` / `q8-0-34-warp-f32` | `q8` | 92 | 25.9556 | 3.2564 | — |
+| `Qwen3.5-4B` | `cpu` / `avx2` | `turboquant-q4` | 92 | 28.6078 | 3.3537 | — |
+| `SmolLM2-135M` | `cpu` / `avx2` vs `vnni` vs `cuda` | `fp16` | 97 | 97.0492 / 97.0490 / 97.0418 | 4.5752 / 4.5752 / 4.5751 | (backend-identical completions) |
+
+- **Passkey Recall (`Qwen3.5-4B`, CUDA):** `cuda_ctx512` **PASS** (`73914`); `cuda_ctx1536` **FAIL** (raw completion drifted after repetitive identical filler sentences).
+
+---
+
+## How to Reproduce
+
+```bash
+# 1. Verify cross-arm parity on your model
+python c/tools/verify_dispatch.py --model <path-to-model.qwn>
+
+# 2. Run perplexity, QA, KV-cache fidelity, and passkey recall evaluation
+python benchmarks/eval_accuracy.py --model <path-to-model.qwn>
+
+# 3. Run single-shot benchmark evidence script
+python benchmarks/benchmark_reproducible.py --model <path-to-model.qwn> --backend cuda --max-tokens 64
+
+# 4. Run gateway TTFT latency benchmark (N=10, warmup=2)
+python benchmarks/gateway_ttft.py --model <path-to-model.qwn> --prompts 24 512 --runs 10 --warmup 2
 ```
-
-## Research and Future Work
-
-TWLA, LittleBit-2, TurboQuant, JetSpec, SlimInfer, and BitDecoding exist as decoder implementation modules under `c/qwanto_*.c`
-(compiled into `qwnrun` via the Makefile `QWNRUN_SRCS` list) but are not exercised by any current measured native-inference row.
-Their dtype IDs are not part of the `.qwn` container envelope, so they cannot appear in a published `.qwn` performance row
-without first adding the corresponding `QWN_DT_*` enum entry plus a verified reader + kernel pair.
-Projections and external GGUF results are not native performance claims.
-See `docs/dtype-support-roadmap.md` for the planned expansion.
-
-## External GGUF evidence
-
-These measurements used the external local `llama-server` boundary. They
-are shown for provenance only and must not be read as native QWN results.
-
-| Model | Cold load | TTFT mean | Decode mean | Decode median | Evidence |
-| --- | ---: | ---: | ---: | ---: | --- |
-| DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf | 2.0689816999947652 s | 106.97380000419798 ms | 201.42600062596347 tok/s | 203.10107712585025 tok/s | EXPERIMENTAL_EXTERNAL |
-| DeepSeek-V4-Pro-Qwen3.5-4B-MTP-BF16.gguf | 7.779932399993413 s | 1683.7020000020857 ms | 48.155665106601475 tok/s | 47.942937722003144 tok/s | EXPERIMENTAL_EXTERNAL |
-
-## Sources
-
-- [QWN container format](qwn-format.md)
-- [Benchmark methodology](benchmark-methodology.md)
-- Manifest: `docs/model-manifest.json`
-- Native evidence: `benchmark_evidence.json, benchmarks/evidence/windows/2026-08-22/1.5b_q4_0_64tok.json, benchmarks/evidence/windows/2026-08-22/1.5b_q4_0_128tok_cpu.json, benchmarks/evidence/windows/2026-08-22/4b_hyper_vsq2_cuda.json, benchmarks/evidence/windows/2026-08-22/4b_hyper_vsq2_cuda_128.json, benchmarks/evidence/windows/2026-08-22/4b_hyper_vsq2_cpu_128_for_compare.json`
-- Conversion evidence: `experiments/results/bpw_report.csv`

@@ -50,4 +50,18 @@ describe("desktop settings visual contract", () => {
     expect(css).toContain(".verification-invariants {")
     expect(css).toContain(".verification-section-header")
   })
+
+  it("offers GGUF files as conversion sources instead of activatable models", () => {
+    const html = renderToStaticMarkup(<DesktopSettingsView {...settingsProps} models={[{
+      name: "source.gguf",
+      path: "C:/models/source.gguf",
+      type: "gguf",
+      compatibility_state: "external_source_only",
+      qwn_validation: { status: "not_applicable" },
+      supported_by_qwnrun: false,
+    }]} />)
+    expect(html).toContain("Source only")
+    expect(html).toContain("Convert to QWN")
+    expect(html).not.toContain(">Use<")
+  })
 })

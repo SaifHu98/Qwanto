@@ -1,72 +1,52 @@
 # `.qwn` container format
 
-`.qwn` is the native dense-transformer container consumed by `qwnrun`.
-`c/qwn_container.h`, `c/qwn_container.c`, and the conversion tools are the
-implementation references; this document records the invariants that the
-runtime relies on.
+`.qwn` is the native transformer container consumed by `qwnrun`.
+`c/qwn_container.h`, `c/qwn_container.c`, and `c/tools/qwn_convert.py` are the
+implementation references; this document records the invariants that the runtime
+relies on.
 
 ## Layout
 
 | Region | Rule |
 | --- | --- |
-| Header | Exactly 4096 bytes |
-| Header fields | little-endian magic, version, tensor count, layer count, and payload byte count |
-| Descriptor table | Fixed `QwnTensorEntry` records: 64-byte name, dtype, dimensions, shape, offset, and size |
-| Payload | Tensor blocks are padded to 64-byte boundaries |
-| Tail | The conversion format records its final block offset in the final 8 bytes |
+| Header | Exactly `4096` bytes (`QWANTO_NATIVE_V1`, version `1`) |
+| Header fields | Little-endian magic, version, arch code, tensor count, inline count, params, arch dims, payload byte count |
+| Descriptor table | Fixed `136`-byte `QwnTensorEntry` records (`64`-byte name, dtype, ndims, shape, offset, size) |
+| Payload | Tensor blocks aligned to `4096`-byte boundaries and `64`-byte padded |
+| Tail | Final `32`-byte tail descriptor record + `8`-byte tail offset in the last 8 bytes of the file |
 
-Accepted container magic values are `QWN2`, `COLI`, and the legacy `QWN1`.
-The native decoder validates the header, tensor count, descriptor bounds, and
-payload bounds before using a tensor. The maximum descriptor count is the
-compile-time `QWN_MAX_TENSORS` limit in `qwn_container.h`.
+Accepted container magic values are `QWANTO_NATIVE_V1` (and legacy `QWN2`, `COLI`, `QWN1` header checks where applicable).
+The native decoder validates SHA-256 integrity, header bounds, tensor count, descriptor bounds, and payload bounds before accessing any weight tensor. The maximum descriptor count is bounded by `QWN_MAX_TENSORS` in `c/qwn_container.h`.
 
 ## Dtypes
 
-The dtype enum is defined by `c/qwanto_native.h` (`QWN_DT_*`) and read at
-runtime in `c/qwanto_native.c::dtype_name`. The mapping below is the only
-authoritative one. Anything not present here is refused by the loader
-before any tensor is touched; a container that lists an unknown dtype
-fails with `unsupported_dtype` and no inference runs.
+The dtype enum is defined by `c/qwanto_native.h` (`QWN_DT_*`). Anything outside this vocabulary is refused fail-closed (`unsupported_dtype`).
 
-| ID  | Name           | Bytes per block / elements per block | Implemented? | Notes                                  |
-|----:|----------------|--------------------------------------:|--------------|----------------------------------------|
-| `0` | `F32`          | —                                    | ✅ Yes        | Used for LayerNorm, embeddings, raw exports. |
-| `1` | `F16`          | —                                    | ✅ Yes        | Half-precision scalar/vector path.    |
-| `2` | `Q4_0`         | 18 / 32                              | ✅ Yes        | Conventional 4-bit, scalar/AVX2 kernels wired in qwnrun. |
-| `3` | `Q8_0`         | 34 / 32                              | ✅ Yes        | Storing/inference both supported; no measured native-inference row in the current performance report. |
-| `4` | `BF16`         | —                                    | ✅ Yes        | Stored and dequantized to F32 for matmul. |
-| `5` | `BYTES`        | —                                    | ✅ Yes        | Tokenizer bytes and similar opaque blobs. |
-| `6` | `VSQ`          | 36 / 64                              | 🟡 Experimental | Local reference only. No current performance row. |
-| `7` | `VSQ_ULTRA`    | 70 / 128                             | 🟡 Experimental | Local reference only.                  |
-| `8` | `HYPER_VSQ`    | 138 / 256                            | 🟡 Experimental | Earlier-gen HyperVSQ. Distinct from HyperVSQ-2. |
-| `9` | `HYPER_VSQ2`   | 74 / 256                             | ✅ Yes        | The only dtype with a release-quality CPU AVX-VNNI matmul AND a CUDA ABI 1 implementation. |
-| `10` | `Q2_K`        | 84 / 256                             | ✅ Yes        | Native scalar row decoder. |
-| `11` | `Q3_K`        | 110 / 256                            | ✅ Yes        | Native scalar row decoder. |
-| `12` | `Q8_K`        | 292 / 256                            | ✅ Yes        | Native scalar row decoder. |
-| `13` | `IQ2_XXS`     | 66 / 256                             | ✅ Yes        | Native GGML grid/sign row decoder. |
-| `14` | `IQ2_XS`      | 74 / 256                             | ✅ Yes        | Native GGML grid/sign row decoder. |
-| `15` | `IQ3_XXS`     | 98 / 256                             | ✅ Yes        | Native GGML grid/sign row decoder. |
-| `16` | `IQ3_S`       | 110 / 256                            | ✅ Yes        | Native GGML grid/sign row decoder. |
-| `17` | `IQ2_S`       | 82 / 256                             | ✅ Yes        | Native GGML grid/sign row decoder. |
-| `18` | `IQ4_NL`      | 18 / 32                              | ✅ Yes        | Native GGML non-linear codebook row decoder. |
-| `19` | `IQ4_XS`      | 136 / 256                            | ✅ Yes        | Native GGML scale/codebook row decoder. |
+| ID | Name | Storage / Block | Implemented? | Notes |
+| ---: | --- | ---: | --- | --- |
+| `0` | `F32` | — | Yes | LayerNorm, biases, MoE router, CUDA `f32_gemv_f32` |
+| `1` | `F16` | — | Yes | Half-precision embeddings and vector path |
+| `2` | `Q4_0` | 18 / 32 | Yes | CPU scalar/AVX2 + CUDA `q4_0_gemv_q8` (`__dp4a`) |
+| `3` | `Q8_0` | 34 / 32 | Yes | CPU AVX2 / opt-in VNNI + CUDA `q8_0_gemv_f32` / tiled GEMM |
+| `4` | `BF16` | — | Yes | Embeddings & upcast-to-F32 path |
+| `5` | `BYTES` | 1 / byte | Yes | Embedded `__qwn.config` and `__qwn.tokenizer` payloads |
+| `6` | `VSQ` | 36 / 64 | Experimental | Local CPU reference path |
+| `7` | `VSQ_ULTRA` | 70 / 128 | Experimental | Local CPU reference path |
+| `8` | `HYPER_VSQ` | 138 / 256 | Experimental | Earlier-gen HyperVSQ; distinct from HyperVSQ-2 |
+| `9` | `HYPER_VSQ2` | 74 / 256 | Yes | CPU AVX-VNNI delayed reduction + CUDA `__dp4a` resident/tiled kernels (checked-in 4B file on repo host is quarantined `BLOCKED`) |
+| `10` | `Q2_K` | 84 / 256 | Yes | Native CPU scalar row decoder |
+| `11` | `Q3_K` | 110 / 256 | Yes | Native CPU scalar row decoder |
+| `12` | `Q8_K` | 292 / 256 | Yes | Native CPU scalar row decoder |
+| `13` | `IQ2_XXS` | 66 / 256 | Yes | Canonical GGML grid/sign CPU decoder |
+| `14` | `IQ2_XS` | 74 / 256 | Yes | Canonical GGML grid/sign CPU decoder |
+| `15` | `IQ3_XXS` | 98 / 256 | Yes | Canonical GGML grid/sign CPU decoder |
+| `16` | `IQ3_S` | 110 / 256 | Yes | Canonical GGML grid/sign CPU decoder |
+| `17` | `IQ2_S` | 82 / 256 | Yes | Canonical GGML grid/sign CPU decoder |
+| `18` | `IQ4_NL` | 18 / 32 | Yes | Canonical GGML codebook CPU decoder |
+| `19` | `IQ4_XS` | 136 / 256 | Yes | Canonical GGML scale/codebook CPU decoder |
 
-`TWLA`, `LittleBit-2`, `TurboQuant`, `JetSpec`, `SlimInfer`, and `BitDecoding`
-are *runtime modules* under `c/qwanto_*.c`, not container dtype IDs. They
-exist as decoder implementations or agentic frameworks, not as values
-written into a `.qwn` file. A claim like `TWLA is a .qwn dtype` is wrong;
-those files are reference or experimental work without published end-to-end
-model evidence in any measured row. See `docs/qwn-supported-quantizations.md`
-for the complete matrix and the explicit "what we will not claim" list.
+`TWLA`, `LittleBit-2`, `TurboQuant`, `JetSpec`, `SlimInfer`, and `BitDecoding` exist as decoder/module implementations under `c/qwanto_*.c`, not container weight dtype IDs. See [`qwn-supported-quantizations.md`](qwn-supported-quantizations.md) for the complete support matrix and explicit non-claims.
 
-A dtype name or bits-per-weight claim is valid only when it comes from the
-container descriptor or a conversion artifact; never from marketing copy.
+## Runtime Relationship
 
-
-## Runtime relationship
-
-`qwnrun` memory-maps the container and uses the project’s VRAM → RAM → NVMe
-residency model. The Tauri package includes the executable, not the container.
-The model registry marks malformed containers invalid and marks GGUF,
-Safetensors, and PyTorch files as conversion sources rather than silently
-treating them as native QWN.
+`qwnrun` verifies SHA-256 integrity fail-closed, validates container descriptors, memory-maps payloads, and executes either GPU-resident CUDA kernels or the tiered `VRAM → RAM → NVMe mmap` CPU fallback. Installers never bundle `.qwn`, `.gguf`, or `.safetensors` weights.

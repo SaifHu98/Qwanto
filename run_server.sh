@@ -1,53 +1,29 @@
-#!/bin/bash
-# Qwanto/Colibri Quick Launcher (Linux/macOS/WSL)
-# Edit MODEL_PATH below or export MODEL_PATH=/your/model/path
+#!/usr/bin/env bash
+# Qwanto Native Quick Launcher (Linux/macOS/WSL)
+# Usage: MODEL_PATH=/path/to/model.qwn ./run_server.sh
+set -euo pipefail
 
-MODEL_PATH="${MODEL_PATH:-/mnt/nvme/glm52_i4}"
-RAM_GB="${RAM_GB:-20}"
+ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
+MODEL_PATH="${MODEL_PATH:-}"
+HOST="${HOST:-127.0.0.1}"
 PORT="${PORT:-8000}"
-AUTO_TIER="${AUTO_TIER:-1}"
 
 echo ""
-echo "  ██████╗ ███████╗████████╗███████╗ ██████╗ █████╗ ███╗   ██╗"
-echo "  ██╔══██╗██╔════╝╚══██╔══╝██╔════╝██╔════╝██╔══██╗████╗  ██║"
-echo "  ██████╔╝█████╗     ██║   █████╗  ██║     ███████║██╔██╗ ██║"
-echo "  ██╔══██╗██╔══╝     ██║   ██╔══╝  ██║     ██╔══██║██║╚██╗██║"
-echo "  ██║  ██║███████╗   ██║   ███████╗╚██████╗██║  ██║██║ ╚████║"
-echo "  ╚═╝  ╚═╝╚══════╝   ╚═╝   ╚══════╝ ╚═════╝╚═╝  ╚═╝╚═╝  ╚═══╝"
-echo ""
-echo "  Qwanto / Colibri - Unified Inference Runtime"
-echo "  CPU • GPU • RAM • NVMe - Measured, Not Assumed"
-echo ""
-echo "  Model:  $MODEL_PATH"
-echo "  RAM:    ${RAM_GB} GB"
-echo "  Port:   $PORT"
-echo "  URL:    http://127.0.0.1:$PORT/"
+echo "  Qwanto Native — Local Inference Runtime & OpenAI Gateway"
+echo "  Loopback: http://${HOST}:${PORT}/"
 echo ""
 
-if [ ! -f "$MODEL_PATH/tokenizer.json" ]; then
-    echo "[ERROR] Model not found at $MODEL_PATH"
-    echo ""
-    echo "Edit this file and set MODEL_PATH, or export MODEL_PATH=/your/path"
-    echo "Download: https://huggingface.co/mateogrgic/GLM-5.2-colibri-int4-with-int8-mtp"
-    echo "Convert:  cd c && ./qwanto convert --model \$MODEL_PATH --ebits 4 --io-bits 8"
-    echo ""
+if [ -z "$MODEL_PATH" ] || [ ! -f "$MODEL_PATH" ]; then
+    echo "[ERROR] Set MODEL_PATH to an existing verified .qwn file."
+    echo "  Example: MODEL_PATH=./models/model.qwn ./run_server.sh"
+    echo "  Convert: python3 c/coli pack path/to/hf-model output.qwn --quant q8_0"
     exit 1
 fi
 
-cd "$(dirname "$0")/c"
-
-if [ ! -f "./glm" ]; then
-    echo "[INFO] Building engine..."
-    ./setup.sh
-    echo ""
+cd "$ROOT_DIR"
+if [ ! -x "c/qwnrun" ]; then
+    echo "[INFO] Building c/qwnrun..."
+    make -C c qwnrun
 fi
 
-echo "[INFO] Starting server with web dashboard..."
-echo "[INFO] Press Ctrl+C to stop"
-echo ""
-
-if [ "$AUTO_TIER" = "1" ]; then
-    ./coli web --model "$MODEL_PATH" --ram "$RAM_GB" --port "$PORT" --auto-tier
-else
-    ./coli web --model "$MODEL_PATH" --ram "$RAM_GB" --port "$PORT"
-fi
+exec python3 c/coli web --model "$MODEL_PATH" --host "$HOST" --port "$PORT"

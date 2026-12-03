@@ -46,6 +46,8 @@ jobs:
               - 'c/**/*.py'
               - 'c/tests/**/*.py'
               - 'benchmarks/**'
+              - 'examples/**'
+              - 'pyproject.toml'
               - 'skills/**'
               - '.github/workflows/**'
             web:
@@ -68,6 +70,9 @@ jobs:
           - os: ubuntu-latest
             cc: gcc
             artifact: qwnrun
+          - os: macos-latest
+            cc: clang
+            artifact: qwnrun
           - os: windows-latest
             cc: clang
             artifact: qwnrun.exe
@@ -86,19 +91,23 @@ jobs:
         shell: pwsh
         run: |
           Set-Location c
-          $ompLib = (& clang --print-file-name=libomp.lib).Trim()
-          if (-not (Test-Path -LiteralPath $ompLib) -or $ompLib -match '\\arm64\\') {
-            $ompRoots = @('C:\Program Files\Microsoft Visual Studio', 'C:\Program Files (x86)\Microsoft Visual Studio')
-            if (-not [string]::IsNullOrWhiteSpace($env:VCToolsInstallDir) -and (Test-Path -LiteralPath $env:VCToolsInstallDir)) { $ompRoots += $env:VCToolsInstallDir }
-            $ompLib = Get-ChildItem -Path $ompRoots -Filter libomp.lib -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\lib\\x64\\libomp\.lib$' } | Select-Object -First 1 -ExpandProperty FullName
-          }
-          if (-not $ompLib -or -not (Test-Path -LiteralPath $ompLib)) { throw 'LLVM OpenMP import library was not found.' }
-          $ompDllRoots = @('C:\Program Files\Microsoft Visual Studio', 'C:\Program Files (x86)\Microsoft Visual Studio')
+          $ompRoots = @('C:\Program Files\Microsoft Visual Studio', 'C:\Program Files (x86)\Microsoft Visual Studio')
+          if (-not [string]::IsNullOrWhiteSpace($env:VCToolsInstallDir) -and (Test-Path -LiteralPath $env:VCToolsInstallDir)) { $ompRoots += $env:VCToolsInstallDir }
+          $ompLib = Get-ChildItem -Path $ompRoots -Filter libomp.lib -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\lib\\x64\\libomp\.lib$' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $ompLib) { throw 'MSVC LLVM OpenMP x64 import library was not found.' }
+          $ompDllRoots = $ompRoots
           foreach ($root in @($env:VCToolsRedistDir, $env:VCToolsInstallDir)) { if (-not [string]::IsNullOrWhiteSpace($root) -and (Test-Path -LiteralPath $root)) { $ompDllRoots += $root } }
-          $ompDll = Get-ChildItem -Path $ompDllRoots -Filter libomp140.x86_64.dll -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\(?:x64|amd64)\\' } | Select-Object -First 1
-          sccache clang -O3 -mavx2 -mf16c -mfma -fopenmp -D_CRT_SECURE_NO_WARNINGS -Wno-deprecated-declarations "-DQWN_BUILD_OPT_FLAGS=O3,mavx2,mf16c,mfma,openmp" qwnrun.c qwn_runtime_config.c qwanto_decode.c qwanto_native.c qwanto_kernels.c qwanto_turboquant.c qwanto_gpu.c qwanto_autopilot.c qwanto_thinking.c qwn_speculative.c qwanto_agentic.c qwanto_bitdecoding.c qwanto_jetspec.c qwanto_talon.c qwanto_sliminfer.c qwanto_pquant.c qwanto_littlebit.c qwn_paged_kv.c -o qwnrun.exe -lpsapi $ompLib
+          $ompDll = Get-ChildItem -Path $ompDllRoots -Filter libomp140.x86_64.dll -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\(?:x64|amd64)\\' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $ompDll) { throw 'MSVC LLVM OpenMP x64 runtime DLL was not found.' }
+          sccache clang -O3 -mavx2 -mf16c -mfma -fopenmp -D_CRT_SECURE_NO_WARNINGS -Wno-deprecated-declarations "-DQWN_BUILD_OPT_FLAGS=O3,mavx2,mf16c,mfma,openmp" qwnrun.c qwn_runtime_config.c qwanto_decode.c qwanto_native.c qwanto_kernels.c qwanto_turboquant.c qwanto_gpu.c qwanto_autopilot.c qwanto_thinking.c qwn_speculative.c qwanto_agentic.c qwanto_bitdecoding.c qwanto_jetspec.c qwanto_talon.c qwanto_sliminfer.c qwanto_pquant.c qwanto_littlebit.c qwn_paged_kv.c -o qwnrun.exe -lpsapi $ompLib.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item -LiteralPath $ompDll.FullName -Destination libomp140.x86_64.dll -Force
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'qwnrun-isolated-smoke'
+          New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
+          Copy-Item -LiteralPath qwnrun.exe -Destination (Join-Path $smokeDir 'qwnrun.exe') -Force
+          Copy-Item -LiteralPath libomp140.x86_64.dll -Destination (Join-Path $smokeDir 'libomp140.x86_64.dll') -Force
+          $buildInfo = & (Join-Path $smokeDir 'qwnrun.exe') --build-info 2>&1
+          if ($LASTEXITCODE -ne 0 -or $buildInfo -notmatch 'openmp_runtime_loaded=true') { throw "Isolated qwnrun OpenMP smoke test failed: $buildInfo" }
           python tools/build_and_run_c_tests.py
       - name: Upload native runtime
         uses: actions/upload-artifact@v4

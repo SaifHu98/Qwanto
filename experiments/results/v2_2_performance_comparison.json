@@ -1,0 +1,522 @@
+{
+  "benchmark_timestamp": "2026-11-09T15:17:39Z",
+  "hardware": "NVIDIA GeForce RTX 5070 Ti Laptop GPU",
+  "base_model": "HuggingFaceTB/SmolLM-135M",
+  "test_dataset": "experiments/data/intelligence_eval_v2_300.json (split=test)",
+  "total_blind_cases": 185,
+  "progressive_stages_summary": {
+    "base_model": {
+      "description": "SmolLM-135M Base (Unadapted)",
+      "adapter_path": "None (Base Model)",
+      "total_cases": 185,
+      "passed_cases": 20,
+      "overall_accuracy": 0.1081,
+      "execution_time_seconds": 195.68,
+      "avg_latency_ms": 1057.73,
+      "domain_breakdown": {
+        "arabic_reasoning": 0.0,
+        "english_logic": 0.0741,
+        "mathematics": 0.2059,
+        "coding_executable": 0.1765,
+        "factual_recall": 0.0952,
+        "multi_hop_reasoning": 0.1429,
+        "hallucination_resistance": 0.0
+      },
+      "domain_counts": {
+        "arabic_reasoning": {
+          "total": 27,
+          "passed": 0
+        },
+        "english_logic": {
+          "total": 27,
+          "passed": 2
+        },
+        "mathematics": {
+          "total": 34,
+          "passed": 7
+        },
+        "coding_executable": {
+          "total": 34,
+          "passed": 6
+        },
+        "factual_recall": {
+          "total": 21,
+          "passed": 2
+        },
+        "multi_hop_reasoning": {
+          "total": 21,
+          "passed": 3
+        },
+        "hallucination_resistance": {
+          "total": 21,
+          "passed": 0
+        }
+      },
+      "catastrophic_forgetting": {
+        "baseline_solved_total": 20,
+        "retained_by_current": 20,
+        "retention_rate": 1.0,
+        "forgotten_case_ids": []
+      }
+    },
+    "lora_sft_500": {
+      "description": "LoRA SFT-500 (Stage 1)",
+      "adapter_path": "D:\\EcoUni\\qwanto\\experiments\\checkpoints\\qwanto_lora_sft_500",
+      "total_cases": 185,
+      "passed_cases": 15,
+      "overall_accuracy": 0.0811,
+      "execution_time_seconds": 239.16,
+      "avg_latency_ms": 1292.78,
+      "domain_breakdown": {
+        "arabic_reasoning": 0.0,
+        "english_logic": 0.1111,
+        "mathematics": 0.2647,
+        "coding_executable": 0.0294,
+        "factual_recall": 0.0,
+        "multi_hop_reasoning": 0.0952,
+        "hallucination_resistance": 0.0
+      },
+      "domain_counts": {
+        "arabic_reasoning": {
+          "total": 27,
+          "passed": 0
+        },
+        "english_logic": {
+          "total": 27,
+          "passed": 3
+        },
+        "mathematics": {
+          "total": 34,
+          "passed": 9
+        },
+        "coding_executable": {
+          "total": 34,
+          "passed": 1
+        },
+        "factual_recall": {
+          "total": 21,
+          "passed": 0
+        },
+        "multi_hop_reasoning": {
+          "total": 21,
+          "passed": 2
+        },
+        "hallucination_resistance": {
+          "total": 21,
+          "passed": 0
+        }
+      },
+      "catastrophic_forgetting": {
+        "baseline_solved_total": 20,
+        "retained_by_current": 8,
+        "retention_rate": 0.4,
+        "forgotten_case_ids": [
+          "en_036",
+          "code_024",
+          "fact_030",
+          "math_028",
+          "code_025",
+          "code_026",
+          "code_048",
+          "code_033",
+          "fact_019",
+          "multihop_035",
+          "en_028",
+          "multihop_029"
+        ]
+      }
+    },
+    "lora_sft_1000": {
+      "description": "LoRA SFT-1000 (Stage 2)",
+      "adapter_path": "D:\\EcoUni\\qwanto\\experiments\\checkpoints\\qwanto_lora_sft_1000",
+      "total_cases": 185,
+      "passed_cases": 13,
+      "overall_accuracy": 0.0703,
+      "execution_time_seconds": 220.03,
+      "avg_latency_ms": 1189.34,
+      "domain_breakdown": {
+        "arabic_reasoning": 0.0,
+        "english_logic": 0.1111,
+        "mathematics": 0.2647,
+        "coding_executable": 0.0294,
+        "factual_recall": 0.0,
+        "multi_hop_reasoning": 0.0,
+        "hallucination_resistance": 0.0
+      },
+      "domain_counts": {
+        "arabic_reasoning": {
+          "total": 27,
+          "passed": 0
+        },
+        "english_logic": {
+          "total": 27,
+          "passed": 3
+        },
+        "mathematics": {
+          "total": 34,
+          "passed": 9
+        },
+        "coding_executable": {
+          "total": 34,
+          "passed": 1
+        },
+        "factual_recall": {
+          "total": 21,
+          "passed": 0
+        },
+        "multi_hop_reasoning": {
+          "total": 21,
+          "passed": 0
+        },
+        "hallucination_resistance": {
+          "total": 21,
+          "passed": 0
+        }
+      },
+      "catastrophic_forgetting": {
+        "baseline_solved_total": 20,
+        "retained_by_current": 8,
+        "retention_rate": 0.4,
+        "forgotten_case_ids": [
+          "code_024",
+          "fact_030",
+          "math_028",
+          "code_025",
+          "code_026",
+          "code_048",
+          "multihop_034",
+          "fact_019",
+          "code_033",
+          "multihop_035",
+          "en_036",
+          "multihop_029"
+        ]
+      }
+    },
+    "lora_sft_3000": {
+      "description": "LoRA SFT-3000 (Stage 3)",
+      "adapter_path": "D:\\EcoUni\\qwanto\\experiments\\checkpoints\\qwanto_lora_sft_3000",
+      "total_cases": 185,
+      "passed_cases": 16,
+      "overall_accuracy": 0.0865,
+      "execution_time_seconds": 221.07,
+      "avg_latency_ms": 1194.96,
+      "domain_breakdown": {
+        "arabic_reasoning": 0.0,
+        "english_logic": 0.0741,
+        "mathematics": 0.2941,
+        "coding_executable": 0.0588,
+        "factual_recall": 0.0,
+        "multi_hop_reasoning": 0.0952,
+        "hallucination_resistance": 0.0
+      },
+      "domain_counts": {
+        "arabic_reasoning": {
+          "total": 27,
+          "passed": 0
+        },
+        "english_logic": {
+          "total": 27,
+          "passed": 2
+        },
+        "mathematics": {
+          "total": 34,
+          "passed": 10
+        },
+        "coding_executable": {
+          "total": 34,
+          "passed": 2
+        },
+        "factual_recall": {
+          "total": 21,
+          "passed": 0
+        },
+        "multi_hop_reasoning": {
+          "total": 21,
+          "passed": 2
+        },
+        "hallucination_resistance": {
+          "total": 21,
+          "passed": 0
+        }
+      },
+      "catastrophic_forgetting": {
+        "baseline_solved_total": 20,
+        "retained_by_current": 10,
+        "retention_rate": 0.5,
+        "forgotten_case_ids": [
+          "en_036",
+          "code_024",
+          "fact_030",
+          "code_026",
+          "code_048",
+          "code_033",
+          "fact_019",
+          "multihop_035",
+          "en_028",
+          "multihop_029"
+        ]
+      }
+    },
+    "lora_sft_5000": {
+      "description": "LoRA SFT-5000 (Stage 4)",
+      "adapter_path": "D:\\EcoUni\\qwanto\\experiments\\checkpoints\\qwanto_lora_sft_5000",
+      "total_cases": 185,
+      "passed_cases": 21,
+      "overall_accuracy": 0.1135,
+      "execution_time_seconds": 228.46,
+      "avg_latency_ms": 1234.93,
+      "domain_breakdown": {
+        "arabic_reasoning": 0.0,
+        "english_logic": 0.1111,
+        "mathematics": 0.3824,
+        "coding_executable": 0.0588,
+        "factual_recall": 0.0,
+        "multi_hop_reasoning": 0.1429,
+        "hallucination_resistance": 0.0
+      },
+      "domain_counts": {
+        "arabic_reasoning": {
+          "total": 27,
+          "passed": 0
+        },
+        "english_logic": {
+          "total": 27,
+          "passed": 3
+        },
+        "mathematics": {
+          "total": 34,
+          "passed": 13
+        },
+        "coding_executable": {
+          "total": 34,
+          "passed": 2
+        },
+        "factual_recall": {
+          "total": 21,
+          "passed": 0
+        },
+        "multi_hop_reasoning": {
+          "total": 21,
+          "passed": 3
+        },
+        "hallucination_resistance": {
+          "total": 21,
+          "passed": 0
+        }
+      },
+      "catastrophic_forgetting": {
+        "baseline_solved_total": 20,
+        "retained_by_current": 10,
+        "retention_rate": 0.5,
+        "forgotten_case_ids": [
+          "code_024",
+          "fact_030",
+          "math_050",
+          "code_025",
+          "code_026",
+          "code_033",
+          "fact_019",
+          "multihop_035",
+          "en_036",
+          "multihop_029"
+        ]
+      }
+    }
+  },
+  "winning_stage": "lora_sft_5000",
+  "ablation_study_summary": {
+    "cond1_base_only": {
+      "description": "Base Model (No RAG, No LoRA)",
+      "use_rag": false,
+      "total_cases": 185,
+      "passed_cases": 20,
+      "overall_accuracy": 0.1081,
+      "execution_time_seconds": 194.93,
+      "avg_latency_ms": 1053.65,
+      "domain_breakdown": {
+        "arabic_reasoning": 0.0,
+        "english_logic": 0.0741,
+        "mathematics": 0.2059,
+        "coding_executable": 0.1765,
+        "factual_recall": 0.0952,
+        "multi_hop_reasoning": 0.1429,
+        "hallucination_resistance": 0.0
+      },
+      "domain_counts": {
+        "arabic_reasoning": {
+          "total": 27,
+          "passed": 0
+        },
+        "english_logic": {
+          "total": 27,
+          "passed": 2
+        },
+        "mathematics": {
+          "total": 34,
+          "passed": 7
+        },
+        "coding_executable": {
+          "total": 34,
+          "passed": 6
+        },
+        "factual_recall": {
+          "total": 21,
+          "passed": 2
+        },
+        "multi_hop_reasoning": {
+          "total": 21,
+          "passed": 3
+        },
+        "hallucination_resistance": {
+          "total": 21,
+          "passed": 0
+        }
+      }
+    },
+    "cond2_base_rag": {
+      "description": "Base Model + Leak-Free Hybrid RAG",
+      "use_rag": true,
+      "total_cases": 185,
+      "passed_cases": 17,
+      "overall_accuracy": 0.0919,
+      "execution_time_seconds": 189.71,
+      "avg_latency_ms": 1025.44,
+      "domain_breakdown": {
+        "arabic_reasoning": 0.0,
+        "english_logic": 0.1111,
+        "mathematics": 0.2647,
+        "coding_executable": 0.0588,
+        "factual_recall": 0.0952,
+        "multi_hop_reasoning": 0.0476,
+        "hallucination_resistance": 0.0
+      },
+      "domain_counts": {
+        "arabic_reasoning": {
+          "total": 27,
+          "passed": 0
+        },
+        "english_logic": {
+          "total": 27,
+          "passed": 3
+        },
+        "mathematics": {
+          "total": 34,
+          "passed": 9
+        },
+        "coding_executable": {
+          "total": 34,
+          "passed": 2
+        },
+        "factual_recall": {
+          "total": 21,
+          "passed": 2
+        },
+        "multi_hop_reasoning": {
+          "total": 21,
+          "passed": 1
+        },
+        "hallucination_resistance": {
+          "total": 21,
+          "passed": 0
+        }
+      }
+    },
+    "cond3_lora_best": {
+      "description": "Base Model + lora_sft_5000 LoRA (No RAG)",
+      "use_rag": false,
+      "total_cases": 185,
+      "passed_cases": 21,
+      "overall_accuracy": 0.1135,
+      "execution_time_seconds": 227.41,
+      "avg_latency_ms": 1229.24,
+      "domain_breakdown": {
+        "arabic_reasoning": 0.0,
+        "english_logic": 0.1111,
+        "mathematics": 0.3824,
+        "coding_executable": 0.0588,
+        "factual_recall": 0.0,
+        "multi_hop_reasoning": 0.1429,
+        "hallucination_resistance": 0.0
+      },
+      "domain_counts": {
+        "arabic_reasoning": {
+          "total": 27,
+          "passed": 0
+        },
+        "english_logic": {
+          "total": 27,
+          "passed": 3
+        },
+        "mathematics": {
+          "total": 34,
+          "passed": 13
+        },
+        "coding_executable": {
+          "total": 34,
+          "passed": 2
+        },
+        "factual_recall": {
+          "total": 21,
+          "passed": 0
+        },
+        "multi_hop_reasoning": {
+          "total": 21,
+          "passed": 3
+        },
+        "hallucination_resistance": {
+          "total": 21,
+          "passed": 0
+        }
+      }
+    },
+    "cond4_lora_best_rag": {
+      "description": "Base Model + lora_sft_5000 LoRA + Leak-Free Hybrid RAG",
+      "use_rag": true,
+      "total_cases": 185,
+      "passed_cases": 14,
+      "overall_accuracy": 0.0757,
+      "execution_time_seconds": 233.79,
+      "avg_latency_ms": 1263.71,
+      "domain_breakdown": {
+        "arabic_reasoning": 0.0,
+        "english_logic": 0.1111,
+        "mathematics": 0.2353,
+        "coding_executable": 0.0588,
+        "factual_recall": 0.0,
+        "multi_hop_reasoning": 0.0476,
+        "hallucination_resistance": 0.0
+      },
+      "domain_counts": {
+        "arabic_reasoning": {
+          "total": 27,
+          "passed": 0
+        },
+        "english_logic": {
+          "total": 27,
+          "passed": 3
+        },
+        "mathematics": {
+          "total": 34,
+          "passed": 8
+        },
+        "coding_executable": {
+          "total": 34,
+          "passed": 2
+        },
+        "factual_recall": {
+          "total": 21,
+          "passed": 0
+        },
+        "multi_hop_reasoning": {
+          "total": 21,
+          "passed": 1
+        },
+        "hallucination_resistance": {
+          "total": 21,
+          "passed": 0
+        }
+      }
+    }
+  }
+}

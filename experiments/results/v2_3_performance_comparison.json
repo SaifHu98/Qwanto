@@ -1,0 +1,327 @@
+{
+  "timestamp": "2026-11-09T16:44:43Z",
+  "hardware": "NVIDIA GeForce RTX 5070 Ti Laptop GPU",
+  "base_model": "HuggingFaceTB/SmolLM-135M",
+  "dataset": "experiments/data/intelligence_eval_v2_300.json (split=test)",
+  "calibrated_threshold": 0.5,
+  "controlled_evaluation": {
+    "cond_a_base_model": {
+      "description": "A. Original Base Model (SmolLM-135M Base)",
+      "overall_accuracy": 0.1081,
+      "passed_cases": 20,
+      "total_cases": 185,
+      "execution_time_seconds": 222.24,
+      "avg_latency_ms": 1201.28,
+      "peak_vram_mb": 640.99,
+      "rag_coverage": 0.0,
+      "injected_rag_count": 0,
+      "domain_breakdown": {
+        "arabic_reasoning": 0.0,
+        "english_logic": 0.0741,
+        "mathematics": 0.2059,
+        "coding_executable": 0.1765,
+        "factual_recall": 0.0952,
+        "multi_hop_reasoning": 0.1429,
+        "hallucination_resistance": 0.0
+      },
+      "domain_counts": {
+        "arabic_reasoning": {
+          "total": 27,
+          "passed": 0
+        },
+        "english_logic": {
+          "total": 27,
+          "passed": 2
+        },
+        "mathematics": {
+          "total": 34,
+          "passed": 7
+        },
+        "coding_executable": {
+          "total": 34,
+          "passed": 6
+        },
+        "factual_recall": {
+          "total": 21,
+          "passed": 2
+        },
+        "multi_hop_reasoning": {
+          "total": 21,
+          "passed": 3
+        },
+        "hallucination_resistance": {
+          "total": 21,
+          "passed": 0
+        }
+      },
+      "catastrophic_forgetting": {
+        "baseline_solved_total": 20,
+        "retained_by_current": 20,
+        "retention_rate": 1.0,
+        "forgotten_ids": []
+      }
+    },
+    "cond_b_sft_5000": {
+      "description": "B. Original SFT-5000 (0% Replay Baseline)",
+      "overall_accuracy": 0.1135,
+      "passed_cases": 21,
+      "total_cases": 185,
+      "execution_time_seconds": 186.68,
+      "avg_latency_ms": 1009.1,
+      "peak_vram_mb": 642.75,
+      "rag_coverage": 0.0,
+      "injected_rag_count": 0,
+      "domain_breakdown": {
+        "arabic_reasoning": 0.0,
+        "english_logic": 0.1111,
+        "mathematics": 0.3824,
+        "coding_executable": 0.0588,
+        "factual_recall": 0.0,
+        "multi_hop_reasoning": 0.1429,
+        "hallucination_resistance": 0.0
+      },
+      "domain_counts": {
+        "arabic_reasoning": {
+          "total": 27,
+          "passed": 0
+        },
+        "english_logic": {
+          "total": 27,
+          "passed": 3
+        },
+        "mathematics": {
+          "total": 34,
+          "passed": 13
+        },
+        "coding_executable": {
+          "total": 34,
+          "passed": 2
+        },
+        "factual_recall": {
+          "total": 21,
+          "passed": 0
+        },
+        "multi_hop_reasoning": {
+          "total": 21,
+          "passed": 3
+        },
+        "hallucination_resistance": {
+          "total": 21,
+          "passed": 0
+        }
+      },
+      "catastrophic_forgetting": {
+        "baseline_solved_total": 20,
+        "retained_by_current": 10,
+        "retention_rate": 0.5,
+        "forgotten_ids": [
+          "multihop_035",
+          "multihop_029",
+          "code_025",
+          "fact_030",
+          "code_033",
+          "en_036",
+          "fact_019",
+          "code_026",
+          "code_024",
+          "math_050"
+        ]
+      }
+    },
+    "cond_c_sft_replay_20": {
+      "description": "C. SFT-5000 + 20% Replay (qwanto_lora_replay_20)",
+      "overall_accuracy": 0.0811,
+      "passed_cases": 15,
+      "total_cases": 185,
+      "execution_time_seconds": 140.18,
+      "avg_latency_ms": 757.73,
+      "peak_vram_mb": 642.75,
+      "rag_coverage": 0.0,
+      "injected_rag_count": 0,
+      "domain_breakdown": {
+        "arabic_reasoning": 0.0,
+        "english_logic": 0.0741,
+        "mathematics": 0.1765,
+        "coding_executable": 0.1176,
+        "factual_recall": 0.0952,
+        "multi_hop_reasoning": 0.0476,
+        "hallucination_resistance": 0.0
+      },
+      "domain_counts": {
+        "arabic_reasoning": {
+          "total": 27,
+          "passed": 0
+        },
+        "english_logic": {
+          "total": 27,
+          "passed": 2
+        },
+        "mathematics": {
+          "total": 34,
+          "passed": 6
+        },
+        "coding_executable": {
+          "total": 34,
+          "passed": 4
+        },
+        "factual_recall": {
+          "total": 21,
+          "passed": 2
+        },
+        "multi_hop_reasoning": {
+          "total": 21,
+          "passed": 1
+        },
+        "hallucination_resistance": {
+          "total": 21,
+          "passed": 0
+        }
+      },
+      "catastrophic_forgetting": {
+        "baseline_solved_total": 20,
+        "retained_by_current": 10,
+        "retention_rate": 0.5,
+        "forgotten_ids": [
+          "math_030",
+          "multihop_035",
+          "multihop_029",
+          "math_027",
+          "math_055",
+          "en_028",
+          "code_033",
+          "code_026",
+          "code_024",
+          "math_050"
+        ]
+      }
+    },
+    "cond_d_base_gated_rag": {
+      "description": "D. Base Model + Gated RAG (tau* = 0.5)",
+      "overall_accuracy": 0.0973,
+      "passed_cases": 18,
+      "total_cases": 185,
+      "execution_time_seconds": 157.25,
+      "avg_latency_ms": 849.99,
+      "peak_vram_mb": 656.13,
+      "rag_coverage": 0.1892,
+      "injected_rag_count": 35,
+      "domain_breakdown": {
+        "arabic_reasoning": 0.0,
+        "english_logic": 0.0741,
+        "mathematics": 0.2059,
+        "coding_executable": 0.1176,
+        "factual_recall": 0.0952,
+        "multi_hop_reasoning": 0.1429,
+        "hallucination_resistance": 0.0
+      },
+      "domain_counts": {
+        "arabic_reasoning": {
+          "total": 27,
+          "passed": 0
+        },
+        "english_logic": {
+          "total": 27,
+          "passed": 2
+        },
+        "mathematics": {
+          "total": 34,
+          "passed": 7
+        },
+        "coding_executable": {
+          "total": 34,
+          "passed": 4
+        },
+        "factual_recall": {
+          "total": 21,
+          "passed": 2
+        },
+        "multi_hop_reasoning": {
+          "total": 21,
+          "passed": 3
+        },
+        "hallucination_resistance": {
+          "total": 21,
+          "passed": 0
+        }
+      },
+      "catastrophic_forgetting": {
+        "baseline_solved_total": 20,
+        "retained_by_current": 17,
+        "retention_rate": 0.85,
+        "forgotten_ids": [
+          "code_026",
+          "code_024",
+          "code_043"
+        ]
+      }
+    },
+    "cond_e_replay_20_gated_rag": {
+      "description": "E. SFT-5000 + 20% Replay + Gated RAG (tau* = 0.5)",
+      "overall_accuracy": 0.0649,
+      "passed_cases": 12,
+      "total_cases": 185,
+      "execution_time_seconds": 136.64,
+      "avg_latency_ms": 738.57,
+      "peak_vram_mb": 657.89,
+      "rag_coverage": 0.1892,
+      "injected_rag_count": 35,
+      "domain_breakdown": {
+        "arabic_reasoning": 0.0,
+        "english_logic": 0.0741,
+        "mathematics": 0.1471,
+        "coding_executable": 0.0588,
+        "factual_recall": 0.0952,
+        "multi_hop_reasoning": 0.0476,
+        "hallucination_resistance": 0.0
+      },
+      "domain_counts": {
+        "arabic_reasoning": {
+          "total": 27,
+          "passed": 0
+        },
+        "english_logic": {
+          "total": 27,
+          "passed": 2
+        },
+        "mathematics": {
+          "total": 34,
+          "passed": 5
+        },
+        "coding_executable": {
+          "total": 34,
+          "passed": 2
+        },
+        "factual_recall": {
+          "total": 21,
+          "passed": 2
+        },
+        "multi_hop_reasoning": {
+          "total": 21,
+          "passed": 1
+        },
+        "hallucination_resistance": {
+          "total": 21,
+          "passed": 0
+        }
+      },
+      "catastrophic_forgetting": {
+        "baseline_solved_total": 20,
+        "retained_by_current": 9,
+        "retention_rate": 0.45,
+        "forgotten_ids": [
+          "math_030",
+          "multihop_035",
+          "multihop_029",
+          "math_027",
+          "math_055",
+          "en_028",
+          "code_033",
+          "code_026",
+          "code_024",
+          "math_050",
+          "code_043"
+        ]
+      }
+    }
+  }
+}

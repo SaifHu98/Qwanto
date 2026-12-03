@@ -122,8 +122,10 @@ def _classify_by_name(node: TensorNode) -> Optional[Tuple[TensorRole, float, str
     if n.endswith(".o_proj.weight") or ".o_proj" in n:
         return TensorRole.ATTN_O, 0.90, "name contains o_proj"
     # fused QKV (Llama/Qwen sometimes pack qkv into one matrix)
-    if n.endswith(".qkv_proj.weight") or "qkv_proj" in n:
-        return TensorRole.ATTN_QKV_FUSED, 0.90, "name contains qkv_proj"
+    if n.endswith(".qkv_proj.weight") or "qkv_proj" in n or "attn_qkv" in n or ".qkv.weight" in n:
+        return TensorRole.ATTN_QKV_FUSED, 0.90, "name contains qkv_proj / attn_qkv"
+    if "attn_gate" in n:
+        return TensorRole.ATTN_V, 0.85, "name contains attn_gate"
     # FFN
     if n.endswith(".gate_proj.weight") or "mlp.gate_proj" in n:
         return TensorRole.FFN_GATE, 0.90, "name contains gate_proj"
@@ -154,14 +156,17 @@ def _classify_by_name(node: TensorNode) -> Optional[Tuple[TensorRole, float, str
         return TensorRole.SSM_A, 0.90, "name suggests SSM A"
     if any(k in n for k in (".d_weight", ".ssm_d", "mixer.d", "ssm.d")):
         return TensorRole.SSM_D, 0.90, "name suggests SSM D"
-    if "dt_bias" in n or ".ssm_dt" in n or ".dt_proj" in n:
-        return TensorRole.SSM_DT, 0.90, "name suggests SSM dt"
+    if any(k in n for k in ("dt_bias", ".ssm_dt", ".dt_proj", "ssm_beta")):
+        return TensorRole.SSM_DT, 0.90, "name suggests SSM dt / beta"
     if "conv1d.weight" in n or ".ssm_conv" in n:
         return TensorRole.SSM_CONV, 0.85, "name suggests SSM conv1d"
-    if ".mixer.in_proj" in n:
+    if ".mixer.in_proj" in n or "ssm_in" in n:
         return TensorRole.SSM_IN, 0.80, "name suggests SSM in_proj"
-    if ".mixer.out_proj" in n:
+    if ".mixer.out_proj" in n or "ssm_out" in n:
         return TensorRole.SSM_OUT, 0.80, "name suggests SSM out_proj"
+    # MTP / NextN prediction heads
+    if "nextn" in n or "mtp" in n:
+        return TensorRole.MTP_HEAD, 0.90, "name suggests MTP / NextN prediction head"
     # MLA
     if "kv_a_proj_with_mqa" in n or "kv_a_layernorm" in n:
         return TensorRole.MLA_KV_COMPRESS, 0.85, "name suggests MLA KV compress"

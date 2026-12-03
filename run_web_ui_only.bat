@@ -1,39 +1,27 @@
 @echo off
-REM ==========================================
-REM Qwanto Web UI Only - No Model Required
-REM ==========================================
-REM Serves the dashboard UI only. API calls will fail until you connect a backend.
-
+setlocal EnableExtensions
 cd /d "%~dp0"
 
 echo.
-echo   ██████╗ ███████╗████████╗███████╗ ██████╗ █████╗ ███╗   ██╗
-echo   ██╔══██╗██╔════╝╚══██╔══╝██╔════╝██╔════╝██╔══██╗████╗  ██║
-echo   ██████╔╝█████╗     ██║   █████╗  ██║     ███████║██╔██╗ ██║
-echo   ██╔══██╗██╔══╝     ██║   ██╔══╝  ██║     ██╔══██║██║╚██╗██║
-echo   ██║  ██║███████╗   ██║   ███████╗╚██████╗██║  ██║██║ ╚████║
-echo   ╚═╝  ╚═╝╚══════╝   ╚═╝   ╚══════╝ ╚═════╝╚═╝  ╚═╝╚═╝  ╚═══╝
-echo.
-echo   Qwanto Web Dashboard (UI Only - No Model)
+echo   Qwanto Web Dashboard (UI Only - Loopback Static Preview)
 echo.
 
 if not exist "web\dist\index.html" (
     echo [INFO] Building web UI...
-    cd web
-    npm install
-    npm run build
-    cd ..
+    pushd web
+    call npm install
+    call npm run build
+    popd
     echo.
 )
 
 if not exist "web\dist\index.html" (
     echo [ERROR] Build failed - web\dist\index.html not found
-    pause
     exit /b 1
 )
 
 echo [INFO] Starting web UI server on http://127.0.0.1:8080/
-echo [INFO] Dashboard will load but show "Not connected" until you attach a backend.
+echo [INFO] Start a local gateway on port 8000 for live inference.
 echo [INFO] Press Ctrl+C to stop.
 echo.
 

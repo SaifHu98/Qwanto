@@ -84,6 +84,41 @@ int qwn_matmul_f32(const QwnModel *m, const QwnTensorDesc *weights,
                    const float *x, int M, int K, int N,
                    QwnScratch *scratch, float *y);
 
+/* Q8_0 dequantizing GEMV. Keeps weights in int8 and activations in fp32, so
+ * the existing Q8_0 numerics are preserved; block-aligned K uses the
+ * row-blocked kernel, other K keeps the per-element scalar path. */
+int qwn_matmul_q8_0_f32(const QwnModel *m, const QwnTensorDesc *weights,
+                        const float *x, int M, int K, int N,
+                        QwnScratch *scratch, float *y);
+
+/* Selected Q8_0 GEMV implementation: "avx2" (default), "scalar", or the
+ * opt-in "vnni".  VNNI is never selected by auto/AVX2 fallback; request it with
+ * `--kernel vnni` (or QWN_FORCE_VNNI) and use `--kernel avx2` to revert.
+ *
+ * VNNI tolerance contract (block-aligned K): Q8_0 weight int8 values and their
+ * fp16 block scales are exact.  The fp32 activation row is quantized to signed
+ * int8 with one symmetric scale per 32 values: s_b = max|x_b|/127, so
+ * |x_i - s_b*q_i| <= s_b/2.  The int32 VNNI dot removes the +128 weight bias
+ * exactly before scaling.  Therefore, against the AVX2 fp32-activation path:
+ *
+ *   |y_vnni - y_avx2| <= 1/254 * sum_b(w_scale_b * amax_b * sum_i |w_bi|)
+ *                        + fp32 accumulation epsilon
+ *
+ * because s_b/2 = amax_b/254.  The input-L1-normalised error is therefore at
+ * most 0.394% plus rounding.  This is
+ * an error contract, not a top-k guarantee: top-k agreement is asserted only
+ * for the checked fixtures and must be re-established before changing the
+ * default.  K > 16384 (blocked) falls back to AVX2; a non-block K uses the
+ * existing tail path. */
+const char *qwn_q8_0_kernel_name(void);
+
+/* Batched Q8_0 projection for chunked prefill: output rows are the outer loop
+ * and tokens the inner loop, so each weight chunk is fetched once per batch.
+ * Bit-identical to qwn_matmul_q8_0_f32 for every (token, row). */
+int qwn_matmul_q8_0_f32_batch(const QwnModel *m, const QwnTensorDesc *weights,
+                              const float *x, int M, int K, int N,
+                              QwnScratch *scratch, float *y);
+
 /* HyperVSQ-2 GEMV kernels */
 typedef struct {
     int has_avx2;

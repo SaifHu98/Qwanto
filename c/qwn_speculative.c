@@ -213,10 +213,26 @@ int qwn_speculative_check_compatibility(const QwnDecoder *target,
                                         const QwnDecoder *draft,
                                         char *reason, size_t reason_size) {
     const char *message = "compatible";
+    char target_sha[65] = {0};
+    char draft_sha[65] = {0};
+    if (target) {
+        if (strcmp(target->model_sha256, "Deferred") == 0 && target->model_path[0]) {
+            if (qwn_sha256_file_hex(target->model_path, target_sha) != 0) target_sha[0] = 0;
+        } else {
+            snprintf(target_sha, sizeof(target_sha), "%s", target->model_sha256);
+        }
+    }
+    if (draft) {
+        if (strcmp(draft->model_sha256, "Deferred") == 0 && draft->model_path[0]) {
+            if (qwn_sha256_file_hex(draft->model_path, draft_sha) != 0) draft_sha[0] = 0;
+        } else {
+            snprintf(draft_sha, sizeof(draft_sha), "%s", draft->model_sha256);
+        }
+    }
     if (!target || !draft) message = "compatible native QWN draft model is required";
-    else if (!target->model_sha256[0] || !draft->model_sha256[0] ||
-             strcmp(target->model_sha256, "Unavailable") == 0 ||
-             strcmp(draft->model_sha256, "Unavailable") == 0)
+    else if (!target_sha[0] || !draft_sha[0] ||
+             strcmp(target_sha, "Unavailable") == 0 ||
+             strcmp(draft_sha, "Unavailable") == 0)
         message = "target and draft model hashes are unavailable";
     else if (target->cfg.vocab != draft->cfg.vocab ||
              target->tokenizer.n_ids != draft->tokenizer.n_ids)
@@ -516,8 +532,8 @@ static int spec_mtp_generate(QwnSpecContext *ctx, const int *prompt,
         }
         for (int i = 0; i < emitted_count && generated < max_new_tokens; i++) {
             const int token = emitted[i];
+            if (qwn_is_stop_token(&ctx->target->cfg, token)) goto done;
             generated++;
-            if (token == ctx->target->cfg.eos_id) goto done;
             spec_emit(ctx->target, token, callback, opaque);
         }
     }
@@ -653,11 +669,11 @@ int qwn_speculative_generate(QwnSpecContext *ctx, const int *prompt,
         }
         for (int i = 0; i < accepted && generated < max_new_tokens; i++) {
             int token = accepted_tokens[i];
-            generated++;
-            spec_emit(ctx->target, token, callback, opaque);
-            if (token == ctx->target->cfg.eos_id) {
+            if (qwn_is_stop_token(&ctx->target->cfg, token)) {
                 return generated;
             }
+            generated++;
+            spec_emit(ctx->target, token, callback, opaque);
         }
     }
     ctx->total_drafted = (int)ctx->counters.proposed_tokens;

@@ -3,7 +3,7 @@
 #include <string.h>
 #include <math.h>
 #include <assert.h>
-#include "qwanto_autopilot.h"
+#include "../qwanto_autopilot.h"
 
 static int g_tests_run = 0;
 static int g_tests_passed = 0;
@@ -55,7 +55,7 @@ static void test_hardware_detection(void) {
 static void test_matrix_mapping(void) {
     /* 1. Simple Q&A */
     QwnAutoPilotConfig qa = qwn_autopilot_select_config(QWN_MODE_BALANCED, QWN_TASK_SIMPLE_QA);
-    EXPECT_EQ(qa.thinking_level, QWN_THINK_LOW);
+    EXPECT_EQ(qa.thinking_level, QWN_THINK_NONE);
     EXPECT_TRUE(!qa.use_turboquant);
     EXPECT_TRUE(!qa.use_speculative);
     EXPECT_TRUE(!qa.use_agentic_opt);
@@ -87,7 +87,7 @@ static void test_matrix_mapping(void) {
 
     /* 5. Tool-Intensive */
     QwnAutoPilotConfig tool = qwn_autopilot_select_config(QWN_MODE_BALANCED, QWN_TASK_TOOL_INTENSIVE);
-    EXPECT_EQ(tool.thinking_level, QWN_THINK_LOW);
+    EXPECT_EQ(tool.thinking_level, QWN_THINK_NONE);
     EXPECT_TRUE(!tool.use_turboquant);
     EXPECT_TRUE(!tool.use_speculative);
     EXPECT_TRUE(tool.use_agentic_opt);
@@ -95,7 +95,7 @@ static void test_matrix_mapping(void) {
 
     /* 6. Batch Processing */
     QwnAutoPilotConfig batch = qwn_autopilot_select_config(QWN_MODE_BALANCED, QWN_TASK_BATCH);
-    EXPECT_EQ(batch.thinking_level, QWN_THINK_LOW);
+    EXPECT_EQ(batch.thinking_level, QWN_THINK_NONE);
     EXPECT_TRUE(!batch.use_turboquant);
     EXPECT_TRUE(!batch.use_speculative);
     EXPECT_TRUE(batch.use_agentic_opt);
@@ -108,12 +108,12 @@ static void test_matrix_mapping(void) {
 static void test_mode_overrides(void) {
     /* Max Performance Mode Override */
     QwnAutoPilotConfig max_perf = qwn_autopilot_select_config(QWN_MODE_MAX_PERFORMANCE, QWN_TASK_REASONING);
-    EXPECT_EQ(max_perf.thinking_level, QWN_THINK_LOW);
+    EXPECT_EQ(max_perf.thinking_level, QWN_THINK_NONE);
     EXPECT_TRUE(!max_perf.use_turboquant);
     EXPECT_TRUE(!max_perf.use_speculative);
     EXPECT_TRUE(max_perf.use_agentic_opt);
     EXPECT_NEAR(max_perf.speedup_target, 0.0f, 0.01f);
-    EXPECT_NEAR(max_perf.quality_threshold, 0.85f, 0.01f);
+    EXPECT_NEAR(max_perf.quality_threshold, 0.92f, 0.01f);
 
     /* Max Quality Mode Override */
     QwnAutoPilotConfig max_qual = qwn_autopilot_select_config(QWN_MODE_MAX_QUALITY, QWN_TASK_SIMPLE_QA);

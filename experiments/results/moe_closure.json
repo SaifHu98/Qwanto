@@ -1,0 +1,6073 @@
+{
+ "model": "models\\granite-3.0-1b-a400m",
+ "artifact": "experiments\\results\\granite_1b_a400m_q8_0.qwn",
+ "tokens": 32,
+ "layers": 24,
+ "topk": 8,
+ "native": {
+  "fields": {
+   "tokens": "32",
+   "prefill_ms": "3610.000",
+   "batch": "32",
+   "calls": "1",
+   "btokens": "32",
+   "mode": "q8-chunk",
+   "moe_calls": "24",
+   "moe_tokens": "768",
+   "moe_experts": "686",
+   "moe_hash": "cac0f3623b42f14e"
+  },
+  "state": "STATE kv=c3cebfa6a5bec529 gdn=14650fb0739d0383 pos=32"
+ },
+ "route_mismatch_count": 95,
+ "order_mismatch_count": 198,
+ "non_near_tie_mismatches": [
+  {
+   "layer": 2,
+   "position": 16,
+   "native": [
+    26,
+    30,
+    24,
+    27,
+    22,
+    12,
+    11,
+    10
+   ],
+   "hf": [
+    26,
+    24,
+    30,
+    27,
+    12,
+    22,
+    11,
+    6
+   ],
+   "diff_at": 1,
+   "margin": 0.128906,
+   "router_error": 0.443072,
+   "boundary_uncertainty": 0.065575,
+   "near_tie": false
+  },
+  {
+   "layer": 9,
+   "position": 26,
+   "native": [
+    0,
+    19,
+    30,
+    3,
+    13,
+    2,
+    15,
+    5
+   ],
+   "hf": [
+    0,
+    19,
+    3,
+    30,
+    13,
+    2,
+    15,
+    7
+   ],
+   "diff_at": 2,
+   "margin": 0.046387,
+   "router_error": 0.159721,
+   "boundary_uncertainty": 0.035138,
+   "near_tie": false
+  },
+  {
+   "layer": 10,
+   "position": 17,
+   "native": [
+    6,
+    5,
+    26,
+    10,
+    28,
+    9,
+    0,
+    17
+   ],
+   "hf": [
+    6,
+    10,
+    26,
+    5,
+    28,
+    9,
+    19,
+    17
+   ],
+   "diff_at": 1,
+   "margin": 0.041016,
+   "router_error": 0.062281,
+   "boundary_uncertainty": 0.028025,
+   "near_tie": false
+  },
+  {
+   "layer": 12,
+   "position": 15,
+   "native": [
+    11,
+    30,
+    19,
+    8,
+    17,
+    15,
+    24,
+    5
+   ],
+   "hf": [
+    11,
+    30,
+    19,
+    17,
+    8,
+    24,
+    15,
+    3
+   ],
+   "diff_at": 3,
+   "margin": 0.127319,
+   "router_error": 0.222898,
+   "boundary_uncertainty": 0.084614,
+   "near_tie": false
+  },
+  {
+   "layer": 13,
+   "position": 26,
+   "native": [
+    28,
+    2,
+    13,
+    3,
+    0,
+    31,
+    11,
+    23
+   ],
+   "hf": [
+    28,
+    2,
+    13,
+    3,
+    0,
+    31,
+    11,
+    17
+   ],
+   "diff_at": 7,
+   "margin": 0.035156,
+   "router_error": 0.065823,
+   "boundary_uncertainty": 0.029012,
+   "near_tie": false
+  },
+  {
+   "layer": 14,
+   "position": 7,
+   "native": [
+    7,
+    13,
+    25,
+    10,
+    2,
+    31,
+    1,
+    14
+   ],
+   "hf": [
+    7,
+    13,
+    25,
+    2,
+    31,
+    10,
+    1,
+    12
+   ],
+   "diff_at": 3,
+   "margin": 0.075562,
+   "router_error": 0.105496,
+   "boundary_uncertainty": 0.06029,
+   "near_tie": false
+  },
+  {
+   "layer": 21,
+   "position": 15,
+   "native": [
+    24,
+    10,
+    2,
+    19,
+    6,
+    5,
+    22,
+    15
+   ],
+   "hf": [
+    24,
+    10,
+    19,
+    2,
+    6,
+    4,
+    5,
+    15
+   ],
+   "diff_at": 2,
+   "margin": 0.045898,
+   "router_error": 0.13634,
+   "boundary_uncertainty": 0.030243,
+   "near_tie": false
+  }
+ ],
+ "max_mismatch_margin": 0.533203,
+ "mismatches": [
+  {
+   "layer": 0,
+   "position": 24,
+   "native": [
+    1,
+    14,
+    9,
+    29,
+    4,
+    12,
+    23,
+    19
+   ],
+   "hf": [
+    1,
+    14,
+    9,
+    29,
+    4,
+    12,
+    23,
+    3
+   ],
+   "diff_at": 7,
+   "margin": 0.007812,
+   "router_error": 0.019399,
+   "boundary_uncertainty": 0.013749,
+   "near_tie": true
+  },
+  {
+   "layer": 1,
+   "position": 6,
+   "native": [
+    8,
+    19,
+    29,
+    13,
+    31,
+    1,
+    17,
+    14
+   ],
+   "hf": [
+    8,
+    19,
+    29,
+    13,
+    31,
+    1,
+    17,
+    18
+   ],
+   "diff_at": 7,
+   "margin": 0.007812,
+   "router_error": 0.021685,
+   "boundary_uncertainty": 0.032014,
+   "near_tie": true
+  },
+  {
+   "layer": 1,
+   "position": 15,
+   "native": [
+    8,
+    19,
+    13,
+    29,
+    3,
+    24,
+    1,
+    17
+   ],
+   "hf": [
+    8,
+    13,
+    19,
+    29,
+    24,
+    3,
+    1,
+    2
+   ],
+   "diff_at": 1,
+   "margin": 0.003906,
+   "router_error": 0.017869,
+   "boundary_uncertainty": 0.033379,
+   "near_tie": true
+  },
+  {
+   "layer": 2,
+   "position": 14,
+   "native": [
+    24,
+    1,
+    26,
+    5,
+    17,
+    28,
+    27,
+    22
+   ],
+   "hf": [
+    24,
+    1,
+    26,
+    5,
+    17,
+    28,
+    27,
+    30
+   ],
+   "diff_at": 7,
+   "margin": 0.037109,
+   "router_error": 0.031972,
+   "boundary_uncertainty": 0.039976,
+   "near_tie": true
+  },
+  {
+   "layer": 2,
+   "position": 16,
+   "native": [
+    26,
+    30,
+    24,
+    27,
+    22,
+    12,
+    11,
+    10
+   ],
+   "hf": [
+    26,
+    24,
+    30,
+    27,
+    12,
+    22,
+    11,
+    6
+   ],
+   "diff_at": 1,
+   "margin": 0.128906,
+   "router_error": 0.443072,
+   "boundary_uncertainty": 0.065575,
+   "near_tie": false
+  },
+  {
+   "layer": 2,
+   "position": 26,
+   "native": [
+    24,
+    26,
+    1,
+    3,
+    9,
+    17,
+    30,
+    5
+   ],
+   "hf": [
+    24,
+    26,
+    1,
+    3,
+    30,
+    9,
+    17,
+    21
+   ],
+   "diff_at": 4,
+   "margin": 0.033203,
+   "router_error": 0.051777,
+   "boundary_uncertainty": 0.058125,
+   "near_tie": true
+  },
+  {
+   "layer": 3,
+   "position": 7,
+   "native": [
+    2,
+    16,
+    0,
+    27,
+    26,
+    4,
+    18,
+    22
+   ],
+   "hf": [
+    2,
+    16,
+    0,
+    27,
+    26,
+    4,
+    18,
+    13
+   ],
+   "diff_at": 7,
+   "margin": 0.025391,
+   "router_error": 0.023462,
+   "boundary_uncertainty": 0.025739,
+   "near_tie": true
+  },
+  {
+   "layer": 3,
+   "position": 15,
+   "native": [
+    4,
+    13,
+    26,
+    5,
+    2,
+    3,
+    31,
+    19
+   ],
+   "hf": [
+    13,
+    4,
+    26,
+    5,
+    31,
+    2,
+    22,
+    3
+   ],
+   "diff_at": 0,
+   "margin": 0.072266,
+   "router_error": 0.649573,
+   "boundary_uncertainty": 0.394988,
+   "near_tie": true
+  },
+  {
+   "layer": 3,
+   "position": 16,
+   "native": [
+    13,
+    4,
+    31,
+    22,
+    27,
+    2,
+    26,
+    3
+   ],
+   "hf": [
+    13,
+    31,
+    22,
+    4,
+    27,
+    2,
+    3,
+    10
+   ],
+   "diff_at": 1,
+   "margin": 0.000488,
+   "router_error": 0.236533,
+   "boundary_uncertainty": 0.083272,
+   "near_tie": true
+  },
+  {
+   "layer": 4,
+   "position": 11,
+   "native": [
+    5,
+    19,
+    8,
+    0,
+    31,
+    30,
+    12,
+    28
+   ],
+   "hf": [
+    5,
+    19,
+    8,
+    0,
+    31,
+    30,
+    12,
+    24
+   ],
+   "diff_at": 7,
+   "margin": 0.001953,
+   "router_error": 0.021138,
+   "boundary_uncertainty": 0.035485,
+   "near_tie": true
+  },
+  {
+   "layer": 4,
+   "position": 24,
+   "native": [
+    14,
+    26,
+    12,
+    30,
+    15,
+    23,
+    18,
+    8
+   ],
+   "hf": [
+    14,
+    26,
+    12,
+    30,
+    15,
+    18,
+    23,
+    6
+   ],
+   "diff_at": 5,
+   "margin": 0.002197,
+   "router_error": 0.092441,
+   "boundary_uncertainty": 0.115038,
+   "near_tie": true
+  },
+  {
+   "layer": 4,
+   "position": 26,
+   "native": [
+    1,
+    0,
+    15,
+    19,
+    24,
+    2,
+    9,
+    30
+   ],
+   "hf": [
+    0,
+    1,
+    19,
+    15,
+    24,
+    9,
+    2,
+    31
+   ],
+   "diff_at": 0,
+   "margin": 0.011719,
+   "router_error": 0.204814,
+   "boundary_uncertainty": 0.099226,
+   "near_tie": true
+  },
+  {
+   "layer": 5,
+   "position": 2,
+   "native": [
+    24,
+    30,
+    13,
+    3,
+    6,
+    26,
+    8,
+    5
+   ],
+   "hf": [
+    24,
+    30,
+    13,
+    3,
+    6,
+    26,
+    8,
+    29
+   ],
+   "diff_at": 7,
+   "margin": 0.013672,
+   "router_error": 0.036926,
+   "boundary_uncertainty": 0.045536,
+   "near_tie": true
+  },
+  {
+   "layer": 5,
+   "position": 3,
+   "native": [
+    30,
+    24,
+    20,
+    26,
+    16,
+    8,
+    31,
+    28
+   ],
+   "hf": [
+    30,
+    24,
+    26,
+    20,
+    16,
+    8,
+    31,
+    15
+   ],
+   "diff_at": 2,
+   "margin": 0.022461,
+   "router_error": 0.037326,
+   "boundary_uncertainty": 0.046188,
+   "near_tie": true
+  },
+  {
+   "layer": 5,
+   "position": 4,
+   "native": [
+    24,
+    30,
+    8,
+    26,
+    27,
+    16,
+    25,
+    7
+   ],
+   "hf": [
+    24,
+    30,
+    8,
+    26,
+    27,
+    25,
+    16,
+    31
+   ],
+   "diff_at": 5,
+   "margin": 0.009277,
+   "router_error": 0.032551,
+   "boundary_uncertainty": 0.040913,
+   "near_tie": true
+  },
+  {
+   "layer": 5,
+   "position": 24,
+   "native": [
+    8,
+    24,
+    25,
+    20,
+    30,
+    27,
+    7,
+    15
+   ],
+   "hf": [
+    8,
+    24,
+    25,
+    20,
+    30,
+    27,
+    31,
+    22
+   ],
+   "diff_at": 6,
+   "margin": 0.000977,
+   "router_error": 0.149011,
+   "boundary_uncertainty": 0.12759,
+   "near_tie": true
+  },
+  {
+   "layer": 5,
+   "position": 28,
+   "native": [
+    30,
+    16,
+    24,
+    26,
+    27,
+    9,
+    21,
+    5
+   ],
+   "hf": [
+    30,
+    16,
+    24,
+    26,
+    27,
+    9,
+    8,
+    21
+   ],
+   "diff_at": 6,
+   "margin": 0.015625,
+   "router_error": 0.087473,
+   "boundary_uncertainty": 0.029481,
+   "near_tie": true
+  },
+  {
+   "layer": 6,
+   "position": 2,
+   "native": [
+    25,
+    0,
+    21,
+    6,
+    24,
+    13,
+    9,
+    5
+   ],
+   "hf": [
+    25,
+    0,
+    21,
+    6,
+    24,
+    13,
+    27,
+    5
+   ],
+   "diff_at": 6,
+   "margin": 0.009766,
+   "router_error": 0.073416,
+   "boundary_uncertainty": 0.024017,
+   "near_tie": true
+  },
+  {
+   "layer": 6,
+   "position": 15,
+   "native": [
+    24,
+    21,
+    25,
+    0,
+    22,
+    5,
+    9,
+    17
+   ],
+   "hf": [
+    24,
+    21,
+    22,
+    25,
+    5,
+    17,
+    9,
+    29
+   ],
+   "diff_at": 2,
+   "margin": 0.023926,
+   "router_error": 0.409362,
+   "boundary_uncertainty": 0.417565,
+   "near_tie": true
+  },
+  {
+   "layer": 6,
+   "position": 16,
+   "native": [
+    9,
+    25,
+    0,
+    7,
+    29,
+    17,
+    24,
+    21
+   ],
+   "hf": [
+    25,
+    9,
+    7,
+    0,
+    29,
+    17,
+    21,
+    22
+   ],
+   "diff_at": 0,
+   "margin": 0.009766,
+   "router_error": 0.192988,
+   "boundary_uncertainty": 0.087482,
+   "near_tie": true
+  },
+  {
+   "layer": 6,
+   "position": 25,
+   "native": [
+    21,
+    23,
+    14,
+    13,
+    10,
+    12,
+    6,
+    27
+   ],
+   "hf": [
+    21,
+    14,
+    23,
+    13,
+    10,
+    12,
+    27,
+    0
+   ],
+   "diff_at": 1,
+   "margin": 0.027832,
+   "router_error": 0.068377,
+   "boundary_uncertainty": 0.084343,
+   "near_tie": true
+  },
+  {
+   "layer": 7,
+   "position": 12,
+   "native": [
+    31,
+    7,
+    19,
+    14,
+    25,
+    13,
+    5,
+    17
+   ],
+   "hf": [
+    31,
+    19,
+    7,
+    14,
+    25,
+    13,
+    5,
+    20
+   ],
+   "diff_at": 1,
+   "margin": 0.007812,
+   "router_error": 0.045648,
+   "boundary_uncertainty": 0.02866,
+   "near_tie": true
+  },
+  {
+   "layer": 7,
+   "position": 15,
+   "native": [
+    7,
+    31,
+    9,
+    21,
+    5,
+    11,
+    19,
+    1
+   ],
+   "hf": [
+    7,
+    9,
+    31,
+    21,
+    5,
+    11,
+    8,
+    6
+   ],
+   "diff_at": 1,
+   "margin": 0.000977,
+   "router_error": 0.29942,
+   "boundary_uncertainty": 0.321006,
+   "near_tie": true
+  },
+  {
+   "layer": 7,
+   "position": 19,
+   "native": [
+    18,
+    0,
+    26,
+    30,
+    31,
+    7,
+    20,
+    24
+   ],
+   "hf": [
+    18,
+    0,
+    26,
+    30,
+    31,
+    7,
+    20,
+    19
+   ],
+   "diff_at": 7,
+   "margin": 0.019287,
+   "router_error": 0.049888,
+   "boundary_uncertainty": 0.052076,
+   "near_tie": true
+  },
+  {
+   "layer": 8,
+   "position": 11,
+   "native": [
+    19,
+    8,
+    27,
+    15,
+    1,
+    0,
+    6,
+    20
+   ],
+   "hf": [
+    19,
+    8,
+    27,
+    15,
+    1,
+    6,
+    0,
+    29
+   ],
+   "diff_at": 5,
+   "margin": 0.095947,
+   "router_error": 0.083943,
+   "boundary_uncertainty": 0.105113,
+   "near_tie": true
+  },
+  {
+   "layer": 8,
+   "position": 26,
+   "native": [
+    19,
+    28,
+    27,
+    6,
+    8,
+    9,
+    18,
+    0
+   ],
+   "hf": [
+    19,
+    28,
+    27,
+    6,
+    8,
+    9,
+    18,
+    24
+   ],
+   "diff_at": 7,
+   "margin": 0.131348,
+   "router_error": 0.194003,
+   "boundary_uncertainty": 0.213617,
+   "near_tie": true
+  },
+  {
+   "layer": 8,
+   "position": 28,
+   "native": [
+    19,
+    6,
+    20,
+    27,
+    9,
+    5,
+    15,
+    24
+   ],
+   "hf": [
+    19,
+    20,
+    6,
+    27,
+    9,
+    5,
+    26,
+    23
+   ],
+   "diff_at": 1,
+   "margin": 0.011719,
+   "router_error": 0.086147,
+   "boundary_uncertainty": 0.030928,
+   "near_tie": true
+  },
+  {
+   "layer": 9,
+   "position": 9,
+   "native": [
+    19,
+    0,
+    3,
+    2,
+    11,
+    9,
+    30,
+    12
+   ],
+   "hf": [
+    19,
+    0,
+    3,
+    2,
+    11,
+    9,
+    30,
+    10
+   ],
+   "diff_at": 7,
+   "margin": 0.004883,
+   "router_error": 0.027604,
+   "boundary_uncertainty": 0.016384,
+   "near_tie": true
+  },
+  {
+   "layer": 9,
+   "position": 15,
+   "native": [
+    19,
+    0,
+    15,
+    30,
+    2,
+    28,
+    3,
+    1
+   ],
+   "hf": [
+    0,
+    19,
+    15,
+    2,
+    30,
+    27,
+    28,
+    1
+   ],
+   "diff_at": 0,
+   "margin": 0.00293,
+   "router_error": 0.235426,
+   "boundary_uncertainty": 0.167217,
+   "near_tie": true
+  },
+  {
+   "layer": 9,
+   "position": 18,
+   "native": [
+    0,
+    19,
+    12,
+    22,
+    2,
+    3,
+    23,
+    28
+   ],
+   "hf": [
+    0,
+    19,
+    12,
+    22,
+    2,
+    3,
+    23,
+    15
+   ],
+   "diff_at": 7,
+   "margin": 0.01709,
+   "router_error": 0.029652,
+   "boundary_uncertainty": 0.024395,
+   "near_tie": true
+  },
+  {
+   "layer": 9,
+   "position": 19,
+   "native": [
+    22,
+    19,
+    0,
+    12,
+    15,
+    11,
+    27,
+    3
+   ],
+   "hf": [
+    22,
+    19,
+    0,
+    15,
+    12,
+    11,
+    27,
+    31
+   ],
+   "diff_at": 3,
+   "margin": 0.005615,
+   "router_error": 0.045016,
+   "boundary_uncertainty": 0.032433,
+   "near_tie": true
+  },
+  {
+   "layer": 9,
+   "position": 25,
+   "native": [
+    0,
+    21,
+    17,
+    30,
+    24,
+    7,
+    5,
+    15
+   ],
+   "hf": [
+    0,
+    21,
+    30,
+    17,
+    24,
+    7,
+    5,
+    20
+   ],
+   "diff_at": 2,
+   "margin": 0.020386,
+   "router_error": 0.066164,
+   "boundary_uncertainty": 0.059891,
+   "near_tie": true
+  },
+  {
+   "layer": 9,
+   "position": 26,
+   "native": [
+    0,
+    19,
+    30,
+    3,
+    13,
+    2,
+    15,
+    5
+   ],
+   "hf": [
+    0,
+    19,
+    3,
+    30,
+    13,
+    2,
+    15,
+    7
+   ],
+   "diff_at": 2,
+   "margin": 0.046387,
+   "router_error": 0.159721,
+   "boundary_uncertainty": 0.035138,
+   "near_tie": false
+  },
+  {
+   "layer": 10,
+   "position": 4,
+   "native": [
+    30,
+    26,
+    6,
+    0,
+    4,
+    21,
+    14,
+    16
+   ],
+   "hf": [
+    30,
+    26,
+    6,
+    0,
+    4,
+    21,
+    14,
+    3
+   ],
+   "diff_at": 7,
+   "margin": 0.000977,
+   "router_error": 0.033603,
+   "boundary_uncertainty": 0.012759,
+   "near_tie": true
+  },
+  {
+   "layer": 10,
+   "position": 7,
+   "native": [
+    26,
+    6,
+    30,
+    0,
+    21,
+    27,
+    4,
+    22
+   ],
+   "hf": [
+    26,
+    30,
+    6,
+    0,
+    21,
+    27,
+    4,
+    3
+   ],
+   "diff_at": 1,
+   "margin": 0.015594,
+   "router_error": 0.063416,
+   "boundary_uncertainty": 0.054863,
+   "near_tie": true
+  },
+  {
+   "layer": 10,
+   "position": 14,
+   "native": [
+    26,
+    30,
+    6,
+    21,
+    0,
+    2,
+    18,
+    14
+   ],
+   "hf": [
+    26,
+    30,
+    6,
+    21,
+    0,
+    2,
+    14,
+    1
+   ],
+   "diff_at": 6,
+   "margin": 0.00293,
+   "router_error": 0.071625,
+   "boundary_uncertainty": 0.090938,
+   "near_tie": true
+  },
+  {
+   "layer": 10,
+   "position": 15,
+   "native": [
+    30,
+    26,
+    29,
+    21,
+    2,
+    6,
+    0,
+    5
+   ],
+   "hf": [
+    30,
+    26,
+    29,
+    21,
+    6,
+    2,
+    5,
+    3
+   ],
+   "diff_at": 4,
+   "margin": 0.074463,
+   "router_error": 0.422882,
+   "boundary_uncertainty": 0.34202,
+   "near_tie": true
+  },
+  {
+   "layer": 10,
+   "position": 17,
+   "native": [
+    6,
+    5,
+    26,
+    10,
+    28,
+    9,
+    0,
+    17
+   ],
+   "hf": [
+    6,
+    10,
+    26,
+    5,
+    28,
+    9,
+    19,
+    17
+   ],
+   "diff_at": 1,
+   "margin": 0.041016,
+   "router_error": 0.062281,
+   "boundary_uncertainty": 0.028025,
+   "near_tie": false
+  },
+  {
+   "layer": 10,
+   "position": 31,
+   "native": [
+    26,
+    6,
+    29,
+    30,
+    21,
+    8,
+    0,
+    14
+   ],
+   "hf": [
+    26,
+    6,
+    29,
+    30,
+    21,
+    8,
+    0,
+    2
+   ],
+   "diff_at": 7,
+   "margin": 0.001953,
+   "router_error": 0.027142,
+   "boundary_uncertainty": 0.03044,
+   "near_tie": true
+  },
+  {
+   "layer": 11,
+   "position": 8,
+   "native": [
+    31,
+    29,
+    18,
+    3,
+    2,
+    5,
+    11,
+    24
+   ],
+   "hf": [
+    31,
+    29,
+    18,
+    3,
+    2,
+    5,
+    11,
+    19
+   ],
+   "diff_at": 7,
+   "margin": 0.005371,
+   "router_error": 0.041783,
+   "boundary_uncertainty": 0.008038,
+   "near_tie": true
+  },
+  {
+   "layer": 11,
+   "position": 28,
+   "native": [
+    31,
+    29,
+    11,
+    5,
+    3,
+    24,
+    14,
+    18
+   ],
+   "hf": [
+    31,
+    29,
+    11,
+    5,
+    3,
+    24,
+    14,
+    10
+   ],
+   "diff_at": 7,
+   "margin": 0.02832,
+   "router_error": 0.057295,
+   "boundary_uncertainty": 0.050844,
+   "near_tie": true
+  },
+  {
+   "layer": 12,
+   "position": 15,
+   "native": [
+    11,
+    30,
+    19,
+    8,
+    17,
+    15,
+    24,
+    5
+   ],
+   "hf": [
+    11,
+    30,
+    19,
+    17,
+    8,
+    24,
+    15,
+    3
+   ],
+   "diff_at": 3,
+   "margin": 0.127319,
+   "router_error": 0.222898,
+   "boundary_uncertainty": 0.084614,
+   "near_tie": false
+  },
+  {
+   "layer": 12,
+   "position": 19,
+   "native": [
+    11,
+    30,
+    19,
+    24,
+    17,
+    3,
+    18,
+    15
+   ],
+   "hf": [
+    11,
+    30,
+    19,
+    24,
+    17,
+    3,
+    18,
+    20
+   ],
+   "diff_at": 7,
+   "margin": 0.015625,
+   "router_error": 0.063149,
+   "boundary_uncertainty": 0.018256,
+   "near_tie": true
+  },
+  {
+   "layer": 13,
+   "position": 7,
+   "native": [
+    28,
+    2,
+    31,
+    13,
+    22,
+    4,
+    23,
+    15
+   ],
+   "hf": [
+    28,
+    2,
+    31,
+    13,
+    22,
+    4,
+    3,
+    15
+   ],
+   "diff_at": 6,
+   "margin": 0.001465,
+   "router_error": 0.063713,
+   "boundary_uncertainty": 0.106398,
+   "near_tie": true
+  },
+  {
+   "layer": 13,
+   "position": 13,
+   "native": [
+    28,
+    22,
+    16,
+    31,
+    7,
+    21,
+    8,
+    20
+   ],
+   "hf": [
+    28,
+    22,
+    16,
+    31,
+    7,
+    21,
+    8,
+    12
+   ],
+   "diff_at": 7,
+   "margin": 0.013672,
+   "router_error": 0.023074,
+   "boundary_uncertainty": 0.024157,
+   "near_tie": true
+  },
+  {
+   "layer": 13,
+   "position": 15,
+   "native": [
+    13,
+    28,
+    2,
+    3,
+    0,
+    11,
+    23,
+    4
+   ],
+   "hf": [
+    13,
+    2,
+    28,
+    3,
+    0,
+    11,
+    23,
+    26
+   ],
+   "diff_at": 1,
+   "margin": 0.055664,
+   "router_error": 0.171741,
+   "boundary_uncertainty": 0.102314,
+   "near_tie": true
+  },
+  {
+   "layer": 13,
+   "position": 26,
+   "native": [
+    28,
+    2,
+    13,
+    3,
+    0,
+    31,
+    11,
+    23
+   ],
+   "hf": [
+    28,
+    2,
+    13,
+    3,
+    0,
+    31,
+    11,
+    17
+   ],
+   "diff_at": 7,
+   "margin": 0.035156,
+   "router_error": 0.065823,
+   "boundary_uncertainty": 0.029012,
+   "near_tie": false
+  },
+  {
+   "layer": 14,
+   "position": 7,
+   "native": [
+    7,
+    13,
+    25,
+    10,
+    2,
+    31,
+    1,
+    14
+   ],
+   "hf": [
+    7,
+    13,
+    25,
+    2,
+    31,
+    10,
+    1,
+    12
+   ],
+   "diff_at": 3,
+   "margin": 0.075562,
+   "router_error": 0.105496,
+   "boundary_uncertainty": 0.06029,
+   "near_tie": false
+  },
+  {
+   "layer": 14,
+   "position": 27,
+   "native": [
+    7,
+    31,
+    2,
+    10,
+    1,
+    12,
+    25,
+    18
+   ],
+   "hf": [
+    7,
+    31,
+    2,
+    10,
+    1,
+    12,
+    25,
+    9
+   ],
+   "diff_at": 7,
+   "margin": 0.03125,
+   "router_error": 0.035982,
+   "boundary_uncertainty": 0.040365,
+   "near_tie": true
+  },
+  {
+   "layer": 15,
+   "position": 24,
+   "native": [
+    10,
+    28,
+    18,
+    19,
+    16,
+    23,
+    3,
+    22
+   ],
+   "hf": [
+    10,
+    28,
+    18,
+    19,
+    16,
+    23,
+    3,
+    21
+   ],
+   "diff_at": 7,
+   "margin": 0.018646,
+   "router_error": 0.069556,
+   "boundary_uncertainty": 0.024678,
+   "near_tie": true
+  },
+  {
+   "layer": 16,
+   "position": 14,
+   "native": [
+    17,
+    12,
+    2,
+    18,
+    3,
+    31,
+    7,
+    26
+   ],
+   "hf": [
+    17,
+    12,
+    2,
+    18,
+    3,
+    31,
+    7,
+    0
+   ],
+   "diff_at": 7,
+   "margin": 0.0,
+   "router_error": 0.074291,
+   "boundary_uncertainty": 0.042966,
+   "near_tie": true
+  },
+  {
+   "layer": 16,
+   "position": 17,
+   "native": [
+    28,
+    31,
+    12,
+    26,
+    0,
+    17,
+    20,
+    10
+   ],
+   "hf": [
+    28,
+    31,
+    12,
+    26,
+    0,
+    20,
+    17,
+    1
+   ],
+   "diff_at": 5,
+   "margin": 0.003906,
+   "router_error": 0.064204,
+   "boundary_uncertainty": 0.026907,
+   "near_tie": true
+  },
+  {
+   "layer": 16,
+   "position": 24,
+   "native": [
+    23,
+    0,
+    10,
+    4,
+    12,
+    31,
+    20,
+    11
+   ],
+   "hf": [
+    23,
+    10,
+    0,
+    12,
+    4,
+    31,
+    20,
+    17
+   ],
+   "diff_at": 1,
+   "margin": 0.06543,
+   "router_error": 0.079865,
+   "boundary_uncertainty": 0.097283,
+   "near_tie": true
+  },
+  {
+   "layer": 17,
+   "position": 7,
+   "native": [
+    25,
+    31,
+    23,
+    5,
+    10,
+    13,
+    22,
+    28
+   ],
+   "hf": [
+    25,
+    31,
+    23,
+    5,
+    10,
+    13,
+    8,
+    22
+   ],
+   "diff_at": 6,
+   "margin": 0.018311,
+   "router_error": 0.055136,
+   "boundary_uncertainty": 0.055608,
+   "near_tie": true
+  },
+  {
+   "layer": 17,
+   "position": 15,
+   "native": [
+    25,
+    23,
+    10,
+    8,
+    4,
+    11,
+    0,
+    2
+   ],
+   "hf": [
+    23,
+    25,
+    10,
+    8,
+    4,
+    11,
+    0,
+    28
+   ],
+   "diff_at": 0,
+   "margin": 0.018921,
+   "router_error": 0.256081,
+   "boundary_uncertainty": 0.131801,
+   "near_tie": true
+  },
+  {
+   "layer": 17,
+   "position": 20,
+   "native": [
+    25,
+    10,
+    5,
+    23,
+    11,
+    13,
+    15,
+    26
+   ],
+   "hf": [
+    25,
+    10,
+    5,
+    11,
+    23,
+    13,
+    15,
+    30
+   ],
+   "diff_at": 3,
+   "margin": 0.025391,
+   "router_error": 0.026997,
+   "boundary_uncertainty": 0.027892,
+   "near_tie": true
+  },
+  {
+   "layer": 17,
+   "position": 24,
+   "native": [
+    5,
+    13,
+    15,
+    22,
+    25,
+    26,
+    27,
+    11
+   ],
+   "hf": [
+    5,
+    13,
+    15,
+    22,
+    25,
+    11,
+    27,
+    10
+   ],
+   "diff_at": 5,
+   "margin": 0.007812,
+   "router_error": 0.121737,
+   "boundary_uncertainty": 0.172457,
+   "near_tie": true
+  },
+  {
+   "layer": 17,
+   "position": 29,
+   "native": [
+    23,
+    9,
+    25,
+    10,
+    1,
+    8,
+    4,
+    0
+   ],
+   "hf": [
+    23,
+    9,
+    25,
+    10,
+    1,
+    8,
+    4,
+    19
+   ],
+   "diff_at": 7,
+   "margin": 0.013672,
+   "router_error": 0.02997,
+   "boundary_uncertainty": 0.016775,
+   "near_tie": true
+  },
+  {
+   "layer": 18,
+   "position": 5,
+   "native": [
+    4,
+    25,
+    15,
+    2,
+    3,
+    19,
+    11,
+    26
+   ],
+   "hf": [
+    4,
+    25,
+    15,
+    2,
+    3,
+    19,
+    11,
+    17
+   ],
+   "diff_at": 7,
+   "margin": 0.009766,
+   "router_error": 0.026428,
+   "boundary_uncertainty": 0.030712,
+   "near_tie": true
+  },
+  {
+   "layer": 18,
+   "position": 10,
+   "native": [
+    14,
+    18,
+    27,
+    16,
+    0,
+    1,
+    10,
+    25
+   ],
+   "hf": [
+    14,
+    18,
+    27,
+    16,
+    0,
+    1,
+    10,
+    4
+   ],
+   "diff_at": 7,
+   "margin": 0.0,
+   "router_error": 0.013049,
+   "boundary_uncertainty": 0.003619,
+   "near_tie": true
+  },
+  {
+   "layer": 18,
+   "position": 12,
+   "native": [
+    4,
+    19,
+    25,
+    3,
+    21,
+    18,
+    2,
+    11
+   ],
+   "hf": [
+    4,
+    19,
+    25,
+    3,
+    21,
+    18,
+    2,
+    9
+   ],
+   "diff_at": 7,
+   "margin": 0.022095,
+   "router_error": 0.038158,
+   "boundary_uncertainty": 0.02353,
+   "near_tie": true
+  },
+  {
+   "layer": 18,
+   "position": 14,
+   "native": [
+    3,
+    26,
+    4,
+    15,
+    25,
+    19,
+    2,
+    27
+   ],
+   "hf": [
+    4,
+    3,
+    26,
+    15,
+    25,
+    19,
+    2,
+    7
+   ],
+   "diff_at": 0,
+   "margin": 0.039062,
+   "router_error": 0.068048,
+   "boundary_uncertainty": 0.080325,
+   "near_tie": true
+  },
+  {
+   "layer": 18,
+   "position": 15,
+   "native": [
+    7,
+    4,
+    25,
+    9,
+    26,
+    2,
+    3,
+    19
+   ],
+   "hf": [
+    7,
+    4,
+    25,
+    26,
+    9,
+    11,
+    19,
+    3
+   ],
+   "diff_at": 3,
+   "margin": 0.032227,
+   "router_error": 0.214105,
+   "boundary_uncertainty": 0.13441,
+   "near_tie": true
+  },
+  {
+   "layer": 18,
+   "position": 18,
+   "native": [
+    15,
+    4,
+    25,
+    19,
+    26,
+    9,
+    7,
+    20
+   ],
+   "hf": [
+    15,
+    4,
+    25,
+    19,
+    26,
+    9,
+    7,
+    3
+   ],
+   "diff_at": 7,
+   "margin": 0.006104,
+   "router_error": 0.036706,
+   "boundary_uncertainty": 0.046962,
+   "near_tie": true
+  },
+  {
+   "layer": 18,
+   "position": 29,
+   "native": [
+    4,
+    25,
+    3,
+    7,
+    26,
+    2,
+    15,
+    9
+   ],
+   "hf": [
+    4,
+    25,
+    3,
+    7,
+    26,
+    2,
+    14,
+    15
+   ],
+   "diff_at": 6,
+   "margin": 0.010742,
+   "router_error": 0.16544,
+   "boundary_uncertainty": 0.155837,
+   "near_tie": true
+  },
+  {
+   "layer": 18,
+   "position": 30,
+   "native": [
+    22,
+    13,
+    5,
+    31,
+    29,
+    11,
+    26,
+    23
+   ],
+   "hf": [
+    22,
+    13,
+    5,
+    31,
+    29,
+    11,
+    26,
+    9
+   ],
+   "diff_at": 7,
+   "margin": 0.00293,
+   "router_error": 0.017624,
+   "boundary_uncertainty": 0.012348,
+   "near_tie": true
+  },
+  {
+   "layer": 19,
+   "position": 3,
+   "native": [
+    20,
+    5,
+    0,
+    31,
+    28,
+    21,
+    9,
+    23
+   ],
+   "hf": [
+    20,
+    5,
+    0,
+    28,
+    31,
+    21,
+    9,
+    15
+   ],
+   "diff_at": 3,
+   "margin": 0.00293,
+   "router_error": 0.025462,
+   "boundary_uncertainty": 0.015785,
+   "near_tie": true
+  },
+  {
+   "layer": 19,
+   "position": 11,
+   "native": [
+    0,
+    3,
+    5,
+    21,
+    8,
+    20,
+    10,
+    9
+   ],
+   "hf": [
+    0,
+    3,
+    21,
+    5,
+    10,
+    8,
+    13,
+    20
+   ],
+   "diff_at": 2,
+   "margin": 0.003906,
+   "router_error": 0.062523,
+   "boundary_uncertainty": 0.064443,
+   "near_tie": true
+  },
+  {
+   "layer": 19,
+   "position": 13,
+   "native": [
+    23,
+    17,
+    8,
+    22,
+    19,
+    14,
+    15,
+    29
+   ],
+   "hf": [
+    23,
+    17,
+    8,
+    19,
+    22,
+    14,
+    24,
+    15
+   ],
+   "diff_at": 3,
+   "margin": 0.003906,
+   "router_error": 0.027225,
+   "boundary_uncertainty": 0.009319,
+   "near_tie": true
+  },
+  {
+   "layer": 19,
+   "position": 16,
+   "native": [
+    30,
+    28,
+    20,
+    5,
+    15,
+    12,
+    13,
+    23
+   ],
+   "hf": [
+    30,
+    28,
+    20,
+    5,
+    15,
+    13,
+    23,
+    10
+   ],
+   "diff_at": 5,
+   "margin": 0.032104,
+   "router_error": 0.14357,
+   "boundary_uncertainty": 0.166901,
+   "near_tie": true
+  },
+  {
+   "layer": 19,
+   "position": 26,
+   "native": [
+    30,
+    0,
+    28,
+    20,
+    9,
+    5,
+    16,
+    6
+   ],
+   "hf": [
+    30,
+    0,
+    28,
+    20,
+    5,
+    9,
+    16,
+    31
+   ],
+   "diff_at": 4,
+   "margin": 0.0625,
+   "router_error": 0.111338,
+   "boundary_uncertainty": 0.073304,
+   "near_tie": true
+  },
+  {
+   "layer": 19,
+   "position": 27,
+   "native": [
+    0,
+    31,
+    21,
+    5,
+    8,
+    17,
+    10,
+    20
+   ],
+   "hf": [
+    0,
+    31,
+    21,
+    5,
+    17,
+    8,
+    10,
+    28
+   ],
+   "diff_at": 4,
+   "margin": 0.029297,
+   "router_error": 0.059105,
+   "boundary_uncertainty": 0.049045,
+   "near_tie": true
+  },
+  {
+   "layer": 19,
+   "position": 29,
+   "native": [
+    17,
+    16,
+    0,
+    5,
+    31,
+    9,
+    20,
+    28
+   ],
+   "hf": [
+    17,
+    16,
+    5,
+    0,
+    31,
+    9,
+    2,
+    20
+   ],
+   "diff_at": 2,
+   "margin": 0.007812,
+   "router_error": 0.118709,
+   "boundary_uncertainty": 0.098997,
+   "near_tie": true
+  },
+  {
+   "layer": 20,
+   "position": 10,
+   "native": [
+    27,
+    12,
+    1,
+    21,
+    5,
+    13,
+    7,
+    22
+   ],
+   "hf": [
+    27,
+    12,
+    1,
+    21,
+    5,
+    13,
+    7,
+    11
+   ],
+   "diff_at": 7,
+   "margin": 0.013184,
+   "router_error": 0.051592,
+   "boundary_uncertainty": 0.06565,
+   "near_tie": true
+  },
+  {
+   "layer": 20,
+   "position": 15,
+   "native": [
+    22,
+    31,
+    8,
+    27,
+    11,
+    25,
+    1,
+    29
+   ],
+   "hf": [
+    31,
+    22,
+    8,
+    27,
+    29,
+    1,
+    10,
+    11
+   ],
+   "diff_at": 0,
+   "margin": 0.054688,
+   "router_error": 0.240018,
+   "boundary_uncertainty": 0.074316,
+   "near_tie": true
+  },
+  {
+   "layer": 20,
+   "position": 25,
+   "native": [
+    1,
+    6,
+    11,
+    21,
+    8,
+    19,
+    15,
+    22
+   ],
+   "hf": [
+    1,
+    6,
+    11,
+    21,
+    8,
+    19,
+    27,
+    15
+   ],
+   "diff_at": 6,
+   "margin": 0.002197,
+   "router_error": 0.036207,
+   "boundary_uncertainty": 0.003778,
+   "near_tie": true
+  },
+  {
+   "layer": 21,
+   "position": 9,
+   "native": [
+    24,
+    2,
+    10,
+    6,
+    19,
+    9,
+    3,
+    4
+   ],
+   "hf": [
+    24,
+    2,
+    10,
+    6,
+    19,
+    9,
+    5,
+    4
+   ],
+   "diff_at": 6,
+   "margin": 0.007812,
+   "router_error": 0.020074,
+   "boundary_uncertainty": 0.011429,
+   "near_tie": true
+  },
+  {
+   "layer": 21,
+   "position": 15,
+   "native": [
+    24,
+    10,
+    2,
+    19,
+    6,
+    5,
+    22,
+    15
+   ],
+   "hf": [
+    24,
+    10,
+    19,
+    2,
+    6,
+    4,
+    5,
+    15
+   ],
+   "diff_at": 2,
+   "margin": 0.045898,
+   "router_error": 0.13634,
+   "boundary_uncertainty": 0.030243,
+   "near_tie": false
+  },
+  {
+   "layer": 21,
+   "position": 19,
+   "native": [
+    2,
+    9,
+    5,
+    19,
+    4,
+    24,
+    3,
+    14
+   ],
+   "hf": [
+    2,
+    9,
+    5,
+    19,
+    4,
+    24,
+    3,
+    25
+   ],
+   "diff_at": 7,
+   "margin": 0.037109,
+   "router_error": 0.057048,
+   "boundary_uncertainty": 0.063064,
+   "near_tie": true
+  },
+  {
+   "layer": 21,
+   "position": 27,
+   "native": [
+    10,
+    24,
+    15,
+    2,
+    29,
+    20,
+    19,
+    5
+   ],
+   "hf": [
+    10,
+    24,
+    15,
+    2,
+    20,
+    29,
+    19,
+    6
+   ],
+   "diff_at": 4,
+   "margin": 0.025391,
+   "router_error": 0.043977,
+   "boundary_uncertainty": 0.052245,
+   "near_tie": true
+  },
+  {
+   "layer": 21,
+   "position": 28,
+   "native": [
+    2,
+    19,
+    9,
+    10,
+    5,
+    24,
+    6,
+    14
+   ],
+   "hf": [
+    2,
+    19,
+    9,
+    10,
+    5,
+    24,
+    6,
+    3
+   ],
+   "diff_at": 7,
+   "margin": 0.0,
+   "router_error": 0.049952,
+   "boundary_uncertainty": 0.012438,
+   "near_tie": true
+  },
+  {
+   "layer": 22,
+   "position": 1,
+   "native": [
+    14,
+    12,
+    18,
+    3,
+    2,
+    5,
+    6,
+    16
+   ],
+   "hf": [
+    14,
+    12,
+    18,
+    3,
+    2,
+    5,
+    6,
+    9
+   ],
+   "diff_at": 7,
+   "margin": 0.007812,
+   "router_error": 0.015374,
+   "boundary_uncertainty": 0.008592,
+   "near_tie": true
+  },
+  {
+   "layer": 22,
+   "position": 3,
+   "native": [
+    12,
+    3,
+    18,
+    8,
+    9,
+    31,
+    5,
+    2
+   ],
+   "hf": [
+    12,
+    3,
+    18,
+    8,
+    9,
+    31,
+    5,
+    10
+   ],
+   "diff_at": 7,
+   "margin": 0.027344,
+   "router_error": 0.040954,
+   "boundary_uncertainty": 0.054748,
+   "near_tie": true
+  },
+  {
+   "layer": 22,
+   "position": 4,
+   "native": [
+    17,
+    30,
+    14,
+    6,
+    12,
+    11,
+    31,
+    5
+   ],
+   "hf": [
+    17,
+    30,
+    14,
+    6,
+    12,
+    11,
+    31,
+    3
+   ],
+   "diff_at": 7,
+   "margin": 0.0,
+   "router_error": 0.0186,
+   "boundary_uncertainty": 0.012937,
+   "near_tie": true
+  },
+  {
+   "layer": 22,
+   "position": 5,
+   "native": [
+    12,
+    3,
+    18,
+    8,
+    5,
+    23,
+    9,
+    2
+   ],
+   "hf": [
+    12,
+    3,
+    18,
+    8,
+    5,
+    23,
+    9,
+    10
+   ],
+   "diff_at": 7,
+   "margin": 0.016602,
+   "router_error": 0.019038,
+   "boundary_uncertainty": 0.021574,
+   "near_tie": true
+  },
+  {
+   "layer": 22,
+   "position": 6,
+   "native": [
+    12,
+    3,
+    6,
+    8,
+    10,
+    31,
+    4,
+    19
+   ],
+   "hf": [
+    12,
+    3,
+    6,
+    8,
+    10,
+    31,
+    19,
+    9
+   ],
+   "diff_at": 6,
+   "margin": 0.003906,
+   "router_error": 0.014358,
+   "boundary_uncertainty": 0.010857,
+   "near_tie": true
+  },
+  {
+   "layer": 22,
+   "position": 12,
+   "native": [
+    12,
+    3,
+    19,
+    21,
+    8,
+    10,
+    9,
+    2
+   ],
+   "hf": [
+    12,
+    19,
+    3,
+    21,
+    8,
+    10,
+    9,
+    16
+   ],
+   "diff_at": 1,
+   "margin": 0.054688,
+   "router_error": 0.071174,
+   "boundary_uncertainty": 0.10608,
+   "near_tie": true
+  },
+  {
+   "layer": 22,
+   "position": 14,
+   "native": [
+    12,
+    3,
+    5,
+    8,
+    9,
+    10,
+    20,
+    26
+   ],
+   "hf": [
+    12,
+    3,
+    5,
+    8,
+    9,
+    10,
+    20,
+    31
+   ],
+   "diff_at": 7,
+   "margin": 0.022461,
+   "router_error": 0.09764,
+   "boundary_uncertainty": 0.037376,
+   "near_tie": true
+  },
+  {
+   "layer": 22,
+   "position": 24,
+   "native": [
+    12,
+    3,
+    15,
+    4,
+    13,
+    24,
+    19,
+    31
+   ],
+   "hf": [
+    12,
+    3,
+    15,
+    4,
+    13,
+    24,
+    19,
+    9
+   ],
+   "diff_at": 7,
+   "margin": 0.001953,
+   "router_error": 0.130866,
+   "boundary_uncertainty": 0.038466,
+   "near_tie": true
+  },
+  {
+   "layer": 22,
+   "position": 26,
+   "native": [
+    12,
+    20,
+    3,
+    5,
+    2,
+    18,
+    8,
+    10
+   ],
+   "hf": [
+    12,
+    20,
+    3,
+    2,
+    5,
+    18,
+    8,
+    31
+   ],
+   "diff_at": 3,
+   "margin": 0.018555,
+   "router_error": 0.07095,
+   "boundary_uncertainty": 0.023428,
+   "near_tie": true
+  },
+  {
+   "layer": 22,
+   "position": 29,
+   "native": [
+    12,
+    4,
+    5,
+    3,
+    8,
+    10,
+    14,
+    1
+   ],
+   "hf": [
+    12,
+    4,
+    3,
+    5,
+    8,
+    10,
+    24,
+    15
+   ],
+   "diff_at": 2,
+   "margin": 0.005859,
+   "router_error": 0.064754,
+   "boundary_uncertainty": 0.121194,
+   "near_tie": true
+  },
+  {
+   "layer": 23,
+   "position": 5,
+   "native": [
+    1,
+    30,
+    26,
+    11,
+    25,
+    17,
+    3,
+    20
+   ],
+   "hf": [
+    30,
+    1,
+    26,
+    11,
+    25,
+    17,
+    3,
+    16
+   ],
+   "diff_at": 0,
+   "margin": 0.0,
+   "router_error": 0.033552,
+   "boundary_uncertainty": 0.026688,
+   "near_tie": true
+  },
+  {
+   "layer": 23,
+   "position": 16,
+   "native": [
+    1,
+    30,
+    26,
+    3,
+    20,
+    16,
+    12,
+    27
+   ],
+   "hf": [
+    1,
+    30,
+    26,
+    3,
+    16,
+    20,
+    12,
+    10
+   ],
+   "diff_at": 4,
+   "margin": 0.003906,
+   "router_error": 0.108215,
+   "boundary_uncertainty": 0.03801,
+   "near_tie": true
+  },
+  {
+   "layer": 23,
+   "position": 28,
+   "native": [
+    30,
+    1,
+    3,
+    26,
+    20,
+    16,
+    17,
+    27
+   ],
+   "hf": [
+    30,
+    1,
+    3,
+    26,
+    20,
+    16,
+    27,
+    12
+   ],
+   "diff_at": 6,
+   "margin": 0.027344,
+   "router_error": 0.032937,
+   "boundary_uncertainty": 0.039263,
+   "near_tie": true
+  },
+  {
+   "layer": 23,
+   "position": 29,
+   "native": [
+    30,
+    1,
+    3,
+    16,
+    26,
+    17,
+    20,
+    25
+   ],
+   "hf": [
+    30,
+    1,
+    3,
+    16,
+    26,
+    17,
+    20,
+    4
+   ],
+   "diff_at": 7,
+   "margin": 0.078125,
+   "router_error": 0.110158,
+   "boundary_uncertainty": 0.177373,
+   "near_tie": true
+  },
+  {
+   "layer": 0,
+   "position": 7,
+   "native": [
+    31,
+    19,
+    21,
+    25,
+    2,
+    16,
+    7,
+    4
+   ],
+   "hf": [
+    31,
+    19,
+    21,
+    25,
+    2,
+    16,
+    4,
+    7
+   ],
+   "diff_at": 6,
+   "margin": 0.0,
+   "router_error": 0.018772,
+   "boundary_uncertainty": 0.014524,
+   "near_tie": true
+  },
+  {
+   "layer": 0,
+   "position": 9,
+   "native": [
+    11,
+    3,
+    29,
+    14,
+    12,
+    10,
+    24,
+    22
+   ],
+   "hf": [
+    11,
+    29,
+    3,
+    14,
+    12,
+    10,
+    24,
+    22
+   ],
+   "diff_at": 1,
+   "margin": 0.015625,
+   "router_error": 0.010225,
+   "boundary_uncertainty": 0.016543,
+   "near_tie": true
+  },
+  {
+   "layer": 0,
+   "position": 10,
+   "native": [
+    21,
+    28,
+    2,
+    0,
+    31,
+    26,
+    7,
+    13
+   ],
+   "hf": [
+    21,
+    28,
+    2,
+    0,
+    31,
+    7,
+    26,
+    13
+   ],
+   "diff_at": 5,
+   "margin": 0.0,
+   "router_error": 0.017094,
+   "boundary_uncertainty": 0.015938,
+   "near_tie": true
+  },
+  {
+   "layer": 0,
+   "position": 19,
+   "native": [
+    11,
+    14,
+    12,
+    24,
+    10,
+    29,
+    8,
+    3
+   ],
+   "hf": [
+    11,
+    14,
+    12,
+    10,
+    24,
+    29,
+    8,
+    3
+   ],
+   "diff_at": 3,
+   "margin": 0.0,
+   "router_error": 0.018814,
+   "boundary_uncertainty": 0.007291,
+   "near_tie": true
+  },
+  {
+   "layer": 0,
+   "position": 23,
+   "native": [
+    22,
+    3,
+    27,
+    29,
+    10,
+    24,
+    12,
+    19
+   ],
+   "hf": [
+    22,
+    3,
+    27,
+    10,
+    29,
+    24,
+    12,
+    19
+   ],
+   "diff_at": 3,
+   "margin": 0.0,
+   "router_error": 0.011861,
+   "boundary_uncertainty": 0.005034,
+   "near_tie": true
+  },
+  {
+   "layer": 1,
+   "position": 3,
+   "native": [
+    8,
+    19,
+    13,
+    28,
+    1,
+    29,
+    24,
+    17
+   ],
+   "hf": [
+    8,
+    19,
+    13,
+    1,
+    28,
+    29,
+    24,
+    17
+   ],
+   "diff_at": 3,
+   "margin": 0.015625,
+   "router_error": 0.027095,
+   "boundary_uncertainty": 0.028204,
+   "near_tie": true
+  },
+  {
+   "layer": 1,
+   "position": 24,
+   "native": [
+    8,
+    13,
+    19,
+    30,
+    25,
+    3,
+    4,
+    23
+   ],
+   "hf": [
+    8,
+    13,
+    19,
+    30,
+    3,
+    25,
+    4,
+    23
+   ],
+   "diff_at": 4,
+   "margin": 0.132812,
+   "router_error": 0.178638,
+   "boundary_uncertainty": 0.235165,
+   "near_tie": true
+  },
+  {
+   "layer": 2,
+   "position": 4,
+   "native": [
+    24,
+    26,
+    28,
+    1,
+    5,
+    23,
+    22,
+    18
+   ],
+   "hf": [
+    24,
+    28,
+    26,
+    1,
+    5,
+    23,
+    22,
+    18
+   ],
+   "diff_at": 1,
+   "margin": 0.015625,
+   "router_error": 0.030714,
+   "boundary_uncertainty": 0.03576,
+   "near_tie": true
+  },
+  {
+   "layer": 2,
+   "position": 15,
+   "native": [
+    24,
+    26,
+    30,
+    22,
+    12,
+    28,
+    19,
+    11
+   ],
+   "hf": [
+    24,
+    26,
+    30,
+    12,
+    22,
+    19,
+    28,
+    11
+   ],
+   "diff_at": 3,
+   "margin": 0.207031,
+   "router_error": 0.489544,
+   "boundary_uncertainty": 0.45966,
+   "near_tie": true
+  },
+  {
+   "layer": 2,
+   "position": 24,
+   "native": [
+    26,
+    24,
+    18,
+    28,
+    1,
+    22,
+    30,
+    25
+   ],
+   "hf": [
+    26,
+    24,
+    18,
+    28,
+    1,
+    22,
+    25,
+    30
+   ],
+   "diff_at": 6,
+   "margin": 0.019531,
+   "router_error": 0.147083,
+   "boundary_uncertainty": 0.06472,
+   "near_tie": true
+  },
+  {
+   "layer": 3,
+   "position": 1,
+   "native": [
+    26,
+    13,
+    27,
+    16,
+    24,
+    31,
+    12,
+    4
+   ],
+   "hf": [
+    26,
+    13,
+    27,
+    16,
+    31,
+    24,
+    12,
+    4
+   ],
+   "diff_at": 4,
+   "margin": 0.015625,
+   "router_error": 0.041512,
+   "boundary_uncertainty": 0.040528,
+   "near_tie": true
+  },
+  {
+   "layer": 3,
+   "position": 14,
+   "native": [
+    26,
+    13,
+    27,
+    31,
+    4,
+    22,
+    12,
+    24
+   ],
+   "hf": [
+    26,
+    13,
+    27,
+    31,
+    4,
+    12,
+    22,
+    24
+   ],
+   "diff_at": 5,
+   "margin": 0.015625,
+   "router_error": 0.111917,
+   "boundary_uncertainty": 0.019945,
+   "near_tie": true
+  },
+  {
+   "layer": 3,
+   "position": 17,
+   "native": [
+    2,
+    16,
+    4,
+    18,
+    20,
+    26,
+    12,
+    24
+   ],
+   "hf": [
+    2,
+    16,
+    4,
+    18,
+    20,
+    26,
+    24,
+    12
+   ],
+   "diff_at": 6,
+   "margin": 0.007812,
+   "router_error": 0.07084,
+   "boundary_uncertainty": 0.095207,
+   "near_tie": true
+  },
+  {
+   "layer": 3,
+   "position": 19,
+   "native": [
+    13,
+    26,
+    31,
+    27,
+    4,
+    2,
+    12,
+    22
+   ],
+   "hf": [
+    13,
+    26,
+    31,
+    27,
+    4,
+    2,
+    22,
+    12
+   ],
+   "diff_at": 6,
+   "margin": 0.005859,
+   "router_error": 0.03223,
+   "boundary_uncertainty": 0.037164,
+   "near_tie": true
+  },
+  {
+   "layer": 3,
+   "position": 24,
+   "native": [
+    2,
+    18,
+    30,
+    0,
+    4,
+    26,
+    13,
+    24
+   ],
+   "hf": [
+    2,
+    30,
+    18,
+    0,
+    4,
+    26,
+    13,
+    24
+   ],
+   "diff_at": 1,
+   "margin": 0.015625,
+   "router_error": 0.161233,
+   "boundary_uncertainty": 0.135122,
+   "near_tie": true
+  },
+  {
+   "layer": 3,
+   "position": 26,
+   "native": [
+    26,
+    13,
+    27,
+    25,
+    22,
+    12,
+    31,
+    4
+   ],
+   "hf": [
+    26,
+    13,
+    27,
+    25,
+    31,
+    22,
+    12,
+    4
+   ],
+   "diff_at": 4,
+   "margin": 0.085938,
+   "router_error": 0.128716,
+   "boundary_uncertainty": 0.095617,
+   "near_tie": true
+  },
+  {
+   "layer": 3,
+   "position": 29,
+   "native": [
+    13,
+    26,
+    4,
+    31,
+    3,
+    22,
+    25,
+    27
+   ],
+   "hf": [
+    13,
+    4,
+    26,
+    31,
+    3,
+    22,
+    25,
+    27
+   ],
+   "diff_at": 1,
+   "margin": 0.007812,
+   "router_error": 0.035031,
+   "boundary_uncertainty": 0.025665,
+   "near_tie": true
+  },
+  {
+   "layer": 4,
+   "position": 4,
+   "native": [
+    19,
+    28,
+    3,
+    2,
+    30,
+    24,
+    14,
+    0
+   ],
+   "hf": [
+    19,
+    28,
+    2,
+    3,
+    30,
+    24,
+    14,
+    0
+   ],
+   "diff_at": 2,
+   "margin": 0.007812,
+   "router_error": 0.017013,
+   "boundary_uncertainty": 0.019943,
+   "near_tie": true
+  },
+  {
+   "layer": 4,
+   "position": 7,
+   "native": [
+    14,
+    30,
+    19,
+    3,
+    21,
+    12,
+    15,
+    31
+   ],
+   "hf": [
+    30,
+    19,
+    14,
+    3,
+    21,
+    12,
+    15,
+    31
+   ],
+   "diff_at": 0,
+   "margin": 0.027344,
+   "router_error": 0.08673,
+   "boundary_uncertainty": 0.090982,
+   "near_tie": true
+  },
+  {
+   "layer": 4,
+   "position": 8,
+   "native": [
+    5,
+    8,
+    1,
+    19,
+    10,
+    24,
+    0,
+    30
+   ],
+   "hf": [
+    5,
+    8,
+    19,
+    1,
+    10,
+    24,
+    0,
+    30
+   ],
+   "diff_at": 2,
+   "margin": 0.019531,
+   "router_error": 0.034518,
+   "boundary_uncertainty": 0.039263,
+   "near_tie": true
+  },
+  {
+   "layer": 4,
+   "position": 9,
+   "native": [
+    1,
+    0,
+    24,
+    15,
+    30,
+    19,
+    6,
+    9
+   ],
+   "hf": [
+    1,
+    0,
+    24,
+    15,
+    19,
+    30,
+    6,
+    9
+   ],
+   "diff_at": 4,
+   "margin": 0.013672,
+   "router_error": 0.032793,
+   "boundary_uncertainty": 0.026085,
+   "near_tie": true
+  },
+  {
+   "layer": 4,
+   "position": 12,
+   "native": [
+    31,
+    30,
+    1,
+    21,
+    0,
+    14,
+    3,
+    5
+   ],
+   "hf": [
+    31,
+    1,
+    30,
+    21,
+    0,
+    14,
+    3,
+    5
+   ],
+   "diff_at": 1,
+   "margin": 0.003906,
+   "router_error": 0.024681,
+   "boundary_uncertainty": 0.016342,
+   "near_tie": true
+  },
+  {
+   "layer": 4,
+   "position": 14,
+   "native": [
+    0,
+    1,
+    10,
+    15,
+    22,
+    24,
+    2,
+    19
+   ],
+   "hf": [
+    0,
+    1,
+    10,
+    22,
+    15,
+    24,
+    2,
+    19
+   ],
+   "diff_at": 3,
+   "margin": 0.050781,
+   "router_error": 0.054533,
+   "boundary_uncertainty": 0.063214,
+   "near_tie": true
+  },
+  {
+   "layer": 4,
+   "position": 15,
+   "native": [
+    1,
+    30,
+    0,
+    2,
+    22,
+    13,
+    15,
+    4
+   ],
+   "hf": [
+    1,
+    30,
+    22,
+    13,
+    2,
+    0,
+    15,
+    4
+   ],
+   "diff_at": 2,
+   "margin": 0.533203,
+   "router_error": 0.491434,
+   "boundary_uncertainty": 0.656436,
+   "near_tie": true
+  },
+  {
+   "layer": 4,
+   "position": 16,
+   "native": [
+    1,
+    15,
+    6,
+    0,
+    30,
+    9,
+    22,
+    24
+   ],
+   "hf": [
+    1,
+    15,
+    0,
+    6,
+    30,
+    24,
+    22,
+    9
+   ],
+   "diff_at": 2,
+   "margin": 0.035156,
+   "router_error": 0.19641,
+   "boundary_uncertainty": 0.096846,
+   "near_tie": true
+  },
+  {
+   "layer": 4,
+   "position": 19,
+   "native": [
+    1,
+    9,
+    22,
+    6,
+    20,
+    7,
+    15,
+    10
+   ],
+   "hf": [
+    1,
+    9,
+    6,
+    22,
+    20,
+    7,
+    15,
+    10
+   ],
+   "diff_at": 2,
+   "margin": 0.019531,
+   "router_error": 0.044755,
+   "boundary_uncertainty": 0.025491,
+   "near_tie": true
+  },
+  {
+   "layer": 4,
+   "position": 20,
+   "native": [
+    26,
+    14,
+    12,
+    8,
+    25,
+    18,
+    5,
+    1
+   ],
+   "hf": [
+    26,
+    14,
+    12,
+    8,
+    25,
+    5,
+    18,
+    1
+   ],
+   "diff_at": 5,
+   "margin": 0.023438,
+   "router_error": 0.03011,
+   "boundary_uncertainty": 0.027081,
+   "near_tie": true
+  },
+  {
+   "layer": 4,
+   "position": 23,
+   "native": [
+    19,
+    15,
+    0,
+    1,
+    24,
+    3,
+    21,
+    30
+   ],
+   "hf": [
+    19,
+    15,
+    0,
+    24,
+    1,
+    3,
+    21,
+    30
+   ],
+   "diff_at": 3,
+   "margin": 0.027344,
+   "router_error": 0.038527,
+   "boundary_uncertainty": 0.039488,
+   "near_tie": true
+  },
+  {
+   "layer": 4,
+   "position": 27,
+   "native": [
+    26,
+    1,
+    30,
+    14,
+    9,
+    0,
+    2,
+    15
+   ],
+   "hf": [
+    26,
+    1,
+    30,
+    9,
+    14,
+    0,
+    15,
+    2
+   ],
+   "diff_at": 3,
+   "margin": 0.0,
+   "router_error": 0.038502,
+   "boundary_uncertainty": 0.010334,
+   "near_tie": true
+  },
+  {
+   "layer": 4,
+   "position": 28,
+   "native": [
+    1,
+    0,
+    15,
+    9,
+    22,
+    24,
+    30,
+    6
+   ],
+   "hf": [
+    1,
+    0,
+    15,
+    9,
+    24,
+    22,
+    6,
+    30
+   ],
+   "diff_at": 4,
+   "margin": 0.005859,
+   "router_error": 0.059473,
+   "boundary_uncertainty": 0.039347,
+   "near_tie": true
+  },
+  {
+   "layer": 4,
+   "position": 29,
+   "native": [
+    0,
+    1,
+    9,
+    24,
+    22,
+    2,
+    15,
+    10
+   ],
+   "hf": [
+    0,
+    1,
+    9,
+    24,
+    22,
+    2,
+    10,
+    15
+   ],
+   "diff_at": 6,
+   "margin": 0.015625,
+   "router_error": 0.054027,
+   "boundary_uncertainty": 0.034624,
+   "near_tie": true
+  },
+  {
+   "layer": 4,
+   "position": 30,
+   "native": [
+    12,
+    8,
+    25,
+    10,
+    7,
+    16,
+    18,
+    31
+   ],
+   "hf": [
+    12,
+    8,
+    25,
+    7,
+    10,
+    16,
+    18,
+    31
+   ],
+   "diff_at": 3,
+   "margin": 0.015625,
+   "router_error": 0.022938,
+   "boundary_uncertainty": 0.018908,
+   "near_tie": true
+  },
+  {
+   "layer": 5,
+   "position": 8,
+   "native": [
+    30,
+    21,
+    24,
+    26,
+    8,
+    16,
+    3,
+    20
+   ],
+   "hf": [
+    30,
+    21,
+    24,
+    26,
+    8,
+    3,
+    16,
+    20
+   ],
+   "diff_at": 5,
+   "margin": 0.001953,
+   "router_error": 0.035092,
+   "boundary_uncertainty": 0.031585,
+   "near_tie": true
+  },
+  {
+   "layer": 5,
+   "position": 11,
+   "native": [
+    30,
+    4,
+    24,
+    6,
+    20,
+    8,
+    26,
+    10
+   ],
+   "hf": [
+    30,
+    4,
+    24,
+    6,
+    20,
+    10,
+    26,
+    8
+   ],
+   "diff_at": 5,
+   "margin": 0.079102,
+   "router_error": 0.101392,
+   "boundary_uncertainty": 0.09144,
+   "near_tie": true
+  },
+  {
+   "layer": 5,
+   "position": 15,
+   "native": [
+    30,
+    24,
+    20,
+    8,
+    16,
+    5,
+    3,
+    26
+   ],
+   "hf": [
+    30,
+    20,
+    5,
+    24,
+    16,
+    8,
+    3,
+    26
+   ],
+   "diff_at": 1,
+   "margin": 0.210938,
+   "router_error": 0.387994,
+   "boundary_uncertainty": 0.280359,
+   "near_tie": true
+  },
+  {
+   "layer": 5,
+   "position": 16,
+   "native": [
+    30,
+    16,
+    24,
+    26,
+    8,
+    9,
+    22,
+    5
+   ],
+   "hf": [
+    30,
+    16,
+    24,
+    26,
+    8,
+    5,
+    22,
+    9
+   ],
+   "diff_at": 5,
+   "margin": 0.105469,
+   "router_error": 0.251296,
+   "boundary_uncertainty": 0.179043,
+   "near_tie": true
+  },
+  {
+   "layer": 5,
+   "position": 17,
+   "native": [
+    24,
+    8,
+    30,
+    10,
+    31,
+    20,
+    2,
+    7
+   ],
+   "hf": [
+    24,
+    8,
+    10,
+    30,
+    31,
+    2,
+    20,
+    7
+   ],
+   "diff_at": 2,
+   "margin": 0.039062,
+   "router_error": 0.153584,
+   "boundary_uncertainty": 0.05732,
+   "near_tie": true
+  },
+  {
+   "layer": 5,
+   "position": 18,
+   "native": [
+    20,
+    30,
+    24,
+    16,
+    26,
+    6,
+    8,
+    9
+   ],
+   "hf": [
+    20,
+    30,
+    24,
+    16,
+    26,
+    6,
+    9,
+    8
+   ],
+   "diff_at": 6,
+   "margin": 0.039062,
+   "router_error": 0.051337,
+   "boundary_uncertainty": 0.051901,
+   "near_tie": true
+  },
+  {
+   "layer": 5,
+   "position": 19,
+   "native": [
+    30,
+    16,
+    26,
+    24,
+    20,
+    9,
+    1,
+    8
+   ],
+   "hf": [
+    16,
+    30,
+    26,
+    24,
+    20,
+    9,
+    1,
+    8
+   ],
+   "diff_at": 0,
+   "margin": 0.015625,
+   "router_error": 0.026416,
+   "boundary_uncertainty": 0.032131,
+   "near_tie": true
+  },
+  {
+   "layer": 5,
+   "position": 27,
+   "native": [
+    30,
+    24,
+    0,
+    31,
+    7,
+    2,
+    20,
+    8
+   ],
+   "hf": [
+    30,
+    24,
+    0,
+    31,
+    7,
+    20,
+    8,
+    2
+   ],
+   "diff_at": 5,
+   "margin": 0.0625,
+   "router_error": 0.108278,
+   "boundary_uncertainty": 0.090216,
+   "near_tie": true
+  },
+  {
+   "layer": 6,
+   "position": 0,
+   "native": [
+    4,
+    21,
+    18,
+    1,
+    3,
+    26,
+    0,
+    13
+   ],
+   "hf": [
+    4,
+    21,
+    18,
+    1,
+    3,
+    26,
+    13,
+    0
+   ],
+   "diff_at": 6,
+   "margin": 0.003906,
+   "router_error": 0.005968,
+   "boundary_uncertainty": 0.004153,
+   "near_tie": true
+  },
+  {
+   "layer": 6,
+   "position": 18,
+   "native": [
+    24,
+    25,
+    0,
+    21,
+    29,
+    9,
+    30,
+    7
+   ],
+   "hf": [
+    25,
+    24,
+    0,
+    29,
+    21,
+    9,
+    30,
+    7
+   ],
+   "diff_at": 0,
+   "margin": 0.03125,
+   "router_error": 0.031224,
+   "boundary_uncertainty": 0.03189,
+   "near_tie": true
+  },
+  {
+   "layer": 6,
+   "position": 24,
+   "native": [
+    21,
+    14,
+    6,
+    0,
+    12,
+    23,
+    5,
+    13
+   ],
+   "hf": [
+    21,
+    14,
+    6,
+    0,
+    23,
+    12,
+    5,
+    13
+   ],
+   "diff_at": 4,
+   "margin": 0.003906,
+   "router_error": 0.115087,
+   "boundary_uncertainty": 0.050462,
+   "near_tie": true
+  },
+  {
+   "layer": 6,
+   "position": 26,
+   "native": [
+    0,
+    24,
+    25,
+    21,
+    20,
+    12,
+    13,
+    7
+   ],
+   "hf": [
+    0,
+    24,
+    25,
+    21,
+    20,
+    7,
+    12,
+    13
+   ],
+   "diff_at": 5,
+   "margin": 0.030762,
+   "router_error": 0.151619,
+   "boundary_uncertainty": 0.077371,
+   "near_tie": true
+  },
+  {
+   "layer": 6,
+   "position": 27,
+   "native": [
+    24,
+    21,
+    0,
+    22,
+    5,
+    25,
+    27,
+    9
+   ],
+   "hf": [
+    24,
+    21,
+    0,
+    22,
+    25,
+    5,
+    27,
+    9
+   ],
+   "diff_at": 4,
+   "margin": 0.015625,
+   "router_error": 0.068689,
+   "boundary_uncertainty": 0.020738,
+   "near_tie": true
+  },
+  {
+   "layer": 6,
+   "position": 30,
+   "native": [
+    21,
+    14,
+    11,
+    5,
+    13,
+    6,
+    23,
+    12
+   ],
+   "hf": [
+    21,
+    14,
+    11,
+    5,
+    6,
+    13,
+    23,
+    12
+   ],
+   "diff_at": 4,
+   "margin": 0.004395,
+   "router_error": 0.03472,
+   "boundary_uncertainty": 0.02969,
+   "near_tie": true
+  },
+  {
+   "layer": 6,
+   "position": 31,
+   "native": [
+    0,
+    21,
+    24,
+    25,
+    23,
+    12,
+    9,
+    7
+   ],
+   "hf": [
+    0,
+    21,
+    24,
+    25,
+    12,
+    23,
+    9,
+    7
+   ],
+   "diff_at": 4,
+   "margin": 0.003906,
+   "router_error": 0.03384,
+   "boundary_uncertainty": 0.011228,
+   "near_tie": true
+  },
+  {
+   "layer": 7,
+   "position": 3,
+   "native": [
+    7,
+    31,
+    9,
+    19,
+    1,
+    5,
+    11,
+    20
+   ],
+   "hf": [
+    7,
+    31,
+    19,
+    9,
+    5,
+    1,
+    11,
+    20
+   ],
+   "diff_at": 2,
+   "margin": 0.007812,
+   "router_error": 0.030594,
+   "boundary_uncertainty": 0.031966,
+   "near_tie": true
+  },
+  {
+   "layer": 7,
+   "position": 7,
+   "native": [
+    31,
+    19,
+    20,
+    5,
+    13,
+    7,
+    4,
+    25
+   ],
+   "hf": [
+    31,
+    19,
+    20,
+    5,
+    7,
+    13,
+    4,
+    25
+   ],
+   "diff_at": 4,
+   "margin": 0.005859,
+   "router_error": 0.08606,
+   "boundary_uncertainty": 0.061236,
+   "near_tie": true
+  },
+  {
+   "layer": 7,
+   "position": 8,
+   "native": [
+    5,
+    31,
+    7,
+    20,
+    13,
+    19,
+    4,
+    14
+   ],
+   "hf": [
+    5,
+    31,
+    7,
+    20,
+    19,
+    13,
+    4,
+    14
+   ],
+   "diff_at": 4,
+   "margin": 0.050781,
+   "router_error": 0.048429,
+   "boundary_uncertainty": 0.051859,
+   "near_tie": true
+  },
+  {
+   "layer": 7,
+   "position": 9,
+   "native": [
+    31,
+    7,
+    19,
+    20,
+    1,
+    5,
+    18,
+    11
+   ],
+   "hf": [
+    31,
+    19,
+    7,
+    20,
+    1,
+    5,
+    18,
+    11
+   ],
+   "diff_at": 1,
+   "margin": 0.023438,
+   "router_error": 0.040764,
+   "boundary_uncertainty": 0.052309,
+   "near_tie": true
+  },
+  {
+   "layer": 7,
+   "position": 14,
+   "native": [
+    7,
+    31,
+    19,
+    9,
+    5,
+    11,
+    14,
+    20
+   ],
+   "hf": [
+    7,
+    31,
+    19,
+    9,
+    5,
+    11,
+    20,
+    14
+   ],
+   "diff_at": 6,
+   "margin": 0.016113,
+   "router_error": 0.082358,
+   "boundary_uncertainty": 0.072763,
+   "near_tie": true
+  },
+  {
+   "layer": 7,
+   "position": 17,
+   "native": [
+    13,
+    1,
+    25,
+    7,
+    27,
+    31,
+    23,
+    14
+   ],
+   "hf": [
+    13,
+    1,
+    25,
+    7,
+    27,
+    23,
+    31,
+    14
+   ],
+   "diff_at": 5,
+   "margin": 0.012695,
+   "router_error": 0.051591,
+   "boundary_uncertainty": 0.039767,
+   "near_tie": true
+  },
+  {
+   "layer": 7,
+   "position": 25,
+   "native": [
+    13,
+    17,
+    5,
+    4,
+    14,
+    7,
+    18,
+    9
+   ],
+   "hf": [
+    13,
+    17,
+    5,
+    4,
+    14,
+    7,
+    9,
+    18
+   ],
+   "diff_at": 6,
+   "margin": 0.042969,
+   "router_error": 0.065869,
+   "boundary_uncertainty": 0.045279,
+   "near_tie": true
+  },
+  {
+   "layer": 7,
+   "position": 26,
+   "native": [
+    31,
+    7,
+    19,
+    5,
+    20,
+    1,
+    9,
+    21
+   ],
+   "hf": [
+    31,
+    7,
+    19,
+    20,
+    5,
+    1,
+    21,
+    9
+   ],
+   "diff_at": 3,
+   "margin": 0.017578,
+   "router_error": 0.152292,
+   "boundary_uncertainty": 0.060665,
+   "near_tie": true
+  },
+  {
+   "layer": 8,
+   "position": 7,
+   "native": [
+    19,
+    8,
+    6,
+    11,
+    17,
+    27,
+    15,
+    9
+   ],
+   "hf": [
+    19,
+    6,
+    8,
+    11,
+    17,
+    27,
+    15,
+    9
+   ],
+   "diff_at": 1,
+   "margin": 0.027344,
+   "router_error": 0.059937,
+   "boundary_uncertainty": 0.048139,
+   "near_tie": true
+  },
+  {
+   "layer": 8,
+   "position": 10,
+   "native": [
+    6,
+    8,
+    19,
+    15,
+    22,
+    29,
+    18,
+    24
+   ],
+   "hf": [
+    6,
+    8,
+    19,
+    22,
+    15,
+    29,
+    18,
+    24
+   ],
+   "diff_at": 3,
+   "margin": 0.023438,
+   "router_error": 0.030807,
+   "boundary_uncertainty": 0.038919,
+   "near_tie": true
+  },
+  {
+   "layer": 8,
+   "position": 14,
+   "native": [
+    19,
+    6,
+    27,
+    9,
+    8,
+    15,
+    5,
+    0
+   ],
+   "hf": [
+    19,
+    6,
+    27,
+    9,
+    8,
+    15,
+    0,
+    5
+   ],
+   "diff_at": 6,
+   "margin": 0.001953,
+   "router_error": 0.086172,
+   "boundary_uncertainty": 0.015698,
+   "near_tie": true
+  },
+  {
+   "layer": 8,
+   "position": 15,
+   "native": [
+    6,
+    19,
+    28,
+    21,
+    9,
+    27,
+    8,
+    29
+   ],
+   "hf": [
+    6,
+    28,
+    19,
+    9,
+    27,
+    21,
+    29,
+    8
+   ],
+   "diff_at": 1,
+   "margin": 0.109375,
+   "router_error": 0.297986,
+   "boundary_uncertainty": 0.32948,
+   "near_tie": true
+  },
+  {
+   "layer": 8,
+   "position": 16,
+   "native": [
+    19,
+    27,
+    20,
+    6,
+    9,
+    15,
+    21,
+    5
+   ],
+   "hf": [
+    19,
+    27,
+    20,
+    9,
+    6,
+    15,
+    21,
+    5
+   ],
+   "diff_at": 3,
+   "margin": 0.109375,
+   "router_error": 0.235386,
+   "boundary_uncertainty": 0.182199,
+   "near_tie": true
+  },
+  {
+   "layer": 8,
+   "position": 17,
+   "native": [
+    6,
+    8,
+    15,
+    19,
+    22,
+    9,
+    11,
+    28
+   ],
+   "hf": [
+    6,
+    8,
+    15,
+    19,
+    22,
+    11,
+    9,
+    28
+   ],
+   "diff_at": 5,
+   "margin": 0.056946,
+   "router_error": 0.072183,
+   "boundary_uncertainty": 0.061086,
+   "near_tie": true
+  },
+  {
+   "layer": 8,
+   "position": 18,
+   "native": [
+    27,
+    19,
+    6,
+    24,
+    22,
+    8,
+    9,
+    20
+   ],
+   "hf": [
+    27,
+    19,
+    6,
+    24,
+    8,
+    9,
+    22,
+    20
+   ],
+   "diff_at": 4,
+   "margin": 0.021484,
+   "router_error": 0.030905,
+   "boundary_uncertainty": 0.026768,
+   "near_tie": true
+  },
+  {
+   "layer": 8,
+   "position": 24,
+   "native": [
+    29,
+    3,
+    8,
+    11,
+    0,
+    19,
+    15,
+    28
+   ],
+   "hf": [
+    29,
+    8,
+    3,
+    11,
+    0,
+    19,
+    15,
+    28
+   ],
+   "diff_at": 1,
+   "margin": 0.019531,
+   "router_error": 0.128509,
+   "boundary_uncertainty": 0.039185,
+   "near_tie": true
+  },
+  {
+   "layer": 8,
+   "position": 27,
+   "native": [
+    6,
+    28,
+    8,
+    9,
+    19,
+    27,
+    23,
+    24
+   ],
+   "hf": [
+    6,
+    28,
+    8,
+    19,
+    9,
+    27,
+    23,
+    24
+   ],
+   "diff_at": 3,
+   "margin": 0.015625,
+   "router_error": 0.065294,
+   "boundary_uncertainty": 0.018474,
+   "near_tie": true
+  },
+  {
+   "layer": 8,
+   "position": 31,
+   "native": [
+    19,
+    8,
+    27,
+    9,
+    0,
+    15,
+    6,
+    5
+   ],
+   "hf": [
+    19,
+    8,
+    27,
+    9,
+    0,
+    15,
+    5,
+    6
+   ],
+   "diff_at": 6,
+   "margin": 0.013672,
+   "router_error": 0.026444,
+   "boundary_uncertainty": 0.050309,
+   "near_tie": true
+  },
+  {
+   "layer": 9,
+   "position": 0,
+   "native": [
+    8,
+    24,
+    21,
+    29,
+    4,
+    17,
+    31,
+    12
+   ],
+   "hf": [
+    8,
+    24,
+    21,
+    4,
+    29,
+    17,
+    31,
+    12
+   ],
+   "diff_at": 3,
+   "margin": 0.0,
+   "router_error": 0.029387,
+   "boundary_uncertainty": 0.002093,
+   "near_tie": true
+  },
+  {
+   "layer": 9,
+   "position": 3,
+   "native": [
+    0,
+    19,
+    11,
+    1,
+    2,
+    13,
+    28,
+    27
+   ],
+   "hf": [
+    0,
+    19,
+    1,
+    11,
+    2,
+    13,
+    28,
+    27
+   ],
+   "diff_at": 2,
+   "margin": 0.035156,
+   "router_error": 0.04037,
+   "boundary_uncertainty": 0.054998,
+   "near_tie": true
+  },
+  {
+   "layer": 9,
+   "position": 5,
+   "native": [
+    19,
+    0,
+    15,
+    1,
+    28,
+    3,
+    22,
+    25
+   ],
+   "hf": [
+    19,
+    0,
+    15,
+    1,
+    22,
+    28,
+    3,
+    25
+   ],
+   "diff_at": 4,
+   "margin": 0.008789,
+   "router_error": 0.031734,
+   "boundary_uncertainty": 0.033333,
+   "near_tie": true
+  },
+  {
+   "layer": 9,
+   "position": 6,
+   "native": [
+    19,
+    0,
+    12,
+    2,
+    3,
+    27,
+    31,
+    24
+   ],
+   "hf": [
+    19,
+    0,
+    12,
+    3,
+    2,
+    27,
+    31,
+    24
+   ],
+   "diff_at": 3,
+   "margin": 0.005859,
+   "router_error": 0.029926,
+   "boundary_uncertainty": 0.029602,
+   "near_tie": true
+  },
+  {
+   "layer": 9,
+   "position": 7,
+   "native": [
+    30,
+    19,
+    0,
+    6,
+    17,
+    9,
+    3,
+    21
+   ],
+   "hf": [
+    30,
+    19,
+    0,
+    6,
+    3,
+    17,
+    9,
+    21
+   ],
+   "diff_at": 4,
+   "margin": 0.006348,
+   "router_error": 0.067084,
+   "boundary_uncertainty": 0.10151,
+   "near_tie": true
+  },
+  {
+   "layer": 9,
+   "position": 10,
+   "native": [
+    28,
+    19,
+    9,
+    3,
+    30,
+    0,
+    11,
+    22
+   ],
+   "hf": [
+    28,
+    19,
+    9,
+    3,
+    11,
+    30,
+    0,
+    22
+   ],
+   "diff_at": 4,
+   "margin": 0.0,
+   "router_error": 0.032177,
+   "boundary_uncertainty": 0.022633,
+   "near_tie": true
+  },
+  {
+   "layer": 9,
+   "position": 11,
+   "native": [
+    0,
+    19,
+    1,
+    30,
+    28,
+    22,
+    2,
+    3
+   ],
+   "hf": [
+    0,
+    19,
+    30,
+    28,
+    1,
+    22,
+    3,
+    2
+   ],
+   "diff_at": 2,
+   "margin": 0.044922,
+   "router_error": 0.087511,
+   "boundary_uncertainty": 0.060196,
+   "near_tie": true
+  },
+  {
+   "layer": 9,
+   "position": 14,
+   "native": [
+    0,
+    19,
+    28,
+    3,
+    1,
+    30,
+    13,
+    2
+   ],
+   "hf": [
+    0,
+    19,
+    28,
+    1,
+    3,
+    30,
+    2,
+    13
+   ],
+   "diff_at": 3,
+   "margin": 0.023438,
+   "router_error": 0.096596,
+   "boundary_uncertainty": 0.056975,
+   "near_tie": true
+  },
+  {
+   "layer": 9,
+   "position": 16,
+   "native": [
+    19,
+    0,
+    13,
+    3,
+    2,
+    31,
+    27,
+    15
+   ],
+   "hf": [
+    19,
+    0,
+    13,
+    3,
+    2,
+    31,
+    15,
+    27
+   ],
+   "diff_at": 6,
+   "margin": 0.037109,
+   "router_error": 0.218274,
+   "boundary_uncertainty": 0.188247,
+   "near_tie": true
+  },
+  {
+   "layer": 9,
+   "position": 28,
+   "native": [
+    19,
+    0,
+    13,
+    3,
+    2,
+    12,
+    15,
+    31
+   ],
+   "hf": [
+    19,
+    0,
+    13,
+    3,
+    2,
+    15,
+    12,
+    31
+   ],
+   "diff_at": 5,
+   "margin": 0.013428,
+   "router_error": 0.078748,
+   "boundary_uncertainty": 0.069773,
+   "near_tie": true
+  },
+  {
+   "layer": 9,
+   "position": 30,
+   "native": [
+    17,
+    21,
+    16,
+    30,
+    7,
+    27,
+    22,
+    9
+   ],
+   "hf": [
+    17,
+    21,
+    16,
+    30,
+    7,
+    27,
+    9,
+    22
+   ],
+   "diff_at": 6,
+   "margin": 0.003906,
+   "router_error": 0.037637,
+   "boundary_uncertainty": 0.013159,
+   "near_tie": true
+  },
+  {
+   "layer": 10,
+   "position": 8,
+   "native": [
+    26,
+    30,
+    21,
+    6,
+    4,
+    3,
+    17,
+    0
+   ],
+   "hf": [
+    26,
+    30,
+    21,
+    6,
+    3,
+    4,
+    17,
+    0
+   ],
+   "diff_at": 4,
+   "margin": 0.015625,
+   "router_error": 0.041758,
+   "boundary_uncertainty": 0.024657,
+   "near_tie": true
+  },
+  {
+   "layer": 10,
+   "position": 11,
+   "native": [
+    26,
+    30,
+    4,
+    6,
+    21,
+    2,
+    13,
+    3
+   ],
+   "hf": [
+    26,
+    4,
+    30,
+    6,
+    21,
+    2,
+    3,
+    13
+   ],
+   "diff_at": 1,
+   "margin": 0.007812,
+   "router_error": 0.09798,
+   "boundary_uncertainty": 0.021389,
+   "near_tie": true
+  },
+  {
+   "layer": 10,
+   "position": 12,
+   "native": [
+    26,
+    30,
+    6,
+    0,
+    25,
+    21,
+    28,
+    14
+   ],
+   "hf": [
+    26,
+    6,
+    30,
+    0,
+    25,
+    21,
+    28,
+    14
+   ],
+   "diff_at": 1,
+   "margin": 0.003906,
+   "router_error": 0.058635,
+   "boundary_uncertainty": 0.03336,
+   "near_tie": true
+  },
+  {
+   "layer": 10,
+   "position": 16,
+   "native": [
+    26,
+    18,
+    0,
+    30,
+    2,
+    23,
+    1,
+    5
+   ],
+   "hf": [
+    26,
+    30,
+    0,
+    18,
+    2,
+    23,
+    1,
+    5
+   ],
+   "diff_at": 1,
+   "margin": 0.134766,
+   "router_error": 0.163061,
+   "boundary_uncertainty": 0.260288,
+   "near_tie": true
+  },
+  {
+   "layer": 10,
+   "position": 24,
+   "native": [
+    6,
+    3,
+    21,
+    26,
+    31,
+    22,
+    11,
+    30
+   ],
+   "hf": [
+    3,
+    6,
+    21,
+    26,
+    31,
+    22,
+    11,
+    30
+   ],
+   "diff_at": 0,
+   "margin": 0.054688,
+   "router_error": 0.098812,
+   "boundary_uncertainty": 0.076376,
+   "near_tie": true
+  },
+  {
+   "layer": 10,
+   "position": 25,
+   "native": [
+    21,
+    6,
+    3,
+    26,
+    30,
+    31,
+    8,
+    22
+   ],
+   "hf": [
+    21,
+    6,
+    26,
+    3,
+    30,
+    8,
+    31,
+    22
+   ],
+   "diff_at": 2,
+   "margin": 0.003906,
+   "router_error": 0.060063,
+   "boundary_uncertainty": 0.045717,
+   "near_tie": true
+  },
+  {
+   "layer": 11,
+   "position": 7,
+   "native": [
+    31,
+    18,
+    29,
+    17,
+    2,
+    23,
+    20,
+    9
+   ],
+   "hf": [
+    31,
+    29,
+    18,
+    2,
+    17,
+    9,
+    20,
+    23
+   ],
+   "diff_at": 1,
+   "margin": 0.054688,
+   "router_error": 0.137337,
+   "boundary_uncertainty": 0.070542,
+   "near_tie": true
+  },
+  {
+   "layer": 11,
+   "position": 15,
+   "native": [
+    31,
+    29,
+    3,
+    11,
+    12,
+    24,
+    5,
+    0
+   ],
+   "hf": [
+    31,
+    29,
+    3,
+    11,
+    24,
+    0,
+    12,
+    5
+   ],
+   "diff_at": 4,
+   "margin": 0.054688,
+   "router_error": 0.20127,
+   "boundary_uncertainty": 0.097892,
+   "near_tie": true
+  },
+  {
+   "layer": 11,
+   "position": 16,
+   "native": [
+    31,
+    29,
+    11,
+    5,
+    3,
+    21,
+    24,
+    14
+   ],
+   "hf": [
+    31,
+    29,
+    11,
+    5,
+    24,
+    3,
+    21,
+    14
+   ],
+   "diff_at": 4,
+   "margin": 0.009766,
+   "router_error": 0.17684,
+   "boundary_uncertainty": 0.071523,
+   "near_tie": true
+  },
+  {
+   "layer": 11,
+   "position": 17,
+   "native": [
+    31,
+    15,
+    29,
+    19,
+    24,
+    12,
+    27,
+    13
+   ],
+   "hf": [
+    31,
+    15,
+    19,
+    29,
+    24,
+    27,
+    13,
+    12
+   ],
+   "diff_at": 2,
+   "margin": 0.027344,
+   "router_error": 0.115781,
+   "boundary_uncertainty": 0.067831,
+   "near_tie": true
+  },
+  {
+   "layer": 11,
+   "position": 22,
+   "native": [
+    17,
+    6,
+    28,
+    9,
+    18,
+    7,
+    20,
+    31
+   ],
+   "hf": [
+    17,
+    6,
+    28,
+    18,
+    7,
+    9,
+    20,
+    31
+   ],
+   "diff_at": 3,
+   "margin": 0.007812,
+   "router_error": 0.019462,
+   "boundary_uncertainty": 0.018903,
+   "near_tie": true
+  },
+  {
+   "layer": 11,
+   "position": 24,
+   "native": [
+    18,
+    9,
+    31,
+    17,
+    28,
+    6,
+    20,
+    7
+   ],
+   "hf": [
+    18,
+    9,
+    31,
+    17,
+    6,
+    28,
+    20,
+    7
+   ],
+   "diff_at": 4,
+   "margin": 0.027344,
+   "router_error": 0.094847,
+   "boundary_uncertainty": 0.057125,
+   "near_tie": true
+  },
+  {
+   "layer": 12,
+   "position": 1,
+   "native": [
+    30,
+    11,
+    19,
+    18,
+    24,
+    15,
+    17,
+    14
+   ],
+   "hf": [
+    30,
+    11,
+    19,
+    18,
+    24,
+    15,
+    14,
+    17
+   ],
+   "diff_at": 6,
+   "margin": 0.005859,
+   "router_error": 0.014905,
+   "boundary_uncertainty": 0.022926,
+   "near_tie": true
+  },
+  {
+   "layer": 12,
+   "position": 5,
+   "native": [
+    11,
+    30,
+    19,
+    17,
+    3,
+    8,
+    24,
+    31
+   ],
+   "hf": [
+    11,
+    30,
+    19,
+    17,
+    8,
+    3,
+    24,
+    31
+   ],
+   "diff_at": 4,
+   "margin": 0.003906,
+   "router_error": 0.021436,
+   "boundary_uncertainty": 0.006689,
+   "near_tie": true
+  },
+  {
+   "layer": 12,
+   "position": 7,
+   "native": [
+    8,
+    6,
+    30,
+    18,
+    28,
+    11,
+    0,
+    7
+   ],
+   "hf": [
+    8,
+    30,
+    6,
+    11,
+    18,
+    28,
+    0,
+    7
+   ],
+   "diff_at": 1,
+   "margin": 0.007812,
+   "router_error": 0.086852,
+   "boundary_uncertainty": 0.07258,
+   "near_tie": true
+  },
+  {
+   "layer": 12,
+   "position": 11,
+   "native": [
+    30,
+    11,
+    19,
+    31,
+    8,
+    17,
+    24,
+    6
+   ],
+   "hf": [
+    30,
+    11,
+    31,
+    19,
+    8,
+    17,
+    24,
+    6
+   ],
+   "diff_at": 2,
+   "margin": 0.011719,
+   "router_error": 0.106759,
+   "boundary_uncertainty": 0.022938,
+   "near_tie": true
+  },
+  {
+   "layer": 12,
+   "position": 12,
+   "native": [
+    11,
+    30,
+    19,
+    12,
+    6,
+    9,
+    17,
+    24
+   ],
+   "hf": [
+    11,
+    30,
+    19,
+    12,
+    9,
+    17,
+    6,
+    24
+   ],
+   "diff_at": 4,
+   "margin": 0.020508,
+   "router_error": 0.04391,
+   "boundary_uncertainty": 0.048906,
+   "near_tie": true
+  },
+  {
+   "layer": 12,
+   "position": 17,
+   "native": [
+    6,
+    19,
+    18,
+    28,
+    15,
+    9,
+    30,
+    11
+   ],
+   "hf": [
+    6,
+    19,
+    18,
+    15,
+    28,
+    9,
+    30,
+    11
+   ],
+   "diff_at": 3,
+   "margin": 0.0,
+   "router_error": 0.153517,
+   "boundary_uncertainty": 0.051959,
+   "near_tie": true
+  },
+  {
+   "layer": 12,
+   "position": 23,
+   "native": [
+    8,
+    24,
+    11,
+    30,
+    19,
+    9,
+    18,
+    6
+   ],
+   "hf": [
+    8,
+    24,
+    11,
+    19,
+    30,
+    9,
+    18,
+    6
+   ],
+   "diff_at": 3,
+   "margin": 0.003906,
+   "router_error": 0.027081,
+   "boundary_uncertainty": 0.024381,
+   "near_tie": true
+  },
+  {
+   "layer": 12,
+   "position": 24,
+   "native": [
+    13,
+    6,
+    18,
+    8,
+    0,
+    28,
+    7,
+    9
+   ],
+   "hf": [
+    13,
+    6,
+    8,
+    18,
+    0,
+    28,
+    7,
+    9
+   ],
+   "diff_at": 2,
+   "margin": 0.007812,
+   "router_error": 0.060056,
+   "boundary_uncertainty": 0.042347,
+   "near_tie": true
+  },
+  {
+   "layer": 12,
+   "position": 25,
+   "native": [
+    18,
+    13,
+    14,
+    6,
+    19,
+    0,
+    28,
+    30
+   ],
+   "hf": [
+    18,
+    13,
+    14,
+    6,
+    19,
+    0,
+    30,
+    28
+   ],
+   "diff_at": 6,
+   "margin": 0.044922,
+   "router_error": 0.039184,
+   "boundary_uncertainty": 0.049834,
+   "near_tie": true
+  },
+  {
+   "layer": 12,
+   "position": 26,
+   "native": [
+    11,
+    30,
+    19,
+    24,
+    17,
+    18,
+    15,
+    3
+   ],
+   "hf": [
+    11,
+    30,
+    19,
+    24,
+    17,
+    15,
+    18,
+    3
+   ],
+   "diff_at": 5,
+   "margin": 0.035156,
+   "router_error": 0.103935,
+   "boundary_uncertainty": 0.045712,
+   "near_tie": true
+  },
+  {
+   "layer": 12,
+   "position": 27,
+   "native": [
+    11,
+    30,
+    19,
+    8,
+    15,
+    17,
+    18,
+    24
+   ],
+   "hf": [
+    11,
+    30,
+    19,
+    8,
+    18,
+    17,
+    15,
+    24
+   ],
+   "diff_at": 4,
+   "margin": 0.005859,
+   "router_error": 0.044688,
+   "boundary_uncertainty": 0.024053,
+   "near_tie": true
+  },
+  {
+   "layer": 13,
+   "position": 11,
+   "native": [
+    2,
+    28,
+    13,
+    3,
+    11,
+    26,
+    0,
+    5
+   ],
+   "hf": [
+    2,
+    28,
+    13,
+    3,
+    26,
+    11,
+    0,
+    5
+   ],
+   "diff_at": 4,
+   "margin": 0.001953,
+   "router_error": 0.071335,
+   "boundary_uncertainty": 0.053463,
+   "near_tie": true
+  },
+  {
+   "layer": 13,
+   "position": 16,
+   "native": [
+    2,
+    28,
+    3,
+    13,
+    0,
+    11,
+    26,
+    31
+   ],
+   "hf": [
+    28,
+    2,
+    13,
+    3,
+    0,
+    11,
+    26,
+    31
+   ],
+   "diff_at": 0,
+   "margin": 0.015625,
+   "router_error": 0.137759,
+   "boundary_uncertainty": 0.027186,
+   "near_tie": true
+  },
+  {
+   "layer": 13,
+   "position": 17,
+   "native": [
+    28,
+    2,
+    12,
+    17,
+    31,
+    0,
+    13,
+    23
+   ],
+   "hf": [
+    28,
+    2,
+    12,
+    17,
+    31,
+    23,
+    0,
+    13
+   ],
+   "diff_at": 5,
+   "margin": 0.044922,
+   "router_error": 0.100498,
+   "boundary_uncertainty": 0.108841,
+   "near_tie": true
+  },
+  {
+   "layer": 13,
+   "position": 19,
+   "native": [
+    2,
+    28,
+    13,
+    3,
+    11,
+    0,
+    26,
+    12
+   ],
+   "hf": [
+    2,
+    28,
+    3,
+    13,
+    11,
+    0,
+    26,
+    12
+   ],
+   "diff_at": 2,
+   "margin": 0.015625,
+   "router_error": 0.076741,
+   "boundary_uncertainty": 0.019824,
+   "near_tie": true
+  },
+  {
+   "layer": 13,
+   "position": 28,
+   "native": [
+    2,
+    13,
+    28,
+    3,
+    0,
+    11,
+    26,
+    31
+   ],
+   "hf": [
+    2,
+    28,
+    13,
+    3,
+    0,
+    11,
+    26,
+    31
+   ],
+   "diff_at": 1,
+   "margin": 0.007812,
+   "router_error": 0.060649,
+   "boundary_uncertainty": 0.031597,
+   "near_tie": true
+  },
+  {
+   "layer": 14,
+   "position": 4,
+   "native": [
+    7,
+    2,
+    25,
+    31,
+    13,
+    10,
+    12,
+    16
+   ],
+   "hf": [
+    7,
+    25,
+    2,
+    31,
+    13,
+    10,
+    12,
+    16
+   ],
+   "diff_at": 1,
+   "margin": 0.003906,
+   "router_error": 0.022226,
+   "boundary_uncertainty": 0.022841,
+   "near_tie": true
+  }
+ ],
+ "uncertainty_mismatch_count": 286,
+ "router": {
+  "min_cosine": 0.9717174020584601,
+  "max_abs": 0.6495733857154846
+ },
+ "router_on_native_input": {
+  "min_cosine": 0.9999945472731151,
+  "max_abs": 0.06705665588378906,
+  "topk_mismatches": 32,
+  "max_tie_margin": 0.001953125
+ },
+ "router_on_native_input_f32": {
+  "min_cosine": 0.999999999999888,
+  "max_abs": 2.384185791015625e-06,
+  "topk_mismatches": 0
+ },
+ "input": {
+  "min_cosine": 0.9071417017806878,
+  "worst": {
+   "layer": 4,
+   "position": 15
+  }
+ },
+ "expert_outputs": {
+  "count": 6144,
+  "min_cosine": 0.9976476834919658,
+  "max_abs": 22.2255859375,
+  "worst": {
+   "layer": 21,
+   "position": 0,
+   "expert": 7
+  }
+ },
+ "combine": {
+  "min_cosine": 0.8090146076021894,
+  "max_abs": 14.3143310546875
+ },
+ "dispatch_combine_from_native_input": {
+  "min_cosine": 0.9975501679864203,
+  "max_abs": 20.1767578125
+ }
+}

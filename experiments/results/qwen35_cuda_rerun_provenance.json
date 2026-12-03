@@ -1,0 +1,50 @@
+{
+  "date": "2026-11-22",
+  "trigger": "Rerun after CUDA ABI and tensor-capacity changes",
+  "artifact": {
+    "path": "experiments/results/q35_4b_hf_q8_0.qwn",
+    "sha256": "797630d8318708b194a675d04706f027e71c8820225f43c5efeebb290e37b45a"
+  },
+  "runtime": {
+    "qwnrun.exe_sha256": "461a4afea94048d5568883946387f2e7d1e32738940c0a97b760d288d12c7812",
+    "qwn_cuda.dll_sha256": "04b998e42b882464c1c389d4c7bc96a5e08cff254ad282b2f2bf86406113bcde",
+    "backend": "cuda",
+    "kernel": "q8-0-34-warp-f32"
+  },
+  "cuda_path_probe": {
+    "command": "qwnrun.exe <artifact> \"The capital of France is\" 1 32 --backend cuda --kv-cache fp16 --threads 16 --thinking none",
+    "gpu_matmul_count": 498,
+    "cpu_fallback_count": 0,
+    "cuda_f32_gemv_count": 0,
+    "cuda_f32_router_gemv_count": 0,
+    "file": "experiments/results/qwen35_cuda_telemetry_rerun.json",
+    "sha256": "665fdf80fa2ff5acb3c8b9e1c733583caa4cf1a5e07c7451ebc2cc4c69af0831"
+  },
+  "logits": {
+    "backend": "cuda",
+    "command": "python experiments/qwen35_qwn_logits.py cuda",
+    "file": "experiments/results/qwen35_qwn_logits_cuda.json",
+    "sha256": "02d322bd1e59405872b01f95170e8839e6c1317abeace841a75ea136fce0f0fc",
+    "previous_sha256": "02d322bd1e59405872b01f95170e8839e6c1317abeace841a75ea136fce0f0fc",
+    "changed": false,
+    "metrics_file": "experiments/results/qwen35_logits_metrics_cuda.json",
+    "metrics_sha256": "e7119b3eaf52882b619123f6919ad8e7f38782b801efd5cbbf7172562a7642f5",
+    "top1": "4/4",
+    "top5": "4/4",
+    "min_cosine": 0.9994926795366891
+  },
+  "greedy": {
+    "backend": "cuda",
+    "command": "python experiments/qwen35_qwn_greedy.py cuda",
+    "file": "experiments/results/qwen35_qwn_greedy_forward_cuda.json",
+    "sha256": "93a922caff1ece91445694331ab9fa756a1909ddc52ef5eefe4f2bcea881c4a0",
+    "cpu_file": "experiments/results/qwen35_qwn_greedy_forward.json",
+    "cpu_sha256": "93a922caff1ece91445694331ab9fa756a1909ddc52ef5eefe4f2bcea881c4a0",
+    "byte_identical_to_cpu": true,
+    "new_evidence": true,
+    "cases": 4,
+    "first_ids": "4/4",
+    "ids": "96/96"
+  },
+  "outcome": "unchanged"
+}

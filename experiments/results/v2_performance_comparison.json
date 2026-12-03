@@ -1,0 +1,302 @@
+{
+  "baseline": {
+    "total_cases": 185,
+    "passed_cases": 121,
+    "overall_accuracy": 0.6541,
+    "ci_95": [
+      0.583,
+      0.7188
+    ],
+    "eval_time_seconds": 1.07,
+    "per_domain": {
+      "arabic_reasoning": {
+        "total": 27,
+        "passed": 0,
+        "accuracy": 0.0,
+        "ci_95": [
+          0.0,
+          0.1246
+        ]
+      },
+      "english_logic": {
+        "total": 27,
+        "passed": 25,
+        "accuracy": 0.9259,
+        "ci_95": [
+          0.7663,
+          0.9794
+        ]
+      },
+      "mathematics": {
+        "total": 34,
+        "passed": 32,
+        "accuracy": 0.9412,
+        "ci_95": [
+          0.8091,
+          0.9837
+        ]
+      },
+      "coding_executable": {
+        "total": 34,
+        "passed": 34,
+        "accuracy": 1.0,
+        "ci_95": [
+          0.8985,
+          1.0
+        ]
+      },
+      "factual_recall": {
+        "total": 21,
+        "passed": 0,
+        "accuracy": 0.0,
+        "ci_95": [
+          0.0,
+          0.1546
+        ]
+      },
+      "multi_hop_reasoning": {
+        "total": 21,
+        "passed": 19,
+        "accuracy": 0.9048,
+        "ci_95": [
+          0.7109,
+          0.9735
+        ]
+      },
+      "hallucination_resistance": {
+        "total": 21,
+        "passed": 11,
+        "accuracy": 0.5238,
+        "ci_95": [
+          0.3237,
+          0.7166
+        ]
+      }
+    }
+  },
+  "bm25": {
+    "total_cases": 185,
+    "passed_cases": 164,
+    "overall_accuracy": 0.8865,
+    "ci_95": [
+      0.8327,
+      0.9245
+    ],
+    "eval_time_seconds": 1.74,
+    "per_domain": {
+      "arabic_reasoning": {
+        "total": 27,
+        "passed": 23,
+        "accuracy": 0.8519,
+        "ci_95": [
+          0.6752,
+          0.9408
+        ]
+      },
+      "english_logic": {
+        "total": 27,
+        "passed": 25,
+        "accuracy": 0.9259,
+        "ci_95": [
+          0.7663,
+          0.9794
+        ]
+      },
+      "mathematics": {
+        "total": 34,
+        "passed": 32,
+        "accuracy": 0.9412,
+        "ci_95": [
+          0.8091,
+          0.9837
+        ]
+      },
+      "coding_executable": {
+        "total": 34,
+        "passed": 34,
+        "accuracy": 1.0,
+        "ci_95": [
+          0.8985,
+          1.0
+        ]
+      },
+      "factual_recall": {
+        "total": 21,
+        "passed": 19,
+        "accuracy": 0.9048,
+        "ci_95": [
+          0.7109,
+          0.9735
+        ]
+      },
+      "multi_hop_reasoning": {
+        "total": 21,
+        "passed": 19,
+        "accuracy": 0.9048,
+        "ci_95": [
+          0.7109,
+          0.9735
+        ]
+      },
+      "hallucination_resistance": {
+        "total": 21,
+        "passed": 12,
+        "accuracy": 0.5714,
+        "ci_95": [
+          0.3655,
+          0.7553
+        ]
+      }
+    }
+  },
+  "dense": {
+    "total_cases": 185,
+    "passed_cases": 164,
+    "overall_accuracy": 0.8865,
+    "ci_95": [
+      0.8327,
+      0.9245
+    ],
+    "eval_time_seconds": 1.6,
+    "per_domain": {
+      "arabic_reasoning": {
+        "total": 27,
+        "passed": 23,
+        "accuracy": 0.8519,
+        "ci_95": [
+          0.6752,
+          0.9408
+        ]
+      },
+      "english_logic": {
+        "total": 27,
+        "passed": 25,
+        "accuracy": 0.9259,
+        "ci_95": [
+          0.7663,
+          0.9794
+        ]
+      },
+      "mathematics": {
+        "total": 34,
+        "passed": 32,
+        "accuracy": 0.9412,
+        "ci_95": [
+          0.8091,
+          0.9837
+        ]
+      },
+      "coding_executable": {
+        "total": 34,
+        "passed": 34,
+        "accuracy": 1.0,
+        "ci_95": [
+          0.8985,
+          1.0
+        ]
+      },
+      "factual_recall": {
+        "total": 21,
+        "passed": 19,
+        "accuracy": 0.9048,
+        "ci_95": [
+          0.7109,
+          0.9735
+        ]
+      },
+      "multi_hop_reasoning": {
+        "total": 21,
+        "passed": 19,
+        "accuracy": 0.9048,
+        "ci_95": [
+          0.7109,
+          0.9735
+        ]
+      },
+      "hallucination_resistance": {
+        "total": 21,
+        "passed": 12,
+        "accuracy": 0.5714,
+        "ci_95": [
+          0.3655,
+          0.7553
+        ]
+      }
+    }
+  },
+  "hybrid": {
+    "total_cases": 185,
+    "passed_cases": 164,
+    "overall_accuracy": 0.8865,
+    "ci_95": [
+      0.8327,
+      0.9245
+    ],
+    "eval_time_seconds": 2.38,
+    "per_domain": {
+      "arabic_reasoning": {
+        "total": 27,
+        "passed": 23,
+        "accuracy": 0.8519,
+        "ci_95": [
+          0.6752,
+          0.9408
+        ]
+      },
+      "english_logic": {
+        "total": 27,
+        "passed": 25,
+        "accuracy": 0.9259,
+        "ci_95": [
+          0.7663,
+          0.9794
+        ]
+      },
+      "mathematics": {
+        "total": 34,
+        "passed": 32,
+        "accuracy": 0.9412,
+        "ci_95": [
+          0.8091,
+          0.9837
+        ]
+      },
+      "coding_executable": {
+        "total": 34,
+        "passed": 34,
+        "accuracy": 1.0,
+        "ci_95": [
+          0.8985,
+          1.0
+        ]
+      },
+      "factual_recall": {
+        "total": 21,
+        "passed": 19,
+        "accuracy": 0.9048,
+        "ci_95": [
+          0.7109,
+          0.9735
+        ]
+      },
+      "multi_hop_reasoning": {
+        "total": 21,
+        "passed": 19,
+        "accuracy": 0.9048,
+        "ci_95": [
+          0.7109,
+          0.9735
+        ]
+      },
+      "hallucination_resistance": {
+        "total": 21,
+        "passed": 12,
+        "accuracy": 0.5714,
+        "ci_95": [
+          0.3655,
+          0.7553
+        ]
+      }
+    }
+  }
+}

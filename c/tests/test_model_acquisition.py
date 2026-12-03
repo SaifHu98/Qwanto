@@ -20,6 +20,7 @@ from model_acquisition import (
     convert_to_qwn,
     model_preset_catalog,
     model_preset_manifests,
+    _native_smoke_timeout,
 )
 from tools import qwn_convert
 
@@ -73,6 +74,11 @@ class ModelAcquisitionTests(unittest.TestCase):
         cls.httpd.shutdown()
         cls.httpd.server_close()
         cls.thread.join(timeout=2)
+
+    def test_native_smoke_timeout_scales_with_model_size_and_is_bounded(self):
+        self.assertEqual(_native_smoke_timeout(0), 10)
+        self.assertEqual(_native_smoke_timeout(15 * 1024 ** 3), 55)
+        self.assertEqual(_native_smoke_timeout(111 * 1024 ** 3), 120)
 
     def test_provider_manifest_is_metadata_only_and_gated_download_requires_confirmation(self):
         catalog = provider_catalog()

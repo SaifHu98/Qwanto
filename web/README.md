@@ -1,27 +1,30 @@
-# colibrì web
+# Qwanto Web
 
-React/Vite interface for an OpenAI-compatible colibrì server.
+React + TypeScript + Vite frontend for **Qwanto Native**.
+
+- **Browser mode (`Qwanto Web`)**: Local chat console connecting over HTTP to a running Qwanto OpenAI-compatible gateway (`http://127.0.0.1:8000/v1` during Vite dev, or same-origin `/v1` when served directly from `web/dist` by `c/openai_server.py`). Browser mode intentionally has no local filesystem, terminal, or desktop agent access.
+- **Desktop mode (`Qwanto Code`)**: Packages this same UI inside Tauri v2 (`../desktop`) with Rust IPC for workspace-contained agent tools and managed sidecar lifecycle.
+
+## Run Locally
+
+Start the local gateway first:
+
+```sh
+python c/coli web --model path/to/model.qwn --host 127.0.0.1 --port 8000 --no-browser
+```
+
+Then run Vite in development mode (or serve the production `web/dist` build directly from port 8000):
 
 ```sh
 npm install
 npm run dev
 ```
 
-The default endpoint is `http://127.0.0.1:8000/v1`. Start the API server from
-PR #21 (or any compatible backend), then use **Probe server** to load its models.
-
-Local validation:
+## Build & Test
 
 ```sh
 npm test
 npm run build
 ```
 
-The test suite stays browser-light: API requests use a mocked `fetch`, while
-runtime capability and storage behavior are covered through pure helpers. It
-checks that `/health` is resolved next to (not below) the OpenAI `/v1` prefix,
-supports both boolean and numeric `scheduler.active` responses, and sends the
-qwanto-specific `cache_slot` field only when KV-slot support was advertised.
-
-The endpoint and selected model are persisted locally. API keys are intentionally
-memory-only; startup/persistence also removes the legacy `qwanto.apiKey` value.
+API keys entered in the UI are kept strictly in browser memory (never persisted to `localStorage`). Any gateway metrics or telemetry fields not supplied by the live server render as `Unavailable`.

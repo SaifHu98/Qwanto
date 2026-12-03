@@ -1,22 +1,22 @@
 @echo off
-setlocal
-set "MSVC=C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231"
-set "MSVC_LIB=%MSVC%\lib\x64"
-set "MSVC_INC=%MSVC%\include"
-set "SDK_INC=C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\ucrt"
-set "SDK_INC_UM=C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um"
-set "SDK_LIB=C:\Program Files (x86)\Windows Kits\10\Lib\10.0.22621.0\um\x64"
+setlocal EnableExtensions
+set "SRC=%~dp0"
+if "%SRC:~-1%"=="\" set "SRC=%SRC:~0,-1%"
+set "OUT=%SRC%\test_thinking.exe"
 
-set "SRC=D:\EcoUni\qwanto\c"
-set "OUT=D:\EcoUni\qwanto\c\test_thinking.exe"
-
-clang -O3 -march=x86-64-v3 -fopenmp ^
-    -I"%MSVC_INC%" -I"%SDK_INC%" -I"%SDK_INC_UM%" -I"%SRC%" ^
-    "%SRC%\tests\test_thinking.c" "%SRC%\qwanto_thinking.c" "%SRC%\qwanto_decode.c" "%SRC%\qwanto_turboquant.c" "%SRC%\qwanto_kernels.c" "%SRC%\qwanto_native.c" "%SRC%\qwn_paged_kv.c" ^
-    "%MSVC_LIB%\libomp.lib" "%SDK_LIB%\psapi.lib" ^
-    -o "%OUT%" ^
-    -Xlinker /LIBPATH:"%MSVC_LIB%" -Xlinker /LIBPATH:"%SDK_LIB%"
-
+where cl.exe >nul 2>&1
+if %ERRORLEVEL% NEQ 0 (
+  if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" (
+    for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do (
+      if exist "%%I\VC\Auxiliary\Build\vcvars64.bat" (
+        call "%%I\VC\Auxiliary\Build\vcvars64.bat" >nul
+        goto :vs_ready
+      )
+    )
+  )
+)
+:vs_ready
+clang -O3 -march=x86-64-v3 -fopenmp -D_CRT_SECURE_NO_WARNINGS -I"%SRC%" "%SRC%\tests\test_thinking.c" "%SRC%\qwanto_thinking.c" "%SRC%\qwanto_decode.c" "%SRC%\qwanto_turboquant.c" "%SRC%\qwanto_kernels.c" "%SRC%\qwanto_native.c" "%SRC%\qwn_paged_kv.c" -o "%OUT%" -lpsapi libomp.lib
 if %ERRORLEVEL% NEQ 0 (echo BUILD FAILED & exit /b 1)
 echo Built: %OUT%
 endlocal

@@ -1,0 +1,55 @@
+[
+  {
+    "model_name": "4B_none (BF16 Baseline)",
+    "format": "BF16 / FP32",
+    "bpw": 16.005,
+    "size_gb": 8.06,
+    "tokens": 40,
+    "avg_nll": 17.1546,
+    "ppl": 28194412.189,
+    "delta_nll_vs_bf16": 0.0,
+    "loss_retention_pct": 100.0,
+    "eval_tok_per_sec": 1.79,
+    "eval_seconds": 22.39
+  },
+  {
+    "model_name": "4B_q4_0 (Standard 4-bit)",
+    "format": "Q4_0 Superblock",
+    "bpw": 4.516,
+    "size_gb": 2.28,
+    "tokens": 40,
+    "avg_nll": 17.1599,
+    "ppl": 28345719.1235,
+    "delta_nll_vs_bf16": 0.0053,
+    "loss_retention_pct": 99.97,
+    "eval_tok_per_sec": 4.29,
+    "eval_seconds": 9.33
+  },
+  {
+    "model_name": "4B_tiny_adaptive (Mixed Precision)",
+    "format": "HyperVSQ2 + Q4_0 + BF16",
+    "bpw": 3.959,
+    "size_gb": 1.99,
+    "tokens": 40,
+    "avg_nll": 17.1693,
+    "ppl": 28612944.5029,
+    "delta_nll_vs_bf16": 0.0147,
+    "loss_retention_pct": 99.91,
+    "eval_tok_per_sec": 6.01,
+    "eval_seconds": 6.66
+  },
+  {
+    "model_name": "4B_hyper_vsq2 (Ultra-Compact)",
+    "format": "HyperVSQ-2 (2-bit ternary)",
+    "bpw": 2.341,
+    "size_gb": 1.18,
+    "tokens": 40,
+    "avg_nll": 17.1857,
+    "ppl": 29083079.3733,
+    "delta_nll_vs_bf16": 0.0311,
+    "loss_retention_pct": 99.82,
+    "eval_tok_per_sec": 12.87,
+    "eval_seconds": 3.11
+  }
+]
+

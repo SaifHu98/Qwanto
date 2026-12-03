@@ -583,6 +583,10 @@ def _desc(t: dict) -> dict:
         expected = shape[1] * ((shape[0] + 255) // 256) * 138
         if payload_size != expected:
             raise ValueError(f"HYPER_VSQ row layout mismatch for {name}: {payload_size} != {expected}")
+    elif int(t["dtype"]) == DT_HYPER_VSQ2 and len(shape) == 2:
+        expected = shape[1] * ((shape[0] + 255) // 256) * 74
+        if payload_size != expected:
+            raise ValueError(f"HYPER_VSQ2 row layout mismatch for {name}: {payload_size} != {expected}")
     elif int(t["dtype"]) in (DT_Q2_K, DT_Q3_K, DT_Q8_K) and len(shape) == 2:
         block_elems, block_bytes = {DT_Q2_K: (256, 84), DT_Q3_K: (256, 110),
                                     DT_Q8_K: (256, 292)}[int(t["dtype"])]
@@ -857,6 +861,8 @@ def map_gguf_tensor_name(name: str) -> str:
                 "attn_gate.weight": "self_attn.gdn_gate.weight",
                 "attn_qkv.weight": "self_attn.gdn_qkv.weight",
                 "post_attention_norm.weight": "post_attention_layernorm.weight",
+                "attn_qkv.weight": "self_attn.gdn_qkv.weight",
+                "attn_gate.weight": "self_attn.gdn_gate.weight",
                 "ssm_a": "self_attn.gdn_a",
                 "ssm_alpha.weight": "self_attn.gdn_alpha.weight",
                 "ssm_beta.weight": "self_attn.gdn_beta.weight",
@@ -869,7 +875,55 @@ def map_gguf_tensor_name(name: str) -> str:
                 return f"model.layers.{layer}.{name_map[sub]}"
             if sub.startswith("nextn."):
                 return f"model.layers.{layer}.mtp.{sub[len('nextn.'):]}"
+            # Silently keeping the llama.cpp name produced containers whose
+            # tensors the decoder never looks up (9 of 33 layers had attention,
+            # no layer had post_attention_layernorm) and the model still loaded
+            # and generated garbage. Fail instead.
+            raise ValueError(f"unmapped GGUF tensor name: {name}")
     return name
+
+
+# One attention block needs all four projections; hybrid (Gated DeltaNet)
+# blocks need the gdn set instead. Every block needs both norms.
+_ATTENTION_SET = ("self_attn.q_proj.weight", "self_attn.k_proj.weight",
+                  "self_attn.v_proj.weight", "self_attn.o_proj.weight")
+_GDN_SET = ("self_attn.gdn_qkv.weight", "self_attn.gdn_out.weight")
+_BLOCK_NORMS = ("input_layernorm.weight", "post_attention_layernorm.weight")
+
+
+def validate_tensor_set(names, n_layers):
+    """Refuse a container whose per-layer tensor graph is incomplete.
+
+    A conversion that silently drops attention or norm tensors still produces a
+    loadable .qwn file; the decoder then runs a broken graph and emits nonsense.
+    """
+    names = set(names)
+    problems = []
+    leaked = sorted(n for n in names if n.startswith("blk."))
+    if leaked:
+        problems.append(f"{len(leaked)} tensor(s) kept a llama.cpp name, first: {leaked[0]}")
+    if "model.embed_tokens.weight" not in names and "token_embd.weight" not in names:
+        problems.append("missing model.embed_tokens.weight")
+    incomplete_norms, incomplete_blocks = [], []
+    for layer in range(int(n_layers)):
+        prefix = f"model.layers.{layer}."
+        missing_norms = [n for n in _BLOCK_NORMS if prefix + n not in names]
+        if missing_norms:
+            incomplete_norms.append((layer, missing_norms))
+        has_attention = all(prefix + n in names for n in _ATTENTION_SET)
+        has_gdn = all(prefix + n in names for n in _GDN_SET)
+        if not (has_attention or has_gdn):
+            incomplete_blocks.append(layer)
+    if incomplete_norms:
+        layer, missing = incomplete_norms[0]
+        problems.append(f"{len(incomplete_norms)}/{n_layers} layers lack norm tensors "
+                        f"(layer {layer}: {', '.join(missing)})")
+    if incomplete_blocks:
+        problems.append(f"{len(incomplete_blocks)}/{n_layers} layers have neither attention "
+                        f"nor GDN tensors (first: layer {incomplete_blocks[0]})")
+    if problems:
+        raise ValueError("conversion produced an incomplete model: " + "; ".join(problems))
+    return True
 
 
 def _k4_scale_min(scales):
@@ -1287,7 +1341,7 @@ def _make_k_quant_writer(source_path: str, byte_offset: int, rows: int,
     return out_dtype, payload_size, write
 
 
-def _read_gguf_tensors(path: str, quant: str = "q4_0"):
+def _read_gguf_tensors(path: str, quant: str = "q4_0", plan_map: Optional[Dict[str, str]] = None):
     GGUF_MAGIC = b"GGUF"
     SCALAR_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
     SCALAR_FMT = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i",
@@ -1398,6 +1452,8 @@ def _read_gguf_tensors(path: str, quant: str = "q4_0"):
         # shape[1] is the output row count. The payload is not transposed,
         # so reversing dimensions here corrupts every non-square matrix.
         shape = tuple(dims)
+        cur_quant = plan_map.get(name, quant) if plan_map else quant
+        _block = _BLOCK_SIZES.get(cur_quant, 32)
         byte_offset = data_base + offset
         
         # Calculate tensor payload size
@@ -1418,7 +1474,7 @@ def _read_gguf_tensors(path: str, quant: str = "q4_0"):
                 "convert from F32/F16/BF16/Q4_0/Q8_0/Q2_K/Q3_K/Q4_K/Q5_K/Q6_K/Q8_K/IQ2/IQ3/IQ4 or add a verified decoder"
             )
         if dtype == 8:
-            if quant in ("none", "q8_0"):
+            if cur_quant in ("none", "q8_0"):
                 out_dtype = DT_Q8_0
                 def make_copy_writer(b_off, b_len):
                     def write(out):
@@ -1438,7 +1494,7 @@ def _read_gguf_tensors(path: str, quant: str = "q4_0"):
                 continue
             out_dtype, payload_size, writer = _make_q8_0_quant_writer(
                 path, byte_offset, shape[1] if len(shape) == 2 else 1,
-                shape[0] if len(shape) == 2 else numel, quant, name)
+                shape[0] if len(shape) == 2 else numel, cur_quant, name)
             tensors.append({"name": name, "dtype": out_dtype, "shape": shape,
                             "payload_size": payload_size, "write_payload": writer})
             continue
@@ -1446,7 +1502,7 @@ def _read_gguf_tensors(path: str, quant: str = "q4_0"):
         if dtype in (10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 22, 23):
             out_dtype, payload_size, writer = _make_k_quant_writer(
                 path, byte_offset, shape[1] if len(shape) == 2 else 1,
-                shape[0] if len(shape) == 2 else numel, dtype, quant, name)
+                shape[0] if len(shape) == 2 else numel, dtype, cur_quant, name)
             tensors.append({"name": name, "dtype": out_dtype, "shape": shape,
                             "payload_size": payload_size, "write_payload": writer})
             continue
@@ -1454,9 +1510,9 @@ def _read_gguf_tensors(path: str, quant: str = "q4_0"):
         if dtype == 0:  # F32
             out_dtype = DT_F32
             _ok_2d = (len(shape) == 2 and shape[0] >= _block)
-            if quant in ("hyper_vsq2", "hyper_vsq", "vsq_ultra", "vsq", "q4_0", "q8_0") and _ok_2d:
+            if cur_quant in ("hyper_vsq2", "hyper_vsq", "vsq_ultra", "vsq", "q4_0", "q8_0") and _ok_2d:
                 rows, cols = shape[1], shape[0]
-                out_dtype, payload_size = _get_quant_dtype_and_size(quant, rows, cols)
+                out_dtype, payload_size = _get_quant_dtype_and_size(cur_quant, rows, cols)
                 def make_writer(b_off, r, c, qm):
                     row_b = c * 4
                     chunk_r = max(1, (16 * 1024 * 1024) // row_b)
@@ -1470,14 +1526,14 @@ def _read_gguf_tensors(path: str, quant: str = "q4_0"):
                     return write
                 tensors.append({"name": name, "dtype": out_dtype, "shape": shape,
                                 "payload_size": payload_size,
-                                "write_payload": make_writer(byte_offset, rows, cols, quant)})
+                                "write_payload": make_writer(byte_offset, rows, cols, cur_quant)})
                 continue
         elif dtype == 1:  # F16
             out_dtype = DT_F16
             _ok_2d = (len(shape) == 2 and shape[0] >= _block)
-            if quant in ("hyper_vsq2", "hyper_vsq", "vsq_ultra", "vsq", "q4_0", "q8_0") and _ok_2d:
+            if cur_quant in ("hyper_vsq2", "hyper_vsq", "vsq_ultra", "vsq", "q4_0", "q8_0") and _ok_2d:
                 rows, cols = shape[1], shape[0]
-                out_dtype, payload_size = _get_quant_dtype_and_size(quant, rows, cols)
+                out_dtype, payload_size = _get_quant_dtype_and_size(cur_quant, rows, cols)
                 def make_writer(b_off, r, c, qm):
                     row_b = c * 2
                     chunk_r = max(1, (16 * 1024 * 1024) // row_b)
@@ -1492,14 +1548,14 @@ def _read_gguf_tensors(path: str, quant: str = "q4_0"):
                     return write
                 tensors.append({"name": name, "dtype": out_dtype, "shape": shape,
                                 "payload_size": payload_size,
-                                "write_payload": make_writer(byte_offset, rows, cols, quant)})
+                                "write_payload": make_writer(byte_offset, rows, cols, cur_quant)})
                 continue
         elif dtype in (28, 29, 30):  # BF16
             out_dtype = DT_BF16
             _ok_2d = (len(shape) == 2 and shape[0] >= _block)
-            if quant in ("hyper_vsq2", "hyper_vsq", "vsq_ultra", "vsq", "q4_0", "q8_0") and _ok_2d:
+            if cur_quant in ("hyper_vsq2", "hyper_vsq", "vsq_ultra", "vsq", "q4_0", "q8_0") and _ok_2d:
                 rows, cols = shape[1], shape[0]
-                out_dtype, payload_size = _get_quant_dtype_and_size(quant, rows, cols)
+                out_dtype, payload_size = _get_quant_dtype_and_size(cur_quant, rows, cols)
                 def make_writer(b_off, r, c, qm):
                     row_b = c * 2
                     chunk_r = max(1, (16 * 1024 * 1024) // row_b)
@@ -1514,7 +1570,7 @@ def _read_gguf_tensors(path: str, quant: str = "q4_0"):
                     return write
                 tensors.append({"name": name, "dtype": out_dtype, "shape": shape,
                                 "payload_size": payload_size,
-                                "write_payload": make_writer(byte_offset, rows, cols, quant)})
+                                "write_payload": make_writer(byte_offset, rows, cols, cur_quant)})
                 continue
         elif dtype == 2:  # Q4_0
             if len(shape) != 2 or shape[0] % 32 != 0:
@@ -1586,6 +1642,16 @@ def _read_gguf_tensors(path: str, quant: str = "q4_0"):
                 vocab = max(t["shape"])
                 break
     ctx = metadata.get(f"{arch_prefix}.context_length", 2048)
+    # Partial rotary: the rotated width is independent of head_dim.
+    # Qwen3.5's 256-wide heads rotate only 64 lanes; rotating all 256
+    # destroys position information in every full-attention layer.
+    rope_dim = metadata.get(f"{arch_prefix}.rope.dimension_count", 0)
+    if not rope_dim:
+        partial = metadata.get(f"{arch_prefix}.rope.partial_rotary_factor", 0)
+        if partial:
+            rope_dim = int(head_dim * float(partial))
+    if rope_dim > head_dim:
+        rope_dim = head_dim
 
     ssm_inner = ssm_state = ssm_groups = ssm_dt_rank = ssm_conv_kernel = 0
     if architecture in {"qwen35", "qwen3.5", "qwen3_5"}:
@@ -1604,6 +1670,7 @@ def _read_gguf_tensors(path: str, quant: str = "q4_0"):
         "num_attention_heads": heads, "num_key_value_heads": kv_heads,
         "head_dim": head_dim, "q_head_dim": q_head_dim,
         "k_head_dim": k_head_dim, "v_head_dim": v_head_dim,
+        "rope_dim": rope_dim,
         "q_dim": heads * q_head_dim if heads and q_head_dim else 0,
         "k_dim": kv_heads * k_head_dim if kv_heads and k_head_dim else 0,
         "v_dim": kv_heads * v_head_dim if kv_heads and v_head_dim else 0,
@@ -1714,13 +1781,110 @@ def _read_pytorch_tensors(path: str, quant: str = "q4_0"):
     return tensors, dims
 
 
-def convert_model(src: str, dst: str, quant: str = "q4_0") -> int:
-    """Convert a verified GGUF, Safetensors, or PyTorch source to .qwn."""
+def _load_plan_map(plan_arg: Optional[Union[str, dict]]) -> Dict[str, str]:
+    if not plan_arg:
+        return {}
+    if isinstance(plan_arg, dict):
+        plan_data = plan_arg
+    else:
+        plan_path = Path(plan_arg)
+        if not plan_path.is_file():
+            raise FileNotFoundError(f"quant plan file not found: {plan_path}")
+        plan_data = json.loads(plan_path.read_text(encoding="utf-8"))
+
+    mapping = {}
+    for entry in plan_data.get("entries", []):
+        tname = entry.get("name")
+        fmt = str(entry.get("format", ""))
+        if "HyperVSQ-2" in fmt or "hyper_vsq2" in fmt.lower():
+            q = "hyper_vsq2"
+        elif "HyperVSQ" in fmt or "hyper_vsq" in fmt.lower():
+            q = "hyper_vsq"
+        elif "VSQ-Ultra" in fmt or "vsq_ultra" in fmt.lower():
+            q = "vsq_ultra"
+        elif "VSQ" in fmt or "vsq" in fmt.lower():
+            q = "vsq"
+        elif "Q4_0" in fmt or "q4_0" in fmt.lower():
+            q = "q4_0"
+        elif "Q8_0" in fmt or "q8_0" in fmt.lower():
+            q = "q8_0"
+        else:
+            q = "none"
+        if tname:
+            mapping[tname] = q
+    return mapping
+
+
+def convert_qwn(src: str, dst: str, quant: str = "hyper_vsq2", plan_map: Optional[Dict[str, str]] = None) -> int:
+    from qwn_loader import QwnModel
+    m = QwnModel.open(src)
+    tensors = []
+    plan_map = plan_map or {}
+
+    def _make_quant_worker(tensor_obj, rows, cols, qmode):
+        def write(out):
+            raw_f32 = tensor_obj.as_float32()
+            out.write(quantize_matrix_rows(raw_f32, rows, cols, qmode))
+        return write
+
+    def _make_copy_worker(tensor_obj):
+        def write(out):
+            out.write(tensor_obj.bytes())
+        return write
+
+    for t in m.tensors:
+        name = t.name
+        shape = t.shape
+        t_quant = plan_map.get(name, quant)
+        _block = QUANT_BLOCK_SIZES.get(t_quant, 32)
+        _ok_2d = (len(shape) == 2 and shape[0] >= _block)
+
+        if t_quant in ("hyper_vsq2", "hyper_vsq", "vsq_ultra", "vsq", "q4_0", "q8_0") and _ok_2d and t.dtype in (DT_F32, DT_F16, DT_BF16):
+            rows, cols = shape[1], shape[0]
+            out_dtype, payload_size = _get_quant_dtype_and_size(t_quant, rows, cols)
+            tensors.append({
+                "name": name,
+                "dtype": out_dtype,
+                "shape": shape,
+                "payload_size": payload_size,
+                "payload": None,
+                "write_payload": _make_quant_worker(t, rows, cols, t_quant),
+            })
+        else:
+            if t.payload_size > 8 * 1024 * 1024:
+                tensors.append({
+                    "name": name,
+                    "dtype": t.dtype,
+                    "shape": shape,
+                    "payload_size": t.payload_size,
+                    "payload": None,
+                    "write_payload": _make_copy_worker(t),
+                })
+            else:
+                raw_bytes = t.bytes()
+                tensors.append({
+                    "name": name,
+                    "dtype": t.dtype,
+                    "shape": shape,
+                    "payload_size": len(raw_bytes),
+                    "payload": raw_bytes,
+                })
+    return write_qwn(dst, tensors, arch_dims=m.arch_dims)
+
+
+def convert_model(src: str, dst: str, quant: str = "q4_0", plan: Optional[str] = None) -> int:
+    """Convert a verified GGUF, Safetensors, PyTorch, or QWN source to .qwn."""
     src_path = Path(src)
     ext = src_path.suffix.lower()
+    plan_map = _load_plan_map(plan)
 
     if ext in (".onnx", ".h5", ".keras"):
         raise ValueError(f"unsupported source format {ext}: ONNX/Keras conversion is not implemented")
+
+    is_qwn = ext == ".qwn" or (src_path.is_file() and open(src_path, "rb").read(16).startswith(b"QWANTO_NATIVE"))
+    if is_qwn:
+        return convert_qwn(src, dst, quant=quant, plan_map=plan_map)
+
     if not src_path.is_dir() and ext not in (".gguf", ".safetensors", ".pt", ".pth", ".bin"):
         raise ValueError(
             "unsupported source format; supported sources are GGUF, Safetensors, and PyTorch .pt/.pth/.bin checkpoints"
@@ -1728,7 +1892,11 @@ def convert_model(src: str, dst: str, quant: str = "q4_0") -> int:
 
     is_gguf = ext == ".gguf" or (src_path.is_file() and open(src_path, "rb").read(4) == b"GGUF")
     if is_gguf:
-        tensors, dims = _read_gguf_tensors(str(src_path), quant)
+        tensors, dims = _read_gguf_tensors(str(src_path), quant, plan_map=plan_map)
+        # A conversion that silently drops whole blocks still writes a loadable
+        # container; the decoder then runs a broken graph. Check the emitted set
+        # against the architecture before anything reaches the destination.
+        validate_tensor_set([t["name"] for t in tensors], dims[5])
         # Check for companion mmproj file in same directory
         parent_dir = src_path.parent
         for mmproj_cand in parent_dir.glob("*mmproj*.gguf"):
@@ -1746,22 +1914,23 @@ def convert_model(src: str, dst: str, quant: str = "q4_0") -> int:
         tensors, dims = _read_pytorch_tensors(str(src_path), quant)
         return write_qwn(dst, tensors, arch_dims=dims)
     elif ext == ".safetensors" or src_path.is_dir() or any(src_path.glob("*.safetensors") if src_path.is_dir() else ()):
-        return convert_safetensors(src, dst, quant)
+        return convert_safetensors(src, dst, quant, plan_map=plan_map)
     else:
-        return convert_safetensors(src, dst, quant)
+        return convert_safetensors(src, dst, quant, plan_map=plan_map)
 
 
-def convert_safetensors(src: str, dst: str, quant: str = "q4_0") -> int:
+def convert_safetensors(src: str, dst: str, quant: str = "q4_0", plan_map: Optional[Dict[str, str]] = None) -> int:
     tensors = []
     for meta in _read_safetensors_meta(src):
         name, dtype, shape = meta["name"], meta["dtype"], meta["shape"]
         # Safetensors is row-major [N,K]; .qwn stores fastest dimension first.
         qwn_shape = tuple(reversed(shape))
-        if quant in ("hyper_vsq2", "hyper_vsq", "vsq_ultra", "vsq", "q4_0", "q8_0") and dtype in ("F32", "F16", "BF16") and len(shape) == 2 and shape[1] >= QUANT_BLOCK_SIZES.get(quant, 32):
+        cur_quant = plan_map.get(name, quant) if plan_map else quant
+        if cur_quant in ("hyper_vsq2", "hyper_vsq", "vsq_ultra", "vsq", "q4_0", "q8_0") and dtype in ("F32", "F16", "BF16") and len(shape) == 2 and shape[1] >= QUANT_BLOCK_SIZES.get(cur_quant, 32):
             rows, cols = shape
-            out_dtype, payload_size = _get_quant_dtype_and_size(quant, rows, cols)
+            out_dtype, payload_size = _get_quant_dtype_and_size(cur_quant, rows, cols)
             tensor = {"name": name, "dtype": out_dtype, "shape": qwn_shape,
-                      "payload_size": payload_size, "write_payload": _matrix_quant_writer(meta, quant)}
+                      "payload_size": payload_size, "write_payload": _matrix_quant_writer(meta, cur_quant)}
         elif dtype == "F32":
             out_dtype = DT_F32
             tensor = {"name": name, "dtype": out_dtype, "shape": qwn_shape,
@@ -1830,13 +1999,14 @@ def main(argv=None):
     convert.add_argument("source")
     convert.add_argument("output")
     convert.add_argument("--quant", choices=("pquant", "littlebit2", "hyper_vsq2", "twla", "hyper_vsq", "vsq_ultra", "vsq", "q4_0", "q8_0", "none"), default="hyper_vsq2")
+    convert.add_argument("--plan", type=str, default=None, help="Path to quant_plan.json for adaptive mixed-precision conversion")
     inspect = sub.add_parser("inspect")
     inspect.add_argument("model")
     args = parser.parse_args(argv)
     if args.command == "synthetic":
         print(synthetic(args.output, args.tensors))
     elif args.command == "convert":
-        print(convert_model(args.source, args.output, args.quant))
+        print(convert_model(args.source, args.output, args.quant, plan=args.plan))
     else:
         print(json.dumps(inspect_qwn(args.model), indent=2))
     return 0

@@ -21,17 +21,20 @@ from qwn_thinking import QwnThinkingEngine, ThinkingLevel
 class TestThinkingQuality(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.model_path = ROOT_DIR / "experiments" / "results" / "4B_hyper_vsq2.qwn"
+        cls.model_path = ROOT_DIR / "experiments" / "results" / "q35_4b_hf_q8_0.qwn"
         cls.exe_path = C_DIR / "qwnrun.exe"
         if not cls.exe_path.exists():
             cls.exe_path = C_DIR / "qwnrun_msvc.exe"
 
     def test_thinking_level_parsing(self):
-        """Verify parsing of valid and boundary thinking level representations."""
-        self.assertEqual(ThinkingLevel.from_value("low"), ThinkingLevel.LOW)
-        self.assertEqual(ThinkingLevel.from_value("fast"), ThinkingLevel.LOW)
-        self.assertEqual(ThinkingLevel.from_value(0), ThinkingLevel.LOW)
-        self.assertEqual(ThinkingLevel.from_value("0"), ThinkingLevel.LOW)
+        """Verify parsing of valid thinking levels and explicit rejection of low mode."""
+        for disabled in ("low", "fast", "0", 0):
+            with self.assertRaises(ValueError):
+                ThinkingLevel.from_value(disabled)
+
+        self.assertEqual(ThinkingLevel.from_value("none"), ThinkingLevel.NONE)
+        self.assertEqual(ThinkingLevel.from_value("3"), ThinkingLevel.NONE)
+        self.assertEqual(ThinkingLevel.from_value(3), ThinkingLevel.NONE)
 
         self.assertEqual(ThinkingLevel.from_value("medium"), ThinkingLevel.MEDIUM)
         self.assertEqual(ThinkingLevel.from_value("balanced"), ThinkingLevel.MEDIUM)
@@ -52,42 +55,45 @@ class TestThinkingQuality(unittest.TestCase):
         self.assertEqual(engine.model_path, self.model_path.resolve())
         self.assertEqual(engine.exe_path, self.exe_path.resolve())
 
-    def test_thinking_modes_execution_and_speedup(self):
-        """Verify execution across LOW, MEDIUM, and HIGH modes and validate speedup."""
+    def test_thinking_low_rejected_and_supported_modes_coherent(self):
+        """Verify low mode fails closed and none/medium/high produce coherent text."""
         if not self.model_path.exists() or not self.exe_path.exists():
             self.skipTest("Model file or executable not present")
 
-        engine = QwnThinkingEngine(self.model_path, exe_path=self.exe_path)
-        prompt = "Explain quantum superposition in one sentence."
+        import subprocess
 
         try:
-            res_low = engine.generate(prompt=prompt, max_tokens=16, thinking_level="low")
-            self.assertEqual(res_low["thinking_level"], "low")
-            self.assertGreater(res_low["tokens_generated"], 0)
-            self.assertGreater(res_low["tok_per_sec"], 0.0)
+            rejected = subprocess.run(
+                [str(self.exe_path), str(self.model_path), "Hello", "8", "512", "--thinking", "low"],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertNotEqual(rejected.returncode, 0)
 
-            res_high = engine.generate(prompt=prompt, max_tokens=16, thinking_level="high")
-            self.assertEqual(res_high["thinking_level"], "high")
-            self.assertGreater(res_high["tokens_generated"], 0)
-            self.assertGreater(res_high["tok_per_sec"], 0.0)
-
-            # Low mode must be strictly faster than High mode
-            speedup = res_low["tok_per_sec"] / res_high["tok_per_sec"]
-            self.assertGreater(speedup, 2.0, f"Expected speedup > 2x, got {speedup:.2f}x")
+            engine = QwnThinkingEngine(self.model_path, exe_path=self.exe_path)
+            prompt = "What is the capital of France? Answer in one short sentence."
+            for mode in ("none", "medium", "high"):
+                res = engine.generate(prompt=prompt, max_tokens=24, thinking_level=mode)
+                self.assertEqual(res["thinking_level"], mode)
+                self.assertGreater(res["tokens_generated"], 0)
+                self.assertGreater(res["tok_per_sec"], 0.0)
+                text = res["text"]
+                self.assertTrue(text.strip(), f"Empty output in {mode} mode")
+                self.assertNotIn("<|im_end|>", text)
+                self.assertLess(text.count("</think>"), 3)
         except OSError as e:
             if getattr(e, "winerror", None) == 4551:
                 self.skipTest("Windows Application Control blocked binary execution")
             raise
 
     def test_thinking_benchmark_harness(self):
-        """Verify iterative benchmark utility."""
+        """Verify iterative benchmark utility using valid none mode."""
         if not self.model_path.exists() or not self.exe_path.exists():
             self.skipTest("Model file or executable not present")
 
         engine = QwnThinkingEngine(self.model_path, exe_path=self.exe_path)
         try:
-            bench = engine.benchmark(prompt="Hello", thinking_level="low", max_tokens=8, iterations=2)
-            self.assertEqual(bench["thinking_level"], "low")
+            bench = engine.benchmark(prompt="Hello", thinking_level="none", max_tokens=8, iterations=2)
+            self.assertEqual(bench["thinking_level"], "none")
             self.assertEqual(bench["iterations"], 2)
             self.assertGreater(bench["avg_tok_per_sec"], 0.0)
         except OSError as e:

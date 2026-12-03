@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
 """
 colibrì — tiny engine, immense model.
-Run GLM-5.2 (744B) locally on CPU with roughly 15-26 GB of RAM.
+Run Qwanto Native (.qwn) models (Dense, Hybrid Gated-DeltaNet, MoE) locally on CUDA GPUs or CPU, and stream GLM-5.2 (744B) across tiered NVMe/RAM/VRAM memory.
 
   qwanto chat               interactive chat (loads the model once)
   qwanto serve              OpenAI-compatible HTTP API (persistent engine)
+  qwanto web                serve OpenAI gateway + Qwanto web dashboard
   qwanto run "prompt"       one-shot generation
   qwanto info               model, RAM, disk, and configuration status
   qwanto plan               Disk / RAM / VRAM resource plan
   qwanto doctor             installation and execution-plan diagnostics
   qwanto bench [task...]    quality benchmarks (MMLU/HellaSwag/...)
-  qwanto convert            convert GLM-5.2-FP8 to int4, one shard at a time
-  qwanto pack               convert safetensors to Qwanto Native .qwn
+  qwanto pack               convert safetensors / HuggingFace models to .qwn
   qwanto inspect            inspect a Qwanto Native .qwn file
+  qwanto convert            convert GLM-5.2-FP8 to int4, one shard at a time
   qwanto build              build the engine
 
 Configuration through environment variables or flags (also valid after the subcommand):
-  QWANTO_MODEL=<dir>   model directory (default /home/vincenzo/glm52_i4)
+  QWANTO_MODEL=<path>  model .qwn file or directory (default ~/.local/share/qwanto/models)
   --ram N            RAM budget in GB (automatically sizes the expert cache)
   --repin N          adapt RAM/VRAM experts every N tokens
   --topp P           adaptive expert top-p             --topk N   fixed top-k
@@ -68,7 +69,7 @@ else:
     TOOLS = os.path.join(_LIBEXEC, "tools")
     sys.path.insert(0, _LIBEXEC)   # so `import resource_plan`, `doctor`, `openai_server` still resolve
 
-DEF_MODEL = os.environ.get("QWANTO_MODEL", "/home/vincenzo/glm52_i4")
+DEF_MODEL = os.environ.get("QWANTO_MODEL", os.path.join(os.path.expanduser("~"), ".local", "share", "qwanto", "models"))
 END   = b"\x01\x01END\x01\x01\n"
 READY = b"\x01\x01READY\x01\x01\n"
 
@@ -120,7 +121,7 @@ def banner(sub=""):
     txt=[
         f"{C.teal}{C.b}qwanto{C.r} {C.dim}v1.0{C.r}",
         f"{C.dim}tiny engine, immense model{C.r}",
-        f"{C.gray}GLM-5.2 · 744B MoE · int4 · streaming CPU{C.r}",
+        f"{C.gray}Qwanto Native .qwn · CUDA & AVX2/VNNI · Tiered VRAM/RAM/NVMe (incl. GLM-5.2){C.r}",
         f"{C.dgray}{sub}{C.r}" if sub else "",
         "",
     ]
@@ -416,16 +417,30 @@ def detect_backend(model_path, backend_option="auto"):
 # ---------- comandi ----------
 def cmd_build(a):
     banner("build")
+    if sys.platform == "win32":
+        builder = os.path.join(TOOLS, "build_native.py")
+        if os.path.exists(builder):
+            sys.exit(subprocess.call([sys.executable, builder]))
     if not os.path.exists(os.path.join(HERE, "Makefile")):
         sys.exit(f"{C.yel}qwanto build{C.r} only works from a source checkout (this is an installed copy).\n"
-                  f"  Clone https://github.com/JustVugg/qwanto and run ./setup.sh, or make -C c glm.")
-    sys.exit(subprocess.call(["make","-C",HERE,"glm"]))
+                  f"  Clone https://github.com/SaifHu98/Qwanto and run make -C c qwnrun.")
+    sys.exit(subprocess.call(["make", "-C", HERE, "qwnrun"]))
 
 def cmd_info(a):
     banner("info")
     cfgp=os.path.join(a.model,"config.json")
     def row(k,v): print(f"   {C.gray}{k:<10}{C.r} {v}")
-    if os.path.exists(cfgp):
+    qwn_mode = str(a.model).lower().endswith(".qwn") and os.path.isfile(a.model)
+    if qwn_mode:
+        sys.path.insert(0, TOOLS)
+        from qwn_convert import inspect_qwn
+        meta = inspect_qwn(a.model)
+        row("model", a.model)
+        row("format", f"QWN v{meta.get('version', 1)} · {meta.get('n_tensors', 0)} tensors · {os.path.getsize(a.model)/1e6:.1f} MB")
+        dims = meta.get("arch_dims") or ()
+        if len(dims) >= 6:
+            row("arch", f"hidden {dims[0]} · {dims[5]} layers · {dims[2]} heads · kv_heads {dims[3]}")
+    elif os.path.exists(cfgp):
         c=json.load(open(cfgp))
         row("model", a.model)
         row("arch", f"hidden {c.get('hidden_size')} · {c.get('num_hidden_layers')} layer · "
@@ -442,11 +457,13 @@ def cmd_info(a):
         row("RAM", f"{tot:.0f} GB total · {av:.1f} GB available")
     except Exception: pass
     try:
-        fs = shutil.disk_usage(a.model if os.path.isdir(a.model) else HERE)
+        disk_target = a.model if os.path.isdir(a.model) else (os.path.dirname(os.path.abspath(a.model)) if qwn_mode else HERE)
+        fs = shutil.disk_usage(disk_target)
         row("disk", f"{fs.free/1e9:.0f} GB free")
     except OSError:
         row("disk", "? GB (unavailable)")
-    row("engine", "ready ✓" if os.path.exists(GLM) else "not built (qwanto build)")
+    engine_bin = _here_qwn if (qwn_mode or os.path.exists(_here_qwn)) else GLM
+    row("engine", "ready ✓" if os.path.exists(engine_bin) else "not built (python c/coli build)")
     knobs=[]
     if a.ram: knobs.append(f"ram {a.ram}GB")
     if a.topp: knobs.append(f"topp {a.topp}")
@@ -483,7 +500,8 @@ def cmd_doctor(a):
                 "plan":None}
         print(json.dumps(report,indent=2) if a.json else format_doctor(report))
         return 2
-    report=run_doctor(a.model,ram,ctx,devices,vram,engine_path=GLM)
+    engine_for_doctor = (_here_qwn if os.path.exists(_here_qwn) else os.path.join(_LIBEXEC, "qwnrun" + _EXE)) if str(a.model).lower().endswith(".qwn") else GLM
+    report=run_doctor(a.model,ram,ctx,devices,vram,engine_path=engine_for_doctor)
     print(json.dumps(report,indent=2) if a.json else format_doctor(report))
     return exit_code(report)
 
@@ -907,12 +925,48 @@ def cmd_convert(a):
 
 def cmd_pack(a):
     tool=os.path.join(TOOLS,"qwn_convert.py")
-    cmd=[sys.executable,tool,"convert",a.source,a.output,"--quant",a.quant]
-    sys.exit(subprocess.call(cmd))
+    cmd=[sys.executable,tool,"convert",a.source,a.output]
+    if getattr(a, "plan", None):
+        cmd += ["--plan", a.plan]
+    else:
+        cmd += ["--quant", a.quant]
+    rc = subprocess.call(cmd)
+    if rc == 0 and os.path.isfile(a.output):
+        try:
+            sys.path.insert(0, ROOT)
+            from model_acquisition import sha256_file
+            from pathlib import Path
+            out_path = Path(a.output).resolve()
+            digest = sha256_file(out_path)
+            manifest = {
+                "schema": 1,
+                "source": str(a.source),
+                "output": str(out_path),
+                "quant": "adaptive-plan" if getattr(a, "plan", None) else str(a.quant),
+                "size_bytes": out_path.stat().st_size,
+                "output_sha256": digest,
+            }
+            manifest_path = out_path.with_name(out_path.name + ".manifest.json")
+            manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+            print(f"[manifest] Wrote verified sidecar {manifest_path} (sha256={digest})")
+        except Exception as exc:
+            print(f"[manifest] ERROR: failed to write sidecar manifest: {exc}", file=sys.stderr)
+            sys.exit(1)
+    sys.exit(rc)
 
 def cmd_inspect(a):
     tool=os.path.join(TOOLS,"qwn_convert.py")
     sys.exit(subprocess.call([sys.executable,tool,"inspect",a.model_file]))
+
+def cmd_register(a):
+    sys.path.insert(0, ROOT)
+    from model_acquisition import AcquisitionError, register_verified_qwn
+    try:
+        res = register_verified_qwn(a.model_file, expected_sha256=a.expected_sha256)
+    except AcquisitionError as exc:
+        print(f"register error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    print(f"REGISTERED {res.get('path', a.model_file)} sha256={res.get('sha256')}")
 
 def main():
     common=argparse.ArgumentParser(add_help=False)
@@ -929,7 +983,7 @@ def main():
     common.add_argument("--cap", type=int, default=8); common.add_argument("--ngen", type=int, default=1024)  # rete di sicurezza: la fine vera la decidono gli stop token
     common.add_argument("--topp", type=float, default=0); common.add_argument("--topk", type=int, default=0)
     common.add_argument("--temp", type=float, default=None)  # temperatura token (0=greedy, default 1.0+nucleus .95)
-    ap=argparse.ArgumentParser(prog="qwanto", parents=[common], description="qwanto — run GLM-5.2 locally")
+    ap=argparse.ArgumentParser(prog="qwanto", parents=[common], description="qwanto — run GLM-5.2 locally & Qwanto Native .qwn models (CUDA / CPU)")
     sub=ap.add_subparsers(dest="cmd")
     sub.add_parser("build", parents=[common]); sub.add_parser("info", parents=[common])
     pp=sub.add_parser("plan",parents=[common])
@@ -967,16 +1021,20 @@ def main():
     pc=sub.add_parser("convert", parents=[common]); pc.add_argument("--repo",default="zai-org/GLM-5.2-FP8")
     pc.add_argument("--ebits",type=int,default=4); pc.add_argument("--io-bits",type=int,default=8); pc.add_argument("--xbits",type=int,default=0)
     pc.add_argument("--no-mtp",action="store_true",help="skip the MTP head (no speculative drafts)")
-    pk=sub.add_parser("pack",parents=[common],help="convert safetensors to Qwanto Native .qwn")
+    pk=sub.add_parser("pack",parents=[common],help="convert model to Qwanto Native .qwn")
     pk.add_argument("source"); pk.add_argument("output")
-    pk.add_argument("--quant",choices=("q4_0","none"),default="q4_0")
+    pk.add_argument("--quant",choices=("hyper_vsq2","hyper_vsq","vsq_ultra","vsq","q4_0","q8_0","none"),default="hyper_vsq2")
+    pk.add_argument("--plan",default=None,help="Path to quant_plan.json for adaptive mixed-precision conversion")
     pi=sub.add_parser("inspect",parents=[common],help="inspect a Qwanto Native .qwn file")
     pi.add_argument("model_file")
+    preg=sub.add_parser("register",parents=[common],help="verify against expected SHA-256 and register a .qwn file")
+    preg.add_argument("model_file")
+    preg.add_argument("--expected-sha256",required=True,help="Expected 64-character hex SHA-256 digest")
     a=ap.parse_args()
     handler={"build":cmd_build,"info":cmd_info,"plan":cmd_plan,"doctor":cmd_doctor,
              "run":cmd_run,"chat":cmd_chat,"serve":cmd_serve,"bench":cmd_bench,
               "convert":cmd_convert,"pack":cmd_pack,"inspect":cmd_inspect,
-              "web":cmd_web}.get(a.cmd)
+              "register":cmd_register,"web":cmd_web}.get(a.cmd)
     if handler: sys.exit(handler(a) or 0)
     banner(); print(__doc__)
 

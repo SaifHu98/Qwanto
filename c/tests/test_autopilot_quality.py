@@ -42,9 +42,9 @@ class TestAutoPilotQuality(unittest.TestCase):
 
     def test_autopilot_modes(self):
         """Verify performance profiles across modes."""
-        model_path = ROOT_DIR / "experiments" / "results" / "4B_hyper_vsq2.qwn"
+        model_path = ROOT_DIR / "experiments" / "results" / "q35_4b_hf_q8_0.qwn"
         if not model_path.exists():
-            self.skipTest("Target model 4B_hyper_vsq2.qwn not present")
+            self.skipTest("Target model q35_4b_hf_q8_0.qwn not present")
 
         pilot_balanced = QwantoAutoPilot(model_path=model_path, mode="balanced")
         pilot_max_perf = QwantoAutoPilot(model_path=model_path, mode="max-performance")
@@ -57,15 +57,18 @@ class TestAutoPilotQuality(unittest.TestCase):
         self.assertNotIn("turboquant", res_code.active_optimizations)
         self.assertNotIn("saguaro_ssd", res_code.active_optimizations)
 
-        # Max Performance
+        # Max Performance maps cleanly to full-depth non-thinking mode
         res_perf = pilot_max_perf.generate("Quick math", max_tokens=16)
         self.assertIsNone(res_perf.speedup)
-        self.assertEqual(res_perf.thinking_level, "low")
+        self.assertEqual(res_perf.thinking_level, "none")
 
         # Max Quality
         res_qual = pilot_max_qual.generate("Deep essay", max_tokens=16)
         self.assertIsNone(res_qual.speedup)
         self.assertEqual(res_qual.thinking_level, "high")
+
+        with self.assertRaises(ValueError):
+            pilot_balanced.generate("Quick math", max_tokens=8, thinking_level="low")
 
 
 if __name__ == "__main__":

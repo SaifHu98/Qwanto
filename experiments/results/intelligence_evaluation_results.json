@@ -1,0 +1,73 @@
+{
+  "timestamp": 1794226562.0411246,
+  "model": "1.5B_q4_0.qwn",
+  "model_bytes": 1006483816,
+  "dataset_version": "1.0.0",
+  "total_cases": 8,
+  "baseline_accuracy": 0.125,
+  "intelligence_accuracy": 0.125,
+  "accuracy_delta": 0.0,
+  "val_accuracy": {
+    "baseline": 0.0,
+    "intelligence": 0.0
+  },
+  "blind_test_accuracy": {
+    "baseline": 0.25,
+    "intelligence": 0.25
+  },
+  "avg_latency_seconds": {
+    "baseline": 27.69069291249616,
+    "intelligence": 56.175981149994186
+  },
+  "categories": {
+    "arabic_reasoning": {
+      "total": 1,
+      "baseline_passed": 0,
+      "baseline_acc": 0.0,
+      "intelligence_passed": 0,
+      "intelligence_acc": 0.0
+    },
+    "cross_session_memory": {
+      "total": 1,
+      "baseline_passed": 1,
+      "baseline_acc": 1.0,
+      "intelligence_passed": 1,
+      "intelligence_acc": 1.0
+    },
+    "factual_rag": {
+      "total": 1,
+      "baseline_passed": 0,
+      "baseline_acc": 0.0,
+      "intelligence_passed": 0,
+      "intelligence_acc": 0.0
+    },
+    "hallucination_resistance": {
+      "total": 1,
+      "baseline_passed": 0,
+      "baseline_acc": 0.0,
+      "intelligence_passed": 0,
+      "intelligence_acc": 0.0
+    },
+    "math_reasoning": {
+      "total": 2,
+      "baseline_passed": 0,
+      "baseline_acc": 0.0,
+      "intelligence_passed": 0,
+      "intelligence_acc": 0.0
+    },
+    "skill_routing": {
+      "total": 1,
+      "baseline_passed": 0,
+      "baseline_acc": 0.0,
+      "intelligence_passed": 0,
+      "intelligence_acc": 0.0
+    },
+    "verified_correction": {
+      "total": 1,
+      "baseline_passed": 0,
+      "baseline_acc": 0.0,
+      "intelligence_passed": 0,
+      "intelligence_acc": 0.0
+    }
+  }
+}

@@ -1,0 +1,77 @@
+{
+  "schema_version": "1",
+  "generated_at_utc": "2026-11-20T11:24:00.781902+00:00",
+  "base_url": "http://127.0.0.1:8000",
+  "model": "q35_4b_hf_q8_0.qwn",
+  "prompt": "the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the",
+  "max_tokens": 1,
+  "samples": [
+    {
+      "ttft_ms": 30197.379,
+      "total_ms": 30502.749,
+      "content_chars": 1,
+      "usage": {
+        "prompt_tokens": 512,
+        "completion_tokens": 1,
+        "total_tokens": 513
+      }
+    },
+    {
+      "ttft_ms": 29902.165,
+      "total_ms": 30189.744,
+      "content_chars": 1,
+      "usage": {
+        "prompt_tokens": 512,
+        "completion_tokens": 1,
+        "total_tokens": 513
+      }
+    },
+    {
+      "ttft_ms": 29924.046,
+      "total_ms": 30229.797,
+      "content_chars": 1,
+      "usage": {
+        "prompt_tokens": 512,
+        "completion_tokens": 1,
+        "total_tokens": 513
+      }
+    },
+    {
+      "ttft_ms": 29855.413,
+      "total_ms": 30160.282,
+      "content_chars": 1,
+      "usage": {
+        "prompt_tokens": 512,
+        "completion_tokens": 1,
+        "total_tokens": 513
+      }
+    },
+    {
+      "ttft_ms": 29601.871,
+      "total_ms": 29814.243,
+      "content_chars": 1,
+      "usage": {
+        "prompt_tokens": 512,
+        "completion_tokens": 1,
+        "total_tokens": 513
+      }
+    }
+  ],
+  "summary": {
+    "samples": 5,
+    "measured_samples": 5,
+    "errors": 0,
+    "ttft_ms": {
+      "median": 29902.165,
+      "p50": 29902.165,
+      "p95": 30197.379,
+      "min": 29601.871,
+      "max": 30197.379
+    },
+    "prompt_tokens": [
+      512
+    ],
+    "prompt_tokens_expected": 512,
+    "prompt_tokens_match": true
+  }
+}

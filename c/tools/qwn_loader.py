@@ -100,18 +100,34 @@ class QwnTensor:
             f"for tensor {self.name!r}")
 
 
+try:
+    import numpy as _np
+    _HAVE_NUMPY = True
+except ImportError:
+    _np = None
+    _HAVE_NUMPY = False
+
+
 def _f16_to_f32(raw: bytes, numel: int) -> bytes:
     """IEEE half -> float32 little-endian."""
+    if _HAVE_NUMPY:
+        arr = _np.frombuffer(raw[:numel * 2], dtype=_np.float16).astype(_np.float32)
+        return arr.tobytes()
     import struct as _s
+    # Soft fallback (standard IEEE-754 half conversion)
     words = _s.unpack(f"<{numel}H", raw[:numel * 2])
     out = bytearray(numel * 4)
     for i, w in enumerate(words):
-        _s.pack_into("<I", out, i * 4, w)
+        _s.pack_into("<e", out, i * 4, _s.unpack("<e", _s.pack("<H", w))[0])
     return bytes(out)
 
 
 def _bf16_to_f32(raw: bytes, numel: int) -> bytes:
     """bfloat16 -> float32 little-endian (top-16 bits placed in fp32)."""
+    if _HAVE_NUMPY:
+        u16 = _np.frombuffer(raw[:numel * 2], dtype=_np.uint16)
+        u32 = u16.astype(_np.uint32) << 16
+        return u32.tobytes()
     import struct as _s
     words = _s.unpack(f"<{numel}H", raw[:numel * 2])
     out = bytearray(numel * 4)
@@ -122,6 +138,18 @@ def _bf16_to_f32(raw: bytes, numel: int) -> bytes:
 
 def _q4_0_to_f32(raw: bytes, numel: int) -> bytes:
     """Q4_0 superblock (18 bytes per 32 elements) -> float32."""
+    if _HAVE_NUMPY:
+        blocks = (numel + 31) // 32
+        data = _np.frombuffer(raw[:blocks * 18], dtype=_np.uint8).reshape(blocks, 18)
+        scales = data[:, :2].copy().view(_np.float16).astype(_np.float32)
+        qs = data[:, 2:]
+        lo = (qs & 0x0F).astype(_np.int8) - 8
+        hi = ((qs >> 4) & 0x0F).astype(_np.int8) - 8
+        vals = _np.empty((blocks, 32), dtype=_np.float32)
+        vals[:, 0::2] = lo
+        vals[:, 1::2] = hi
+        vals = (vals * scales).ravel()[:numel]
+        return vals.astype(_np.float32).tobytes()
     blocks = (numel + 31) // 32
     out = bytearray(numel * 4)
     import struct as _s
@@ -132,8 +160,6 @@ def _q4_0_to_f32(raw: bytes, numel: int) -> bytes:
         for j in range(sub_numel):
             byte_off = off + 2 + j // 2
             lo = raw[byte_off] & 0x0F if (j & 1) == 0 else (raw[byte_off] >> 4) & 0x0F
-            q = lo - 8 if lo >= 8 else -(8 - lo)  # map back: signed 4-bit
-            # Stored value: ((q + 8) & 15) so q = (lo - 8) for lo<8, lo-8 for lo>=8
             q = lo - 8
             _s.pack_into("<f", out, (b * 32 + j) * 4, q * scale)
     return bytes(out)

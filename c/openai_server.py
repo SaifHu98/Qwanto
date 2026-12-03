@@ -40,8 +40,10 @@ from model_acquisition import (
     model_preset_catalog,
     model_preset_manifests,
     provider_catalog,
+    register_verified_qwn,
     sha256_file,
     validate_qwn,
+    verify_qwn_integrity,
 )
 
 
@@ -52,6 +54,22 @@ GATEWAY_VERSION = "0.1.0-beta.4"
 _QWN_DISCOVERY_CACHE = {}
 _EVIDENCE_HASH_CACHE = {}
 GITHUB_ISSUES_URL = "https://api.github.com/repos/SaifHu98/Qwanto/issues"
+DEFAULT_HARDWARE_FIT_CONTEXT = 4096
+QWN_MINIMUM_WORKING_SET_BYTES = 1024 * 1024 * 1024
+
+
+def _default_runtime_threads():
+    """Return an explicit QWANTO_THREADS override, or None to let qwnrun
+    auto-tune to one thread per physical core (measured faster than both a
+    fixed 8-thread cap and full logical-thread oversubscription)."""
+    raw = os.environ.get("QWANTO_THREADS", "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    return value if 1 <= value <= 256 else None
 
 
 def _default_model_root():
@@ -159,7 +177,30 @@ def create_github_issue(title, body, category):
     return {"status": "created", "url": url, "number": number}
 
 
-def _qwn_hardware_fit(size_bytes, info=None):
+_INTELLIGENCE_MEMORY = None
+_SKILL_REGISTRY = None
+_FEEDBACK_MGR = None
+_INTELLIGENCE_EVAL = None
+
+
+def _get_intelligence_subsystem():
+    global _INTELLIGENCE_MEMORY, _SKILL_REGISTRY, _FEEDBACK_MGR, _INTELLIGENCE_EVAL
+    if _INTELLIGENCE_MEMORY is None:
+        try:
+            from intelligence.memory import IntelligenceMemory
+            from intelligence.skills import SkillRegistry
+            from intelligence.feedback import FeedbackManager
+            from intelligence.evaluator import IntelligenceEvaluator
+            _INTELLIGENCE_MEMORY = IntelligenceMemory()
+            _SKILL_REGISTRY = SkillRegistry()
+            _FEEDBACK_MGR = FeedbackManager(memory=_INTELLIGENCE_MEMORY)
+            _INTELLIGENCE_EVAL = IntelligenceEvaluator()
+        except Exception as exc:
+            print(f"[warn] Intelligence subsystem init failed: {exc}", file=sys.stderr)
+    return _INTELLIGENCE_MEMORY, _SKILL_REGISTRY, _FEEDBACK_MGR, _INTELLIGENCE_EVAL
+
+
+def _qwn_hardware_fit(size_bytes, info=None, context_size=None):
     try:
         from resource_plan import memory_available
         import shutil
@@ -167,29 +208,49 @@ def _qwn_hardware_fit(size_bytes, info=None):
         available_disk = int(shutil.disk_usage(PROJECT_ROOT).free)
     except Exception as exc:
         return {"status": "unavailable", "reason": f"Hardware inspection unavailable: {exc}"}
-    if size_bytes > available_disk:
-        return {"status": "failed", "reason": "The model is larger than the free local disk space."}
     arch_dims = tuple(info.get("arch_dims") or ()) if isinstance(info, dict) else ()
     estimated_kv = 0
+    model_context = 0
+    evaluated_context = DEFAULT_HARDWARE_FIT_CONTEXT
     if len(arch_dims) >= 8:
-        _, _, layers, _, head_dim, kv_heads, _, context = (int(value) for value in arch_dims[:8])
-        if layers > 0 and head_dim > 0 and kv_heads > 0 and context > 0:
-            estimated_kv = layers * context * kv_heads * head_dim * 2 * 2
-    required_ram = size_bytes + estimated_kv
-    if estimated_kv and required_ram > available_ram:
+        _, _, layers, _, head_dim, kv_heads, _, model_context = (int(value) for value in arch_dims[:8])
+        requested_context = int(context_size or DEFAULT_HARDWARE_FIT_CONTEXT)
+        if model_context > 0 and requested_context > model_context:
+            return {
+                "status": "failed",
+                "reason": f"Requested context {requested_context} exceeds the model limit {model_context}.",
+                "available_ram_bytes": available_ram,
+                "available_disk_bytes": available_disk,
+                "model_context_size": model_context,
+                "evaluated_context_size": requested_context,
+            }
+        evaluated_context = min(requested_context, model_context) if model_context > 0 else requested_context
+        if layers > 0 and head_dim > 0 and kv_heads > 0 and evaluated_context > 0:
+            estimated_kv = layers * evaluated_context * kv_heads * head_dim * 2 * 2
+    mapped_working_set = min(int(size_bytes), QWN_MINIMUM_WORKING_SET_BYTES)
+    required_ram = mapped_working_set + estimated_kv
+    if required_ram > available_ram:
         return {
             "status": "failed",
-            "reason": "The model plus its configured FP16 KV cache exceeds available RAM.",
+            "reason": "The selected context's FP16 KV cache plus the minimum mapped working set exceeds available RAM.",
             "available_ram_bytes": available_ram,
             "available_disk_bytes": available_disk,
+            "model_context_size": model_context,
+            "evaluated_context_size": evaluated_context,
+            "mapped_model_bytes": int(size_bytes),
+            "estimated_working_set_bytes": mapped_working_set,
             "estimated_kv_cache_bytes": estimated_kv,
             "required_ram_bytes": required_ram,
         }
     return {
         "status": "fit",
-        "reason": "The model and estimated KV cache fit the currently reported local RAM/disk budget; QWN uses mapped storage with available RAM as a cache tier.",
+        "reason": "The selected context's FP16 KV cache and minimum working set fit available RAM; model weights remain file-mapped through the QWN RAM/NVMe tiers.",
         "available_ram_bytes": available_ram,
         "available_disk_bytes": available_disk,
+        "model_context_size": model_context,
+        "evaluated_context_size": evaluated_context,
+        "mapped_model_bytes": int(size_bytes),
+        "estimated_working_set_bytes": mapped_working_set,
         "estimated_kv_cache_bytes": estimated_kv,
         "required_ram_bytes": required_ram,
     }
@@ -376,12 +437,20 @@ def _is_managed_model_source(path: Path) -> bool:
 
 
 def _qwn_executable(engine):
+    """Resolve the qwnrun executable for a configured engine path.
+
+    The engine path may point at an unrelated launcher (``c/coli serve`` passes
+    the legacy ``glm`` engine), so only a file that actually is qwnrun may be
+    returned as-is; anything else resolves to the sibling build output.
+    """
     configured = Path(engine)
-    if configured.is_file():
-        return configured
     suffix = ".exe" if sys.platform == "win32" else ""
+    if configured.is_file() and configured.stem.lower().startswith("qwnrun"):
+        return configured
     candidate = Path(engine).with_name("qwnrun" + suffix)
-    return candidate
+    if candidate.is_file():
+        return candidate
+    return PROJECT_ROOT / "c" / ("qwnrun" + suffix)
 
 
 def _ensure_llama_server(allow_download: bool = False) -> str | None:
@@ -817,13 +886,127 @@ def _coerce_arg(value, declared):
     return parsed
 
 
+_STOP_TEMPLATE_TOKENS = (
+    "<|im_end|>",
+    "<|im_start|>",
+    "<|endoftext|>",
+    "<|end_of_text|>",
+    "<|eot_id|>",
+    "<|user|>",
+    "<|assistant|>",
+    "<|system|>",
+    "<|developer|>",
+    "<|observation|>",
+    "<|start_of_role|>",
+    "<|end_of_role|>",
+)
+
+_STRIP_TEMPLATE_TOKENS = (
+    "</sop>",
+    "<sop>",
+    "[gMASK]",
+    "<|student|>",
+    "<tool_response>",
+    "</tool_response>",
+)
+
+_CONTROL_MARKERS = _STOP_TEMPLATE_TOKENS + _STRIP_TEMPLATE_TOKENS + (THINK_OPEN, THINK_CLOSE)
+
+
+def _pending_prefix_len(buf, markers):
+    if not buf:
+        return 0
+    max_len = 0
+    for m in markers:
+        if len(m) > max_len:
+            max_len = len(m)
+    max_check = min(len(buf), max(0, max_len - 1))
+    for length in range(max_check, 0, -1):
+        tail = buf[-length:]
+        for marker in markers:
+            if len(marker) > length and marker.startswith(tail):
+                return length
+    return 0
+
+
+def _find_earliest_marker(buf, markers):
+    best_pos = -1
+    best_marker = None
+    for marker in markers:
+        pos = buf.find(marker)
+        if pos >= 0 and (best_pos < 0 or pos < best_pos):
+            best_pos = pos
+            best_marker = marker
+    return best_pos, best_marker
+
+
+def _strip_trailing_partial_template(buf):
+    if not buf:
+        return buf
+    for length in range(min(len(buf), max(len(m) for m in _CONTROL_MARKERS)), 1, -1):
+        tail = buf[-length:]
+        for marker in _CONTROL_MARKERS:
+            if len(marker) > length and marker.startswith(tail):
+                return buf[:-length]
+    return buf
+
+
+def _sanitize_plain_text(text):
+    clean = text or ""
+    stop_pos, _ = _find_earliest_marker(clean, _STOP_TEMPLATE_TOKENS)
+    if stop_pos >= 0:
+        clean = clean[:stop_pos]
+    for tok in _STRIP_TEMPLATE_TOKENS:
+        clean = clean.replace(tok, "")
+    clean = clean.replace(THINK_OPEN, "").replace(THINK_CLOSE, "")
+    return _strip_trailing_partial_template(clean)
+
+
+def parse_chat_output(reply, tools=None, initial_thinking=False):
+    """Parse complete assistant text cleanly using the exact same state machine as streaming."""
+    parser = StreamParser(_tool_param_types(tools), enable_tools=bool(tools),
+                          initial_thinking=initial_thinking)
+    deltas = parser.add_chunk(reply or "")
+    deltas.extend(parser.finalize())
+    content_parts = []
+    reasoning_parts = []
+    tool_calls_map = {}
+    for d in deltas:
+        if "content" in d and d["content"]:
+            content_parts.append(d["content"])
+        if "reasoning_content" in d and d["reasoning_content"]:
+            reasoning_parts.append(d["reasoning_content"])
+        for tc in d.get("tool_calls") or ():
+            idx = tc["index"]
+            entry = tool_calls_map.setdefault(idx, {
+                "id": tc.get("id") or ("call_" + uuid.uuid4().hex[:24]),
+                "type": "function",
+                "function": {"name": "", "arguments": ""},
+            })
+            fn = tc.get("function") or {}
+            if "name" in fn:
+                entry["function"]["name"] = fn["name"]
+            if "arguments" in fn:
+                entry["function"]["arguments"] += fn["arguments"]
+    calls = [tool_calls_map[i] for i in sorted(tool_calls_map)]
+    return "".join(content_parts).strip(), "".join(reasoning_parts).strip(), calls
+
+
 def parse_tool_calls(reply, tools=None):
-    """Return (content, tool_calls). Strict GLM parse; optional de-mangler (QWANTO_TOOL_SALVAGE=1)
-    rescues malformed int4 output by mapping a lone payload onto the tool's primary parameter."""
+    """Return (content, tool_calls). Strict parse with control-token sanitization;
+    optional de-mangler (QWANTO_TOOL_SALVAGE=1) rescues malformed XML arguments."""
     param_order = _tool_param_order(tools)
     param_types = _tool_param_types(tools)
+    clean_reply = reply or ""
+    stop_pos, _ = _find_earliest_marker(clean_reply, _STOP_TEMPLATE_TOKENS)
+    if stop_pos >= 0:
+        clean_reply = clean_reply[:stop_pos]
+    for tok in _STRIP_TEMPLATE_TOKENS:
+        clean_reply = clean_reply.replace(tok, "")
+    clean_reply = _strip_trailing_partial_template(clean_reply)
+
     calls, salvaged = [], []
-    for match in _BOX_RE.finditer(reply):
+    for match in _BOX_RE.finditer(clean_reply):
         inner = match.group(1)
         name_match = _NAME_RE.match(inner)
         name = name_match.group(1) if name_match else inner.strip()
@@ -847,7 +1030,7 @@ def parse_tool_calls(reply, tools=None):
                 salvaged.append(name)
         calls.append({"id": "call_" + uuid.uuid4().hex[:24], "type": "function",
                       "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}})
-    text = _BOX_RE.sub("", reply)
+    text = _BOX_RE.sub("", clean_reply)
     if THINK_CLOSE in text:
         text = text.split(THINK_CLOSE, 1)[1]
     text = text.replace(THINK_OPEN, "").replace(THINK_CLOSE, "")
@@ -861,80 +1044,86 @@ def parse_tool_calls(reply, tools=None):
 
 
 class StreamParser:
-    def __init__(self, param_types):
-        self.param_types = param_types
-        self.state = "TEXT"
+    def __init__(self, param_types=None, enable_tools=True, initial_thinking=False):
+        self.param_types = param_types or {}
+        self.enable_tools = bool(enable_tools)
+        self.state = "THINKING" if initial_thinking else "TEXT"
         self.buf = ""
+        self.stopped = False
         self.tc_index = 0
         self.call_id = None
         self.name = ""
         self.arg_key = ""
         self.first_arg = True
-        
-        # Lookahead buffering bounds
-        # Max length of any marker we search for
-        self.MAX_LOOKAHEAD = max(len(m) for m in [
-            BOX_START, BOX_END, THINK_OPEN, THINK_CLOSE,
-            "<arg_key>", "</arg_key>", "<arg_value>", "</arg_value>"
-        ])
+
+        markers = list(_CONTROL_MARKERS)
+        if self.enable_tools:
+            markers.extend([
+                BOX_START, BOX_END, "<arg_key>", "</arg_key>", "<arg_value>", "</arg_value>"
+            ])
+        self._all_markers = tuple(markers)
+        self.MAX_LOOKAHEAD = max(len(m) for m in self._all_markers)
 
     def add_chunk(self, text):
         """Processes an incoming string chunk and returns a list of delta dictionaries."""
+        if self.stopped or not text:
+            return []
         self.buf += text
         deltas = []
-        
+
         while True:
             if self.state == "TEXT":
-                pos_box = self.buf.find(BOX_START)
-                pos_think = self.buf.find(THINK_OPEN)
-                
-                # Find earliest marker
-                pos = -1
-                next_state = None
-                marker_len = 0
-                
-                if pos_box >= 0:
-                    pos = pos_box
-                    next_state = "TOOL_NAME"
-                    marker_len = len(BOX_START)
-                
-                if pos_think >= 0 and (pos == -1 or pos_think < pos):
-                    pos = pos_think
-                    next_state = "THINKING"
-                    marker_len = len(THINK_OPEN)
-                
+                markers = list(_CONTROL_MARKERS)
+                if self.enable_tools:
+                    markers.append(BOX_START)
+                pos, marker = _find_earliest_marker(self.buf, markers)
                 if pos >= 0:
                     if pos > 0:
                         deltas.append({"content": self.buf[:pos]})
-                    self.buf = self.buf[pos + marker_len:]
-                    self.state = next_state
-                    if next_state == "TOOL_NAME":
+                    self.buf = self.buf[pos + len(marker):]
+                    if marker in _STOP_TEMPLATE_TOKENS:
+                        self.buf = ""
+                        self.stopped = True
+                        break
+                    if marker in _STRIP_TEMPLATE_TOKENS or marker == THINK_CLOSE:
+                        continue
+                    if marker == BOX_START and self.enable_tools:
+                        self.state = "TOOL_NAME"
                         self.call_id = "call_" + uuid.uuid4().hex[:24]
                         self.name = ""
                         self.first_arg = True
+                        continue
+                    if marker == THINK_OPEN:
+                        self.state = "THINKING"
+                        continue
                     continue
-                else:
-                    # Flush safe portion
-                    flush = max(0, len(self.buf) - self.MAX_LOOKAHEAD)
-                    if flush > 0:
-                        deltas.append({"content": self.buf[:flush]})
-                        self.buf = self.buf[flush:]
-                    break
+                hold = _pending_prefix_len(self.buf, markers)
+                flush = len(self.buf) - hold
+                if flush > 0:
+                    deltas.append({"content": self.buf[:flush]})
+                    self.buf = self.buf[flush:]
+                break
 
             elif self.state == "THINKING":
-                pos = self.buf.find(THINK_CLOSE)
+                markers = list(_STOP_TEMPLATE_TOKENS) + list(_STRIP_TEMPLATE_TOKENS) + [THINK_CLOSE, THINK_OPEN]
+                pos, marker = _find_earliest_marker(self.buf, markers)
                 if pos >= 0:
                     if pos > 0:
                         deltas.append({"reasoning_content": self.buf[:pos]})
-                    self.buf = self.buf[pos + len(THINK_CLOSE):]
-                    self.state = "TEXT"
+                    self.buf = self.buf[pos + len(marker):]
+                    if marker in _STOP_TEMPLATE_TOKENS:
+                        self.buf = ""
+                        self.stopped = True
+                        break
+                    if marker == THINK_CLOSE:
+                        self.state = "TEXT"
                     continue
-                else:
-                    flush = max(0, len(self.buf) - self.MAX_LOOKAHEAD)
-                    if flush > 0:
-                        deltas.append({"reasoning_content": self.buf[:flush]})
-                        self.buf = self.buf[flush:]
-                    break
+                hold = _pending_prefix_len(self.buf, markers)
+                flush = len(self.buf) - hold
+                if flush > 0:
+                    deltas.append({"reasoning_content": self.buf[:flush]})
+                    self.buf = self.buf[flush:]
+                break
 
             elif self.state == "TOOL_NAME":
                 pos_ak = self.buf.find("<arg_key>")
@@ -1110,12 +1299,16 @@ class StreamParser:
         return deltas
 
     def finalize(self):
-        """Called at end of stream. Flushes any remaining buffer."""
+        """Called at end of stream. Flushes remaining text and strips incomplete trailing templates."""
+        if self.stopped:
+            self.buf = ""
+            return []
         deltas = []
-        if self.state == "TEXT" and self.buf:
-            deltas.append({"content": self.buf})
-        elif self.state == "THINKING" and self.buf:
-            deltas.append({"reasoning_content": self.buf})
+        if self.state in ("TEXT", "THINKING") and self.buf:
+            clean = _sanitize_plain_text(self.buf)
+            if clean:
+                key = "content" if self.state == "TEXT" else "reasoning_content"
+                deltas.append({key: clean})
         elif self.state == "TOOL_VAL":
             declared = self.param_types.get(self.name, {}).get(self.arg_key, "string")
             if declared == "string" and self.buf:
@@ -1133,10 +1326,9 @@ class StreamParser:
                         "function": {"arguments": self.buf}
                     }]
                 })
-        
+
         # Cleanup dangling JSON formatting if aborted mid-tool call
         if self.state in ("TOOL_NAME", "TOOL_KEY", "TOOL_WAIT_VAL", "TOOL_WAIT_KEY"):
-            # They already got '{' but didn't finish
             deltas.append({"tool_calls": [{"index": self.tc_index, "function": {"arguments": "}"}}]})
         elif self.state == "TOOL_VAL":
             declared = self.param_types.get(self.name, {}).get(self.arg_key, "string")
@@ -1149,8 +1341,170 @@ class StreamParser:
         return deltas
 
 
+def _render_tools_block(tools, tool_choice=None):
+    forced = None
+    if isinstance(tool_choice, dict):
+        forced = ((tool_choice.get("function") or {}).get("name")
+                  or tool_choice.get("name"))
+        if forced:
+            tools = [t for t in (tools or [])
+                     if ((t.get("function", t) if isinstance(t, dict) else {}).get("name") == forced)]
+    elif tool_choice == "none":
+        tools = None
+    if not tools:
+        return ""
+    lines = ["# Tools\n\nYou may call one or more functions to assist with the user query.\n\n"
+             "You are provided with function signatures within <tools></tools> XML tags:\n<tools>\n"]
+    for tool in tools:
+        fn = tool.get("function", tool) if isinstance(tool, dict) else {}
+        clean = {k: v for k, v in fn.items() if k not in ("defer_loading", "strict")}
+        lines.append(json.dumps(clean, ensure_ascii=False) + "\n")
+    lines.append("</tools>\n\nFor each function call, output the function name and arguments "
+                 "within the following XML format:\n<tool_call>{function-name}"
+                 "<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value>"
+                 "<arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call>")
+    if forced:
+        lines.append(f"\n\nYou must call the function `{forced}`. Do not answer directly.")
+    elif tool_choice == "required":
+        lines.append("\n\nYou must call one of the functions above. Do not answer directly.")
+    return "".join(lines)
+
+
+def render_chat_qwen35(messages, enable_thinking=False, tools=None):
+    """Render the official Qwen3.5 ChatML template for the text path.
+
+    The native engine receives raw prompt text, so this must be byte-compatible
+    with the checkpoint's tokenizer template (<think> ID 248068 / </think> ID 248069).
+    """
+    if not isinstance(messages, list) or not messages:
+        raise APIError(400, "`messages` must be a non-empty array.", "messages")
+    if tools:
+        raise APIError(400, "Tools are not supported for Qwen3.5 chat in this build.",
+                       "tools", "unsupported_parameter")
+    out = []
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict):
+            raise APIError(400, "Each message must be an object.", f"messages.{index}")
+        role = message.get("role")
+        if role in ("system", "developer"):
+            if index != 0:
+                raise APIError(400, "Qwen3.5 requires the system message to be first.",
+                               f"messages.{index}.role", "unsupported_role")
+            text = content_text(message.get("content"), f"messages.{index}.content")
+            out.append(f"<|im_start|>system\n{text}<|im_end|>\n")
+        elif role == "user":
+            text = content_text(message.get("content"), f"messages.{index}.content")
+            out.append(f"<|im_start|>user\n{text}<|im_end|>\n")
+        elif role == "assistant":
+            raw = message.get("content")
+            text = content_text(raw, f"messages.{index}.content") if raw is not None else ""
+            reasoning = message.get("reasoning_content")
+            if isinstance(reasoning, str) and reasoning.strip():
+                out.append("<|im_start|>assistant\n<think>\n" + reasoning.strip()
+                           + "\n</think>\n\n" + text + "<|im_end|>\n")
+            else:
+                out.append(f"<|im_start|>assistant\n{text}<|im_end|>\n")
+        elif role == "tool":
+            raise APIError(400, "Tool responses are not supported for Qwen3.5 chat in this build.",
+                           f"messages.{index}.role", "unsupported_role")
+        else:
+            raise APIError(400, f"Unsupported message role: {role!r}.",
+                           f"messages.{index}.role", "unsupported_role")
+    out.append("<|im_start|>assistant\n")
+    out.append("<think>\n" if enable_thinking else "<think>\n\n</think>\n\n")
+    return "".join(out)
+
+
+def render_chat_chatml(messages, tools=None, tool_choice=None):
+    """Render standard ChatML template for Qwen2.5, SmolLM2, and ChatML checkpoints."""
+    if not isinstance(messages, list) or not messages:
+        raise APIError(400, "`messages` must be a non-empty array.", "messages")
+    tool_block = _render_tools_block(tools, tool_choice)
+    out = []
+    injected_tools = False
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict):
+            raise APIError(400, "Each message must be an object.", f"messages.{index}")
+        role = message.get("role")
+        if role in ("system", "developer"):
+            text = content_text(message.get("content"), f"messages.{index}.content")
+            if tool_block and not injected_tools:
+                text = f"{text}\n\n{tool_block}".strip()
+                injected_tools = True
+            out.append(f"<|im_start|>system\n{text}<|im_end|>\n")
+        elif role == "user":
+            if tool_block and not injected_tools:
+                out.append(f"<|im_start|>system\n{tool_block}<|im_end|>\n")
+                injected_tools = True
+            text = content_text(message.get("content"), f"messages.{index}.content")
+            out.append(f"<|im_start|>user\n{text}<|im_end|>\n")
+        elif role == "assistant":
+            raw = message.get("content")
+            text = content_text(raw, f"messages.{index}.content") if raw is not None else ""
+            out.append(f"<|im_start|>assistant\n{text}<|im_end|>\n")
+        elif role == "tool":
+            text = content_text(message.get("content"), f"messages.{index}.content")
+            out.append(f"<|im_start|>tool\n<tool_response>{text}</tool_response><|im_end|>\n")
+        else:
+            raise APIError(400, f"Unsupported message role: {role!r}.",
+                           f"messages.{index}.role", "unsupported_role")
+    if tool_block and not injected_tools:
+        out.insert(0, f"<|im_start|>system\n{tool_block}<|im_end|>\n")
+    out.append("<|im_start|>assistant\n")
+    return "".join(out)
+
+
+def render_chat_granite(messages, tools=None, tool_choice=None):
+    """Render official IBM Granite role template."""
+    if not isinstance(messages, list) or not messages:
+        raise APIError(400, "`messages` must be a non-empty array.", "messages")
+    tool_block = _render_tools_block(tools, tool_choice)
+    out = []
+    injected_tools = False
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict):
+            raise APIError(400, "Each message must be an object.", f"messages.{index}")
+        role = message.get("role")
+        if role in ("system", "developer"):
+            text = content_text(message.get("content"), f"messages.{index}.content")
+            if tool_block and not injected_tools:
+                text = f"{text}\n\n{tool_block}".strip()
+                injected_tools = True
+            out.append(f"<|start_of_role|>system<|end_of_role|>{text}<|end_of_text|>\n")
+        elif role == "user":
+            if tool_block and not injected_tools:
+                out.append(f"<|start_of_role|>system<|end_of_role|>{tool_block}<|end_of_text|>\n")
+                injected_tools = True
+            text = content_text(message.get("content"), f"messages.{index}.content")
+            out.append(f"<|start_of_role|>user<|end_of_role|>{text}<|end_of_text|>\n")
+        elif role == "assistant":
+            raw = message.get("content")
+            text = content_text(raw, f"messages.{index}.content") if raw is not None else ""
+            out.append(f"<|start_of_role|>assistant<|end_of_role|>{text}<|end_of_text|>\n")
+        elif role == "tool":
+            text = content_text(message.get("content"), f"messages.{index}.content")
+            out.append(f"<|start_of_role|>tool_response<|end_of_role|>{text}<|end_of_text|>\n")
+        else:
+            raise APIError(400, f"Unsupported message role: {role!r}.",
+                           f"messages.{index}.role", "unsupported_role")
+    if tool_block and not injected_tools:
+        out.insert(0, f"<|start_of_role|>system<|end_of_role|>{tool_block}<|end_of_text|>\n")
+    out.append("<|start_of_role|>assistant<|end_of_role|>")
+    return "".join(out)
+
+
 def render_chat(messages, enable_thinking=False, reasoning_effort=None, tools=None,
-                tool_choice=None):
+                tool_choice=None, chat_format="glm"):
+    """Render the official chat template for the selected model family."""
+    if chat_format == "qwen35":
+        return render_chat_qwen35(messages, enable_thinking, tools)
+    if chat_format == "chatml":
+        return render_chat_chatml(messages, tools, tool_choice)
+    if chat_format == "granite":
+        return render_chat_granite(messages, tools, tool_choice)
+    if chat_format != "glm":
+        raise APIError(400, f"Unsupported chat template: {chat_format!r}.",
+                       "chat_template", "unsupported_value")
     """Render the text-only subset of the official GLM-5.2 chat template."""
     if not isinstance(messages, list) or not messages:
         raise APIError(400, "`messages` must be a non-empty array.", "messages")
@@ -1227,6 +1581,49 @@ def render_chat(messages, enable_thinking=False, reasoning_effort=None, tools=No
     return "".join(prompt)
 
 
+def _parse_request_thinking_level(body):
+    if "thinking_level" in body:
+        val = body.get("thinking_level")
+    elif "thinking" in body:
+        val = body.get("thinking")
+    else:
+        return None
+    if val is None:
+        return None
+    if isinstance(val, dict):
+        val = val.get("level") if "level" in val else val.get("type")
+    if isinstance(val, bool):
+        return "high" if val else "none"
+    if isinstance(val, int):
+        if val == 0:
+            raise APIError(
+                400,
+                "`thinking_level=low` (0) is disabled: partial-layer truncation is unsupported; use none, medium, or high",
+                "thinking_level",
+                "unsupported_value",
+            )
+        if val in (1, 2):
+            return ("medium", "high")[val - 1]
+        if val == 3:
+            return "none"
+        raise APIError(400, "`thinking_level` must be one of: none, medium, high", "thinking_level", "unsupported_value")
+    s = str(val).lower().strip()
+    if s in ("none", "off", "disabled", "3"):
+        return "none"
+    if s in ("low", "fast", "0"):
+        raise APIError(
+            400,
+            "`thinking_level=low` is disabled: partial-layer truncation is unsupported; use none, medium, or high",
+            "thinking_level",
+            "unsupported_value",
+        )
+    if s in ("medium", "balanced", "1"):
+        return "medium"
+    if s in ("high", "deep", "cot", "2", "enabled"):
+        return "high"
+    raise APIError(400, "`thinking_level` must be one of: none, medium, high", "thinking_level", "unsupported_value")
+
+
 def generation_options(body, limit):
     if body.get("n", 1) != 1:
         raise APIError(400, "Colibri currently supports `n=1` only.", "n", "unsupported_value")
@@ -1290,21 +1687,43 @@ def generation_options(body, limit):
     return maximum, float(temperature), float(top_p)
 
 
-def read_engine_turn(stream, sentinel, on_bytes, process=None):
+def read_engine_turn(stream, sentinel, on_bytes, process=None, stderr_tail=None):
     pending = b""
     while True:
         byte = stream.read(1)
         if byte == b"":
             stderr_msg = ""
-            if process is not None and process.stderr:
+            if stderr_tail is not None:
+                # The engine's stderr is drained continuously (see Engine); the
+                # post-mortem read below only sees what is still buffered.
+                try:
+                    stderr_msg = stderr_tail()
+                except Exception:
+                    stderr_msg = ""
+            if not stderr_msg and process is not None and process.stderr:
                 try:
                     err_bytes = process.stderr.read()
                     if err_bytes:
                         stderr_msg = err_bytes.decode("utf-8", "replace").strip()
                 except Exception:
                     pass
-            detail = f": {stderr_msg}" if stderr_msg else ""
-            raise RuntimeError(f"qwnrun engine exited unexpectedly (code {process.poll() if process else 'unknown'}){detail}")
+            return_code = process.poll() if process else None
+            if process is not None and return_code is None:
+                try:
+                    return_code = process.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    pass
+            status_detail = ""
+            if isinstance(return_code, int) and return_code < 0 and os.name == "nt":
+                windows_status = return_code & 0xFFFFFFFF
+                if windows_status == 0xC0000135:
+                    status_detail = ": required runtime DLL not found; reinstall or update Qwanto Code"
+                elif windows_status == 0xC0000139:
+                    status_detail = ": incompatible runtime DLL entry point; reinstall or update Qwanto Code"
+                else:
+                    status_detail = f": Windows status 0x{windows_status:08X}"
+            detail = f": {stderr_msg}" if stderr_msg else status_detail
+            raise RuntimeError(f"qwnrun engine exited unexpectedly (code {return_code if return_code is not None else 'unknown'}){detail}")
         pending += byte
         if pending.endswith(sentinel):
             data = pending[:-len(sentinel)]
@@ -1342,9 +1761,13 @@ class Engine:
         runtime_config["backend"] = backend
         runtime_config.setdefault("context_size", int(ctx_size))
         runtime_config.setdefault("max_tokens", int(max_tokens))
+        runtime_config.setdefault("threads", _default_runtime_threads())
         child_env = dict(env or os.environ, SNAP=str(model), SERVE="1", SERVE_BATCH="1",
                          CTX=str(runtime_config["context_size"]),
-                         NGEN=str(runtime_config["max_tokens"]), KV_SLOTS=str(kv_slots))
+                         NGEN=str(runtime_config["max_tokens"]), KV_SLOTS=str(kv_slots),
+                         # qwnrun watches this pid and exits when it disappears, so a
+                         # crashed or force-killed gateway never leaves an engine behind.
+                         QWN_PARENT_PID=str(os.getpid()))
         command = [str(executable), str(cap), "--backend", backend,
                    "--ctx-size", str(runtime_config["context_size"]),
                    "--max-tokens", str(runtime_config["max_tokens"])]
@@ -1354,7 +1777,8 @@ class Engine:
                       ("min_acceptance_rate", "--min-acceptance-rate"),
                       ("maximum_rollback", "--maximum-rollback"),
                       ("kv_cache_mode", "--kv-cache"), ("quantization", "--quantization"),
-                      ("kernel", "--kernel"), ("seed", "--seed"))
+                      ("kernel", "--kernel"), ("prefill_batch", "--prefill-batch"),
+                      ("seed", "--seed"))
         for key, flag in option_map:
             value = runtime_config.get(key)
             if value is not None:
@@ -1379,10 +1803,38 @@ class Engine:
         self.emap = None
         self.hits = None
         self.hits_seq = 0                      # latest "TIERS" snapshot from the engine
-        read_engine_turn(self.process.stdout, READY, lambda _: None, process=self.process)
+        # qwnrun writes ~3 KB of telemetry to stderr per request and a Windows
+        # anonymous pipe buffers only 4 KiB. Without a reader the engine blocks
+        # on its own stderr after a couple of requests and the gateway kills it
+        # as "exited unexpectedly". Keep a bounded tail for diagnostics.
+        self._stderr_tail = collections.deque(maxlen=200)
+        self._stderr_lock = threading.Lock()
+        self._stderr_thread = threading.Thread(
+            target=self._drain_stderr, name="qwanto-engine-stderr", daemon=True)
+        self._stderr_thread.start()
+        read_engine_turn(self.process.stdout, READY, lambda _: None,
+                         process=self.process, stderr_tail=self.stderr_tail)
         self.dispatcher = threading.Thread(target=self._dispatch_stdout,
                                             name="qwanto-stdout", daemon=True)
         self.dispatcher.start()
+
+    def _drain_stderr(self):
+        stream = getattr(self.process, "stderr", None)
+        if stream is None:
+            return
+        try:
+            for line in iter(stream.readline, b""):
+                text = line.decode("utf-8", "replace").rstrip()
+                if text:
+                    with self._stderr_lock:
+                        self._stderr_tail.append(text)
+        except Exception:
+            pass
+
+    def stderr_tail(self, limit=1500):
+        with self._stderr_lock:
+            text = "\n".join(self._stderr_tail)
+        return text[-limit:] if text else ""
 
     @staticmethod
     def _stats(fields):
@@ -1487,10 +1939,13 @@ class Engine:
         except Exception as error:
             if not self.closed:
                 self.dispatcher_error = error
+                tail = self.stderr_tail()
+                if tail:
+                    print(f"[engine] stderr tail before failure:\n{tail}", file=sys.stderr)
                 self._fail_pending(error)
 
     def generate(self, prompt, max_tokens, temperature, top_p, on_text, cache_slot=0,
-                 cancelled=None):
+                 cancelled=None, on_cancel=None, thinking_level=None):
         if isinstance(cache_slot, bool) or not isinstance(cache_slot, int) or not 0 <= cache_slot < self.kv_slots:
             raise APIError(400, "Invalid cache slot.", "cache_slot")
         payload = prompt.encode("utf-8")
@@ -1514,8 +1969,13 @@ class Engine:
             request_id = str(self.next_request_id)
             self.next_request_id += 1
             self.pending[request_id] = events
+        thinking_suffix = ""
+        if thinking_level is not None:
+            if thinking_level not in ("none", "medium", "high"):
+                raise APIError(400, "`thinking_level` must be one of: none, medium, high", "thinking_level", "unsupported_value")
+            thinking_suffix = f" thinking={thinking_level}"
         header = (f"SUBMIT {request_id} {cache_slot} {len(payload)} {max_tokens} "
-                  f"{temperature:.8g} {top_p:.8g}\n").encode()
+                  f"{temperature:.8g} {top_p:.8g}{thinking_suffix}\n").encode()
         try:
             with self.write_lock:
                 if self.process.poll() is not None:
@@ -1535,15 +1995,18 @@ class Engine:
                     decode(value)
                     if cancelled and cancelled():
                         cancel_sent = True
-                        with self.write_lock:
-                            self.process.stdin.write(f"CANCEL {request_id}\n".encode())
-                            self.process.stdin.flush()
+                        if on_cancel is not None:
+                            on_cancel()
+                        else:
+                            with self.write_lock:
+                                self.process.stdin.write(f"CANCEL {request_id}\n".encode())
+                                self.process.stdin.flush()
             elif kind == "done":
                 tail = decoder.decode(b"", final=True)
                 if tail:
                     on_text(tail)
                 return value
-            elif cancel_sent and isinstance(value, RuntimeError) and str(value) == "CANCELLED":
+            elif cancel_sent:
                 raise ClientCancelled()
             else:
                 raise value
@@ -1563,6 +2026,159 @@ class Engine:
                 self.process.wait(timeout=5)
         if self.dispatcher is not threading.current_thread():
             self.dispatcher.join(timeout=5)
+
+    def abort(self):
+        """Stop this worker immediately.  Used for cancellation/disconnect.
+
+        qwnrun's line protocol cannot read CANCEL while it is generating, so
+        the only prompt cancellation is to terminate the worker.  The pool
+        creates a fresh process for the slot afterwards.
+        """
+        with self.pending_lock:
+            self.closed = True
+        self._fail_pending(RuntimeError("engine aborted"))
+        if self.process.poll() is None:
+            self.process.kill()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+
+
+class EnginePool:
+    """N isolated qwnrun workers, one per KV slot.
+
+    Each worker owns its decoder, paged KV, GDN/conv state and tokenizer, so a
+    slot can never observe another slot's state.  A cancelled or crashed
+    worker is terminated and replaced; no request is retried silently.
+
+    Multi-slot duplication is only enabled for the CPU backend.  CUDA workers
+    would upload a full copy of the weights per slot, which can exhaust VRAM;
+    that case fails explicitly instead of degrading into an OOM kill.
+    """
+
+    def __init__(self, executable, model, cap=8, max_tokens=1024, env=None,
+                 slots=1, runtime_config=None, ctx_size=4096):
+        if slots < 1:
+            raise ValueError("slot count must be at least 1")
+        backend = str((runtime_config or {}).get("backend", "auto"))
+        if slots > 1 and backend != "cpu":
+            raise RuntimeError(
+                "multi-slot inference currently requires --backend cpu; "
+                "CUDA slots would duplicate model weights in VRAM")
+        self._args = (executable, model, cap, max_tokens, env, 1,
+                      runtime_config, ctx_size)
+        self.kv_slots = slots
+        self._condition = threading.Condition()
+        self._idle = [False] * slots
+        self._closed = False
+        self.workers = []
+        try:
+            for _ in range(slots):
+                self.workers.append(Engine(*self._args))
+        except Exception:
+            for worker in self.workers:
+                worker.close()
+            raise
+        self._idle = [True] * slots
+
+    @property
+    def closed(self):
+        return self._closed
+
+    @property
+    def process(self):
+        return self.workers[0].process if self.workers else None
+
+    @property
+    def tiers(self):
+        return self.workers[0].tiers if self.workers else None
+
+    @property
+    def hwinfo(self):
+        return self.workers[0].hwinfo if self.workers else None
+
+    @property
+    def emap(self):
+        return self.workers[0].emap if self.workers else None
+
+    @property
+    def hits(self):
+        return self.workers[0].hits if self.workers else None
+
+    @property
+    def hits_seq(self):
+        return self.workers[0].hits_seq if self.workers else 0
+
+    def stderr_tail(self, limit=1500):
+        parts = [worker.stderr_tail(limit // max(1, len(self.workers)))
+                 for worker in self.workers]
+        return "\n".join(part for part in parts if part)[-limit:]
+
+    def _acquire(self, preferred):
+        with self._condition:
+            while True:
+                if self._closed:
+                    raise RuntimeError("engine pool is shutting down")
+                if self._idle[preferred]:
+                    self._idle[preferred] = False
+                    return preferred
+                for index, idle in enumerate(self._idle):
+                    if idle:
+                        self._idle[index] = False
+                        return index
+                self._condition.wait(timeout=1.0)
+
+    def _replace(self, index):
+        old = self.workers[index]
+        try:
+            old.close()
+        except Exception:
+            pass
+        try:
+            self.workers[index] = Engine(*self._args)
+        except Exception:
+            self.workers[index] = old
+            raise
+
+    def generate(self, prompt, max_tokens, temperature, top_p, on_text,
+                 cache_slot=0, cancelled=None, thinking_level=None):
+        if isinstance(cache_slot, bool) or not isinstance(cache_slot, int) \
+                or not 0 <= cache_slot < self.kv_slots:
+            raise APIError(400, "Invalid cache slot.", "cache_slot")
+        index = self._acquire(cache_slot)
+        worker = self.workers[index]
+        try:
+            gen_kwargs = {"on_cancel": worker.abort}
+            if thinking_level is not None:
+                gen_kwargs["thinking_level"] = thinking_level
+            return worker.generate(prompt, max_tokens, temperature, top_p,
+                                   on_text, 0, cancelled,
+                                   **gen_kwargs)
+        except ClientCancelled:
+            self._replace(index)
+            raise
+        except Exception:
+            if (worker.closed or worker.process.poll() is not None or
+                    worker.dispatcher_error is not None):
+                self._replace(index)
+            raise
+        finally:
+            with self._condition:
+                self._idle[index] = True
+                self._condition.notify_all()
+
+    def close(self):
+        with self._condition:
+            if self._closed:
+                return
+            self._closed = True
+            self._condition.notify_all()
+        for worker in self.workers:
+            try:
+                worker.close()
+            except Exception:
+                pass
 
 
 def model_object(model_id, created):
@@ -1753,14 +2369,20 @@ class ResponseCache:
         self.ttl_seconds = ttl_seconds
         self.cache = {}
 
-    def _make_key(self, prompt: str, temperature: float, top_p: float, model: str) -> str:
-        content = json.dumps({"p": prompt, "t": temperature, "top_p": top_p, "m": model}, sort_keys=True)
+    def _make_key(self, prompt: str, temperature: float, top_p: float, model: str,
+                  max_tokens=None, thinking_level=None, enable_thinking=False) -> str:
+        content = json.dumps({
+            "p": prompt, "t": temperature, "top_p": top_p,
+            "m": model, "n": max_tokens, "tl": thinking_level,
+            "et": bool(enable_thinking),
+        }, sort_keys=True)
         return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
-    def get(self, prompt: str, temperature: float, top_p: float, model: str):
+    def get(self, prompt: str, temperature: float, top_p: float, model: str,
+            max_tokens=None, thinking_level=None, enable_thinking=False):
         if temperature > 0.0:
             return None
-        key = self._make_key(prompt, temperature, top_p, model)
+        key = self._make_key(prompt, temperature, top_p, model, max_tokens, thinking_level, enable_thinking)
         if key in self.cache:
             entry, ts = self.cache[key]
             if time.time() - ts <= self.ttl_seconds:
@@ -1769,10 +2391,11 @@ class ResponseCache:
                 del self.cache[key]
         return None
 
-    def put(self, prompt: str, temperature: float, top_p: float, model: str, response_obj: dict):
+    def put(self, prompt: str, temperature: float, top_p: float, model: str,
+            response_obj: dict, max_tokens=None, thinking_level=None, enable_thinking=False):
         if temperature > 0.0:
             return
-        key = self._make_key(prompt, temperature, top_p, model)
+        key = self._make_key(prompt, temperature, top_p, model, max_tokens, thinking_level, enable_thinking)
         if len(self.cache) >= self.max_entries:
             oldest_key = min(self.cache.keys(), key=lambda k: self.cache[k][1])
             del self.cache[oldest_key]
@@ -1781,6 +2404,9 @@ class ResponseCache:
 
 class APIServer(ThreadingHTTPServer):
     daemon_threads = True
+    # socketserver's default backlog is 5: with 8 concurrent clients the extra
+    # connections are refused/reset before they reach a handler thread.
+    request_queue_size = 128
     SETTINGS_FILE = Path(__file__).resolve().parent.parent / ".qwanto_settings.json"
 
     def __init__(self, address, engine, model_id, api_key=None, max_tokens=1024,
@@ -1826,6 +2452,9 @@ class APIServer(ThreadingHTTPServer):
                 "ctx_size": getattr(self, "ctx_size", 16384),
                 "flash_attention": getattr(self, "flash_attention", True),
                 "kv_cache_quant": getattr(self, "kv_cache_quant", "q4_0"),
+                "runtime_backend": str(getattr(self, "runtime_config", {}).get("backend", "auto")),
+                "runtime_kv_cache_mode": str(getattr(self, "runtime_config", {}).get("kv_cache_mode", "auto")),
+                "prefill_batch": int(getattr(self, "runtime_config", {}).get("prefill_batch", 64)),
                 "speculative_decoding": getattr(self, "speculative_decoding", False),
                 "draft_model_path": getattr(self, "draft_model_path", ""),
             }
@@ -1855,6 +2484,7 @@ class APIServer(ThreadingHTTPServer):
             "kv_cache_transfer_ms", "kv_cache_append_count", "kv_cache_attention_reads",
             "quantization", "temperature", "top_p",
             "thinking_mode", "decode_function", "gpu_matmul_count",
+            "cuda_f32_gemv_count", "cuda_f32_router_gemv_count",
             "cpu_fallback_count", "gpu_kernel_launch_count", "gpu_projection_count",
             "gpu_upload_count", "gpu_upload_bytes", "gpu_resident_bytes",
             "unsupported_projection_count", "gpu_kernel_ms", "gpu_transfer_ms",
@@ -1924,13 +2554,16 @@ class APIServer(ThreadingHTTPServer):
                 "Qwanto Native supports only validated .qwn containers; external model backends are disabled."
             )
         if backend_type == "qwn":
-            candidate = Path(model_path)
+            candidate = Path(model_path).resolve()
             if candidate.suffix.lower() != ".qwn":
                 raise ValueError("Only validated .qwn containers can be activated by the native gateway.")
             try:
-                validate_qwn(candidate, include_hash=False)
+                validation = verify_qwn_integrity(candidate, record_on_first_pass=False)
             except Exception as exc:
                 raise ValueError(f"QWN validation failed: {exc}") from exc
+            verified_sha256 = validation.get("sha256")
+        else:
+            verified_sha256 = None
         if accel and any(key in accel for key in ("flash_attention", "kv_cache_quant", "speculative_decoding", "draft_model_path")):
             raise ValueError("The QWN runtime exposes only its typed runtime_config; legacy acceleration flags are unsupported.")
         # 1. Gracefully close/terminate active backend runtime process
@@ -1955,6 +2588,7 @@ class APIServer(ThreadingHTTPServer):
         self.model_path = model_path
         self.backend = backend_type
         self.model_id = os.path.basename(model_path.rstrip("/\\")) or model_path
+        self.chat_format = detect_chat_format(model_path) if backend_type == "qwn" else "glm"
         if ctx_size is not None:
             self.ctx_size = int(ctx_size)
         elif not hasattr(self, "ctx_size"):
@@ -1968,6 +2602,8 @@ class APIServer(ThreadingHTTPServer):
             })
         self.runtime_config["context_size"] = self.ctx_size
         self.runtime_config.setdefault("max_tokens", self.max_tokens)
+        if str(self.runtime_config.get("kv_cache_mode", "")) == "fp16":
+            self.kv_cache_quant = "fp16"
         if accel:
             if "flash_attention" in accel:
                 self.flash_attention = bool(accel["flash_attention"])
@@ -1983,8 +2619,13 @@ class APIServer(ThreadingHTTPServer):
             executable = _qwn_executable(self.engine_executable) if backend_type == "qwn" else self.engine_executable
             if backend_type == "qwn" and not Path(executable).exists():
                 raise RuntimeError("qwnrun is not built; run: make -C c qwnrun")
-            self.engine = Engine(executable, model_path, self.cap, self.max_tokens, self.env,
-                                 self.kv_slots, self.runtime_config, self.ctx_size)
+            pool_env = dict(self.env or os.environ)
+            if verified_sha256:
+                pool_env["QWANTO_VERIFY_SHA256"] = "1"
+                pool_env["QWANTO_EXPECTED_SHA256"] = verified_sha256
+            self.engine = EnginePool(executable, model_path, self.cap,
+                                     self.max_tokens, pool_env, self.kv_slots,
+                                     self.runtime_config, self.ctx_size)
             self.runtime_proc = self.engine
             self.active_backend = NativeBackend("native", self)
         else:
@@ -2209,6 +2850,9 @@ class APIHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         self.send_cors_headers()
         self.end_headers()
         self.wfile.write(data)
@@ -2511,6 +3155,24 @@ class APIHandler(BaseHTTPRequestHandler):
                 result = run_agent(request, history, executor)
                 self.send_json(200, result, request_id)
                 return
+            if path == "/v1/qwanto/intelligence/status":
+                mem, skills, fb, ev = _get_intelligence_subsystem()
+                stats = mem.get_stats() if mem else {}
+                skill_list = skills.list_skills() if skills else []
+                self.send_json(200, {
+                    "status": "ready" if mem else "unavailable",
+                    "memory": stats,
+                    "skills_count": len(skill_list),
+                    "skills": skill_list,
+                }, request_id)
+                return
+
+            if path == "/v1/qwanto/intelligence/skills":
+                _, skills, _, _ = _get_intelligence_subsystem()
+                skill_list = skills.list_skills() if skills else []
+                self.send_json(200, {"skills": skill_list}, request_id)
+                return
+
             if path == "/health":
                 payload = {
                     "status": "running" if self.server.model_path and self.server.active_backend else "model_required",
@@ -2688,6 +3350,98 @@ class APIHandler(BaseHTTPRequestHandler):
                 self.send_json(201, result, request_id)
                 return
 
+            if path == "/v1/qwanto/intelligence/memory/query":
+                mem, _, _, _ = _get_intelligence_subsystem()
+                if not mem:
+                    raise APIError(503, "Intelligence memory is unavailable.")
+                body = self.read_json()
+                q = body.get("query", "")
+                tier = body.get("tier")
+                limit = int(body.get("limit", 5))
+                items = mem.query(q, tier=tier, limit=limit)
+                self.send_json(200, {
+                    "query": q,
+                    "count": len(items),
+                    "items": [
+                        {
+                            "id": it.id,
+                            "tier": it.tier,
+                            "category": it.category,
+                            "content": it.content,
+                            "score": it.score,
+                            "metadata": it.metadata,
+                        }
+                        for it in items
+                    ]
+                }, request_id)
+                return
+
+            if path == "/v1/qwanto/intelligence/memory/add":
+                mem, _, _, _ = _get_intelligence_subsystem()
+                if not mem:
+                    raise APIError(503, "Intelligence memory is unavailable.")
+                body = self.read_json()
+                tier = body.get("tier", "knowledge")
+                content = body.get("content", "")
+                category = body.get("category", "general")
+                meta = body.get("metadata", {})
+                if tier == "knowledge":
+                    item_id = mem.add_knowledge(content, category=category, metadata=meta)
+                elif tier == "conversation":
+                    item_id = mem.add_conversation_turn(
+                        body.get("session_id", "default"),
+                        body.get("role", "user"),
+                        content,
+                        metadata=meta
+                    )
+                elif tier == "experience":
+                    item_id = mem.record_experience(
+                        body.get("query", ""),
+                        body.get("approach", ""),
+                        body.get("outcome", ""),
+                        body.get("lesson", ""),
+                        body.get("success", True),
+                        metadata=meta
+                    )
+                else:
+                    raise APIError(400, f"Unsupported memory tier: {tier}")
+                self.send_json(201, {"status": "created", "id": item_id, "tier": tier}, request_id)
+                return
+
+            if path == "/v1/qwanto/intelligence/feedback":
+                _, _, fb, _ = _get_intelligence_subsystem()
+                if not fb:
+                    raise APIError(503, "Feedback manager is unavailable.")
+                from intelligence.feedback import FeedbackSubmission
+                body = self.read_json()
+                sub = FeedbackSubmission(
+                    prompt=body.get("prompt", ""),
+                    response=body.get("response", ""),
+                    rating=int(body.get("rating", 0)),
+                    correction=body.get("correction"),
+                    category=body.get("category", "general"),
+                    session_id=body.get("session_id", "default"),
+                )
+                res = fb.process_feedback(sub)
+                self.send_json(200, res, request_id)
+                return
+
+            if path == "/v1/qwanto/intelligence/evaluate":
+                _, _, _, ev = _get_intelligence_subsystem()
+                if not ev:
+                    raise APIError(503, "Evaluator is unavailable.")
+                eng = self.server.engine
+                if not eng or not hasattr(eng, "generate"):
+                    raise APIError(503, "No active model engine loaded for evaluation. Load a model first.", code="no_model_loaded")
+                def runner(prompt_text):
+                    out = []
+                    eng.generate(prompt_text, 128, 0.0, 1.0, lambda c: out.append(c), 0, lambda: False)
+                    return "".join(out)
+                report = ev.evaluate(runner)
+                import dataclasses
+                self.send_json(200, dataclasses.asdict(report), request_id)
+                return
+
             if path == "/v1/agentic/task":
                 body = self.read_json()
                 if not isinstance(body, dict):
@@ -2696,11 +3450,22 @@ class APIHandler(BaseHTTPRequestHandler):
                 tools = body.get("tools", [])
                 max_workers = int(body.get("max_workers", 8))
                 use_cache = bool(body.get("use_cache", True))
-                thinking_level = body.get("thinking_level", "medium")
+                thinking_level = _parse_request_thinking_level({"thinking_level": body.get("thinking_level", "medium")}) or "medium"
                 session_id = body.get("session_id")
+                if not getattr(self.server, "model_path", None):
+                    raise APIError(
+                        503,
+                        "No active verified model is loaded. Load a verified .qwn model first.",
+                        "model_path",
+                        "model_not_loaded",
+                    )
+                try:
+                    model_target = Path(self.server.model_path).resolve()
+                    verify_qwn_integrity(model_target, record_on_first_pass=False)
+                except AcquisitionError as exc:
+                    raise APIError(400, f"Model integrity check failed: {exc}", "model_path", "invalid_model")
                 try:
                     from tools.qwn_agentic import OptimizedAgent
-                    model_target = self.server.model_path or (PROJECT_ROOT / "experiments" / "results" / "4B_hyper_vsq2.qwn")
                     agent = OptimizedAgent(model_path=model_target, max_workers=max_workers)
                     result = agent.process_task(
                         task_prompt=task_prompt,
@@ -2730,11 +3495,23 @@ class APIHandler(BaseHTTPRequestHandler):
                 task_type = body.get("task_type")
                 tools = body.get("tools")
                 max_tokens = int(body.get("max_tokens", 64))
-                thinking_level = body.get("thinking_level", "auto")
+                raw_thinking = body.get("thinking_level", "auto")
+                thinking_level = "auto" if raw_thinking == "auto" else (_parse_request_thinking_level({"thinking_level": raw_thinking}) or "none")
 
+                if not getattr(self.server, "model_path", None):
+                    raise APIError(
+                        503,
+                        "No active verified model is loaded. Load a verified .qwn model first.",
+                        "model_path",
+                        "model_not_loaded",
+                    )
+                try:
+                    model_target = Path(self.server.model_path).resolve()
+                    verify_qwn_integrity(model_target, record_on_first_pass=False)
+                except AcquisitionError as exc:
+                    raise APIError(400, f"Model integrity check failed: {exc}", "model_path", "invalid_model")
                 try:
                     from tools.qwanto_autopilot import QwantoAutoPilot
-                    model_target = self.server.model_path or (PROJECT_ROOT / "experiments" / "results" / "4B_hyper_vsq2.qwn")
                     pilot = QwantoAutoPilot(model_path=model_target, mode=mode)
                     resp = pilot.generate(
                         prompt=prompt,
@@ -2803,7 +3580,10 @@ class APIHandler(BaseHTTPRequestHandler):
                 ctx_size = body.get("ctx_size")
                 if not model_path:
                     raise APIError(400, "Missing model_path parameter.", "model_path")
-                p = Path(model_path)
+                p = Path(model_path).resolve()
+                server_model_dirs = [Path(self.server.model_path).resolve().parent] if getattr(self.server, "model_path", None) else []
+                if not _is_safe_path(p, allowed_dirs=_configured_model_dirs() + [PROJECT_ROOT, MODEL_ROOT] + server_model_dirs):
+                    raise APIError(403, "Model path is outside allowed directories.", "model_path")
                 if not p.exists():
                     raise APIError(404, f"Path does not exist: {model_path}", "model_path")
                 if not p.is_file() or p.suffix.lower() != ".qwn":
@@ -2823,10 +3603,17 @@ class APIHandler(BaseHTTPRequestHandler):
                     runtime_config["backend"] = body["runtime_backend"]
                 runtime_config.setdefault("context_size", ctx_size or 4096)
                 runtime_config.setdefault("max_tokens", body.get("max_tokens", self.server.max_tokens))
+                default_threads = _default_runtime_threads()
+                if default_threads is not None:
+                    runtime_config.setdefault("threads", default_threads)
                 if runtime_config.get("backend", "auto") not in ("cpu", "cuda", "auto"):
                     raise APIError(400, "runtime_config.backend must be cpu, cuda, or auto.", "runtime_config.backend")
                 for key in ("gpu_device", "threads", "seed", "gpu_memory_budget_mb"):
-                    if key in runtime_config and (isinstance(runtime_config[key], bool) or int(runtime_config[key]) < 0):
+                    if (
+                        key in runtime_config
+                        and runtime_config[key] is not None
+                        and (isinstance(runtime_config[key], bool) or int(runtime_config[key]) < 0)
+                    ):
                         raise APIError(400, f"runtime_config.{key} must be non-negative.", f"runtime_config.{key}")
                 if "gpu_memory_budget_mb" in runtime_config and int(runtime_config["gpu_memory_budget_mb"]) == 0:
                     raise APIError(400, "runtime_config.gpu_memory_budget_mb must be positive when provided.", "runtime_config.gpu_memory_budget_mb")
@@ -2841,6 +3628,14 @@ class APIHandler(BaseHTTPRequestHandler):
                         "kv_cache_mode must be fp16, q8, turboquant-q4, turboquant-paper, or auto.",
                         "runtime_config.kv_cache_mode",
                     )
+                if "prefill_batch" in runtime_config:
+                    pb = runtime_config["prefill_batch"]
+                    if isinstance(pb, bool) or not isinstance(pb, int) or pb < 0 or pb > 128:
+                        raise APIError(
+                            400,
+                            "runtime_config.prefill_batch must be an integer in 0..128.",
+                            "runtime_config.prefill_batch",
+                        )
                 if runtime_config.get("quantization", "auto") not in ("auto", "q4_0", "hyper_vsq2", "fp16", "fp32"):
                     raise APIError(400, "Unsupported native quantization selection.", "runtime_config.quantization")
                 if runtime_config.get("kernel", "auto") not in ("auto", "scalar", "avx2", "vnni"):
@@ -2850,10 +3645,24 @@ class APIHandler(BaseHTTPRequestHandler):
                 if runtime_config.get("fused_kernel"):
                     raise APIError(400, "Fused kernel execution is not implemented by qwnrun.", "runtime_config.fused_kernel")
                 try:
-                    validate_qwn(p, include_hash=False)
+                    if body.get("register"):
+                        validation = register_verified_qwn(
+                            p,
+                            expected_sha256=body.get("expected_sha256") or body.get("sha256"),
+                        )
+                    else:
+                        validation = verify_qwn_integrity(
+                            p,
+                            expected_sha256=body.get("expected_sha256") or body.get("sha256"),
+                            record_on_first_pass=False,
+                        )
                 except Exception as exc:
-                    raise APIError(400, f"QWN validation failed: {exc}", "model_path", "invalid_model")
-                fit = _describe_qwn(p).get("hardware_fit", {})
+                    raise APIError(400, f"QWN integrity validation failed: {exc}", "model_path", "invalid_model")
+                fit = _qwn_hardware_fit(
+                    p.stat().st_size,
+                    validation.get("info", {}),
+                    int(runtime_config["context_size"]),
+                )
                 if fit.get("status") != "fit":
                     raise APIError(409, f"Model hardware-fit check failed: {fit.get('reason', 'Unavailable')}", "model_path", "hardware_fit_failed")
                 qwn_exe = _qwn_executable(self.server.engine_executable)
@@ -3170,7 +3979,11 @@ class APIHandler(BaseHTTPRequestHandler):
                     return
 
                 try:
-                    validation = validate_qwn(target, include_hash=True)
+                    validation = verify_qwn_integrity(
+                        target,
+                        expected_sha256=body.get("expected_sha256") or body.get("sha256"),
+                        record_on_first_pass=False,
+                    )
                     info = validation.get("info", {})
                     tensors = info.get("tensors", [])
                     tail_offset = info.get("tail_offset", 0)
@@ -3284,19 +4097,26 @@ class APIHandler(BaseHTTPRequestHandler):
                  not 0 <= cache_slot < self.server.kv_slots)):
             raise APIError(400, f"`cache_slot` must be an integer between 0 and {self.server.kv_slots - 1}.",
                            "cache_slot")
-        thinking_val = body.get("thinking_level") or body.get("thinking")
-        if isinstance(thinking_val, dict):
-            thinking_val = thinking_val.get("level") or thinking_val.get("type")
-        if thinking_val is not None:
-            thinking_str = str(thinking_val).lower().strip()
-            if thinking_str not in ("low", "medium", "high", "fast", "deep", "cot", "0", "1", "2", "enabled", "disabled"):
-                raise APIError(400, "`thinking_level` must be one of: low, medium, high", "thinking_level")
-            if thinking_str in ("low", "fast", "0"):
-                os.environ["QWN_THINKING_LEVEL"] = "low"
-            elif thinking_str in ("high", "deep", "cot", "2", "enabled"):
-                os.environ["QWN_THINKING_LEVEL"] = "high"
+        thinking_level = _parse_request_thinking_level(body)
+        effort = body.get("reasoning_effort")
+        if effort in ("low", "minimal"):
+            raise APIError(
+                400,
+                f"`reasoning_effort={effort}` is disabled: use none, medium, high, or xhigh",
+                "reasoning_effort",
+                "unsupported_value",
+            )
+        enable_thinking_req = body.get("enable_thinking", effort not in (None, "none"))
+        if chat and thinking_level is None:
+            if effort in ("high", "xhigh"):
+                thinking_level = "high"
+            elif effort == "medium":
+                thinking_level = "medium"
+            elif enable_thinking_req:
+                thinking_level = "high"
             else:
-                os.environ["QWN_THINKING_LEVEL"] = "medium"
+                thinking_level = "none"
+        initial_thinking = bool(chat and (prompt.endswith("<think>") or prompt.endswith("<think>\n")))
         stream = body.get("stream", False)
         if not isinstance(stream, bool):
             raise APIError(400, "`stream` must be a boolean.", "stream")
@@ -3310,7 +4130,10 @@ class APIHandler(BaseHTTPRequestHandler):
         created = int(time.time())
 
         if not stream and hasattr(self.server, "response_cache"):
-            cached_resp = self.server.response_cache.get(prompt, temperature, top_p, self.server.model_id)
+            cached_resp = self.server.response_cache.get(
+                prompt, temperature, top_p, self.server.model_id, maximum,
+                thinking_level=thinking_level, enable_thinking=bool(enable_thinking_req),
+            )
             if cached_resp:
                 self.send_json(200, cached_resp, request_id, {"x-qwanto-cache-hit": "true"})
                 return
@@ -3334,25 +4157,35 @@ class APIHandler(BaseHTTPRequestHandler):
 
                 stats = self.server.engine.generate(
                     prompt, maximum, temperature, top_p, emit_nonstream, cache_slot,
-                    self.client_disconnected)
+                    self.client_disconnected, thinking_level=thinking_level)
                 self.server.record_native_request(request_id, stats, generation_started, first_data_time[0])
                 text = "".join(output)
                 length_finish = "length" if stats["length_limited"] else "stop"
-                if chat and tools:
-                    content, calls = parse_tool_calls(text, tools)
-                    message = {"role": "assistant", "content": content or None, "refusal": None}
+                if chat:
+                    content, reasoning, calls = parse_chat_output(
+                        text, tools=tools, initial_thinking=initial_thinking,
+                    )
+                    message = {
+                        "role": "assistant",
+                        "content": (content or None) if calls else content,
+                        "refusal": None,
+                    }
+                    if reasoning:
+                        message["reasoning_content"] = reasoning
                     if calls:
                         message["tool_calls"] = calls
                     finish = "tool_calls" if calls else length_finish
                     choice = {"index": 0, "message": message, "logprobs": None, "finish_reason": finish}
                 else:
-                    choice = ({"index": 0, "message": {"role": "assistant", "content": text,
-                               "refusal": None}, "logprobs": None, "finish_reason": length_finish} if chat else
-                              {"index": 0, "text": text, "logprobs": None, "finish_reason": length_finish})
+                    choice = {"index": 0, "text": text, "logprobs": None, "finish_reason": length_finish}
                 payload = {"id": completion_id, "object": object_name, "created": created,
                            "model": self.server.model_id, "choices": [choice], "usage": self.usage(stats)}
                 if hasattr(self.server, "response_cache"):
-                    self.server.response_cache.put(prompt, temperature, top_p, self.server.model_id, payload)
+                    self.server.response_cache.put(
+                        prompt, temperature, top_p, self.server.model_id, payload, maximum,
+                        thinking_level=thinking_level, enable_thinking=bool(enable_thinking_req),
+                    )
+
                 self.send_json(200, payload, request_id, queue_headers)
                 return
 
@@ -3361,6 +4194,9 @@ class APIHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("X-Accel-Buffering", "no")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
             self.send_header("x-request-id", request_id)
             for name, value in queue_headers.items(): self.send_header(name, value)
             self.send_cors_headers()
@@ -3417,49 +4253,47 @@ class APIHandler(BaseHTTPRequestHandler):
 
             ka_thread = threading.Thread(target=_keepalive, daemon=True)
             ka_thread.start()
-            if chat and tools:
-                # Suppress tool-call markers from the streamed content and parse the authoritative
-                # calls from the FULL reply after generation. Hold back a marker-length tail so a
-                # <tool_call> split across engine chunks is still caught.
-                parser = StreamParser(_tool_param_types(tools))
-                
-                # Metrics
+            if chat:
+                parser = StreamParser(
+                    _tool_param_types(tools),
+                    enable_tools=bool(tools),
+                    initial_thinking=initial_thinking,
+                )
+
                 first_token_time = [None]
                 first_content_time = [None]
                 first_tool_time = [None]
                 total_bytes = [0]
                 backpressure_time = [0.0]
-                
-                def emit_tools(chunk):
+
+                def emit_chat_stream(chunk):
                     if dbg_echo:
                         sys.stderr.write(chunk); sys.stderr.flush()
 
                     observe_engine_data(chunk)
-                        
+
                     now = time.time()
                     if first_token_time[0] is None:
                         first_token_time[0] = now
-                        
+
                     deltas = parser.add_chunk(chunk)
                     for delta in deltas:
                         if "content" in delta and first_content_time[0] is None and delta["content"]:
                             first_content_time[0] = time.time()
                         if "tool_calls" in delta and first_tool_time[0] is None:
                             first_tool_time[0] = time.time()
-                            
-                        # Format delta for event
+
                         choice = {"index": 0, "delta": delta, "logprobs": None, "finish_reason": None}
-                        
-                        # We hook into event directly to track bytes/backpressure
                         event_body = {"id": completion_id, "object": stream_object, "created": created,
                                       "model": self.server.model_id, "choices": [choice]}
                         data = json.dumps(event_body, ensure_ascii=False, separators=(",", ":"))
                         payload = f"data: {data}\n\n".encode()
                         total_bytes[0] += len(payload)
-                        
+
                         nonlocal connected
-                        if not connected: return
-                        
+                        if not connected:
+                            return
+
                         with ka_lock:
                             try:
                                 t0 = time.time()
@@ -3469,12 +4303,11 @@ class APIHandler(BaseHTTPRequestHandler):
                                 last_write[0] = time.time()
                             except OSError:
                                 connected = False
-                
+
                 stats = self.server.engine.generate(
-                    prompt, maximum, temperature, top_p, emit_tools, cache_slot,
-                    lambda: not connected)
-                
-                # Finalize parser
+                    prompt, maximum, temperature, top_p, emit_chat_stream, cache_slot,
+                    lambda: not connected, thinking_level=thinking_level)
+
                 final_deltas = parser.finalize()
                 for delta in final_deltas:
                     choice = {"index": 0, "delta": delta, "logprobs": None, "finish_reason": None}
@@ -3493,7 +4326,7 @@ class APIHandler(BaseHTTPRequestHandler):
                                 last_write[0] = time.time()
                             except OSError:
                                 connected = False
-                
+
                 if dbg >= 1:
                     sys.stderr.write(f"\n[metrics] Stream: {total_bytes[0]} bytes, "
                                      f"TTFT: {(first_token_time[0] or time.time()) - created:.3f}s, "
@@ -3501,8 +4334,8 @@ class APIHandler(BaseHTTPRequestHandler):
                                      f"FirstTool: {(first_tool_time[0] or time.time()) - created:.3f}s, "
                                      f"Backpressure: {backpressure_time[0]:.3f}s\n")
                     sys.stderr.flush()
-                    
-                finish = "tool_calls" if parser.tc_index > 0 else ("length" if stats["length_limited"] else "stop")
+
+                finish = "tool_calls" if (tools and parser.tc_index > 0) else ("length" if stats["length_limited"] else "stop")
             else:
                 def emit_plain(chunk):
                     if dbg_echo:
@@ -3511,7 +4344,7 @@ class APIHandler(BaseHTTPRequestHandler):
                     emit(chunk)
                 stats = self.server.engine.generate(
                     prompt, maximum, temperature, top_p, emit_plain, cache_slot,
-                    lambda: not connected)
+                    lambda: not connected, thinking_level=thinking_level)
                 finish = "length" if stats["length_limited"] else "stop"
             self.server.record_native_request(request_id, stats, generation_started, first_data_time[0])
             ka_stop.set()                          # generation done: stop the keepalive pump
@@ -3548,23 +4381,81 @@ class APIHandler(BaseHTTPRequestHandler):
                 "total_tokens": prompt + completion}
 
     def chat_completion(self, body, request_id):
+        req_thinking_level = _parse_request_thinking_level(body)
         reasoning_effort = body.get("reasoning_effort")
-        efforts = (None, "none", "minimal", "low", "medium", "high", "xhigh")
+        if reasoning_effort in ("low", "minimal"):
+            raise APIError(
+                400,
+                f"`reasoning_effort={reasoning_effort}` is disabled: use none, medium, high, or xhigh.",
+                "reasoning_effort",
+                "unsupported_value",
+            )
+        efforts = (None, "none", "medium", "high", "xhigh")
         if reasoning_effort not in efforts:
-            raise APIError(400, "`reasoning_effort` must be none, minimal, low, medium, high, or xhigh.",
-                           "reasoning_effort")
-        # QWANTO_THINK=1 makes thinking the default when the client sends NEITHER reasoning_effort
-        # nor enable_thinking (a global switch, like the old server's --think). An explicit
-        # client value always wins. Default off => exact OpenAI-standard behavior.
+            raise APIError(400, "`reasoning_effort` must be none, medium, high, or xhigh.",
+                           "reasoning_effort", "unsupported_value")
         if (reasoning_effort is None and "enable_thinking" not in body
+                and req_thinking_level is None
                 and os.environ.get("QWANTO_THINK", "0") == "1"):
             reasoning_effort = "high"
-        enable_thinking = body.get("enable_thinking", reasoning_effort not in (None, "none"))
+        if "enable_thinking" in body:
+            enable_thinking = body.get("enable_thinking")
+        elif reasoning_effort is not None:
+            enable_thinking = reasoning_effort != "none"
+        elif req_thinking_level == "none":
+            enable_thinking = False
+        else:
+            enable_thinking = False
         if not isinstance(enable_thinking, bool):
             raise APIError(400, "`enable_thinking` must be a boolean.", "enable_thinking")
         tools = body.get("tools") or body.get("functions") or None
-        prompt = render_chat(body.get("messages"), enable_thinking, reasoning_effort, tools,
-                             body.get("tool_choice"))
+        # Autonomous Intelligence Augmentation (Skills routing & Memory RAG)
+        messages = list(body.get("messages") or [])
+        use_intelligence = body.get("intelligence", os.environ.get("QWANTO_INTELLIGENCE", "0") == "1")
+        if use_intelligence and messages:
+            last_user_msg = next((m.get("content") for m in reversed(messages) if m.get("role") == "user" and isinstance(m.get("content"), str)), None)
+            if last_user_msg:
+                try:
+                    mem, skills, _, _ = _get_intelligence_subsystem()
+                    augmented_context_parts = []
+                    matched_skill = skills.route_skill(last_user_msg) if skills else None
+                    if matched_skill:
+                        augmented_context_parts.append(
+                            f"[Skill: {matched_skill.name} (v{matched_skill.version})]\nInstructions: {matched_skill.instructions}"
+                        )
+                    if mem:
+                        rag_items = mem.query(last_user_msg, tier="knowledge", limit=3)
+                        if rag_items:
+                            rag_text = "\n".join(f"- {item.content}" for item in rag_items)
+                            augmented_context_parts.append(f"[Verified Knowledge Context]\n{rag_text}")
+                        exp_items = mem.query(last_user_msg, tier="experience", limit=2)
+                        if exp_items:
+                            exp_text = "\n".join(f"- Lesson: {item.content}" for item in exp_items)
+                            augmented_context_parts.append(f"[Past Lessons & Corrections]\n{exp_text}")
+                    if augmented_context_parts:
+                        system_prefix = "\n\n".join(augmented_context_parts)
+                        has_system = False
+                        new_messages = []
+                        for msg in messages:
+                            if msg.get("role") == "system" and not has_system:
+                                new_messages.append({
+                                    "role": "system",
+                                    "content": f"{system_prefix}\n\n{msg.get('content', '')}".strip()
+                                })
+                                has_system = True
+                            else:
+                                new_messages.append(dict(msg))
+                        if not has_system:
+                            new_messages.insert(0, {
+                                "role": "system",
+                                "content": system_prefix
+                            })
+                        messages = new_messages
+                except Exception:
+                    pass
+        prompt = render_chat(messages, enable_thinking, reasoning_effort, tools,
+                             body.get("tool_choice"),
+                             getattr(self.server, "chat_format", "glm"))
         self.generation(body, prompt, request_id, True)
 
     def completion(self, body, request_id):
@@ -3574,6 +4465,42 @@ class APIHandler(BaseHTTPRequestHandler):
         if not prompt:
             raise APIError(400, "`prompt` must not be empty.", "prompt")
         self.generation(body, prompt, request_id, False)
+
+
+def detect_chat_format(model_path):
+    """Read the native container config and tokenizer markers; never infer from filename."""
+    if not model_path or not str(model_path).lower().endswith(".qwn"):
+        return "glm"
+    try:
+        import sys as _sys
+        tools_dir = str(HERE / "tools")
+        if tools_dir not in _sys.path:
+            _sys.path.insert(0, tools_dir)
+        from qwn_loader import QwnModel
+        with QwnModel.open(model_path) as native:
+            config = native.config if isinstance(native.config, dict) else {}
+            arch = str(config.get("architecture") or "").lower()
+            added_contents = set()
+            tok_desc = next((t for t in native.tensors if t.name == "__qwn.tokenizer"), None)
+            if tok_desc is not None:
+                try:
+                    tok_doc = json.loads(tok_desc.bytes().rstrip(b"\x00").decode("utf-8", "replace"))
+                    for tok in (tok_doc.get("added_tokens") or []):
+                        if isinstance(tok, dict) and isinstance(tok.get("content"), str):
+                            added_contents.add(tok["content"])
+                except Exception:
+                    pass
+            if int(config.get("is_qwen35", 0)) == 1 or arch == "qwen35":
+                return "qwen35"
+            if "granite" in arch or "<|start_of_role|>" in added_contents:
+                return "granite"
+            if "glm" in arch or "[gMASK]" in added_contents or "<sop>" in added_contents:
+                return "glm"
+            if "<|im_start|>" in added_contents or "qwen" in arch or "smollm" in arch or arch == "dense_llama_qwen_mistral":
+                return "chatml"
+    except Exception as error:
+        print(f"[gateway] Could not detect chat template: {error}", file=sys.stderr)
+    return "glm"
 
 
 def serve(model, host="127.0.0.1", port=8000, model_id=None, api_key=None,
@@ -3663,16 +4590,23 @@ def serve(model, host="127.0.0.1", port=8000, model_id=None, api_key=None,
     if server.draft_model_path:
         raise RuntimeError("qwnrun native MTP speculative decoding does not accept a separate draft model.")
     server.runtime_config = {
-        "backend": str(settings.get("runtime_backend", "auto")),
+        "backend": str(settings.get(
+            "runtime_backend", os.environ.get("QWANTO_RUNTIME_BACKEND", "auto"))),
         "context_size": int(server.ctx_size),
         "max_tokens": int(max_tokens),
         "speculative_decoding": server.speculative_decoding,
     }
+    kv_mode = settings.get("runtime_kv_cache_mode")
+    if kv_mode:
+        server.runtime_config["kv_cache_mode"] = str(kv_mode)
+    if settings.get("prefill_batch") is not None:
+        server.runtime_config["prefill_batch"] = int(settings["prefill_batch"])
     
     server.engine_executable = engine
     server.env = env
     server.cap = cap
     server.model_path = model
+    server.chat_format = detect_chat_format(model)
     if model:
         server.model_id = os.path.basename(model.rstrip("/\\")) or model
     
@@ -3685,8 +4619,13 @@ def serve(model, host="127.0.0.1", port=8000, model_id=None, api_key=None,
             executable = _qwn_executable(engine)
             if not Path(executable).exists():
                 raise RuntimeError("qwnrun is not built; run: make -C c qwnrun")
-            runtime = Engine(executable, model, cap, max_tokens, env, kv_slots,
-                              server.runtime_config, server.ctx_size)
+            validation = verify_qwn_integrity(Path(model), record_on_first_pass=False)
+            pool_env = dict(env or os.environ)
+            if validation.get("sha256"):
+                pool_env["QWANTO_VERIFY_SHA256"] = "1"
+                pool_env["QWANTO_EXPECTED_SHA256"] = validation["sha256"]
+            runtime = EnginePool(executable, model, cap, max_tokens, pool_env,
+                                 kv_slots, server.runtime_config, server.ctx_size)
             server.engine = runtime
             server.active_backend = NativeBackend("native", server)
                     

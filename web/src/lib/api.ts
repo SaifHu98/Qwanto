@@ -255,7 +255,7 @@ export interface DiscoveredModel {
   compatibility_state?: string
   qwn_validation?: { status: string; reason?: string }
   supported_by_qwnrun?: boolean
-  hardware_fit?: { status: string; reason?: string; available_ram_bytes?: number; available_disk_bytes?: number }
+  hardware_fit?: { status: string; reason?: string; available_ram_bytes?: number; available_disk_bytes?: number; model_context_size?: number; evaluated_context_size?: number; estimated_kv_cache_bytes?: number; required_ram_bytes?: number }
   quantization?: string
   n_tensors?: number | null
   arch_dims?: number[] | null
@@ -855,6 +855,10 @@ export interface QwnVerificationReport {
   hardware_fit?: {
     status: string
     reason?: string
+    model_context_size?: number
+    evaluated_context_size?: number
+    estimated_kv_cache_bytes?: number
+    required_ram_bytes?: number
   }
 }
 

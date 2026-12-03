@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 460" width="1120" height="460" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+  <rect width="1120" height="460" rx="16" fill="#0b1017"/>
+  <rect x="1" y="1" width="1118" height="458" rx="15" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+
+  <text x="40" y="42" fill="#f8fafc" font-size="20" font-weight="700">Validated .qwn Binary Layout &amp; Tiered Residency</text>
+  <text x="40" y="64" fill="#94a3b8" font-size="12.5">Deterministic 4 KiB alignment enables zero-copy NVMe mmap, PrefetchVirtualMemory / madvise, and direct CUDA staging</text>
+
+  <!-- .qwn Container Layout Bar -->
+  <text x="40" y="102" fill="#64748b" font-size="11" font-weight="700" letter-spacing="1.2">.QWN CONTAINER FILE INVARIANTS</text>
+  <rect x="40" y="114" width="190" height="74" rx="8" fill="#172554" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="135" y="142" text-anchor="middle" fill="#eff6ff" font-size="13" font-weight="700">4,096 B Header</text>
+  <text x="135" y="160" text-anchor="middle" fill="#93c5fd" font-size="11">Magic + Dims + 29 Inline Descs</text>
+  <text x="135" y="176" text-anchor="middle" fill="#60a5fa" font-size="10.5">Offset 0x0000</text>
+
+  <rect x="242" y="114" width="460" height="74" rx="8" fill="#132a24" stroke="#14b8a6" stroke-width="1.5"/>
+  <text x="472" y="142" text-anchor="middle" fill="#f0fdfa" font-size="13" font-weight="700">4 KiB-Aligned Tensor Payloads (64-Byte Padded Rows)</text>
+  <text x="472" y="160" text-anchor="middle" fill="#99f6e4" font-size="11">Q8_0 (34 B/32w) · HyperVSQ-2 (74 B/256w) · Q4_0 · F32/F16/BF16 · Embedded __qwn.config &amp; tokenizer</text>
+  <text x="472" y="176" text-anchor="middle" fill="#5eead4" font-size="10.5">Bounds-checked before memory access</text>
+
+  <rect x="714" y="114" width="210" height="74" rx="8" fill="#1e293b" stroke="#64748b" stroke-width="1.5"/>
+  <text x="819" y="142" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">Overflow Descriptors</text>
+  <text x="819" y="160" text-anchor="middle" fill="#cbd5e1" font-size="11">136 B QwnTensorEntry records</text>
+  <text x="819" y="176" text-anchor="middle" fill="#94a3b8" font-size="10.5">Validated at model open</text>
+
+  <rect x="936" y="114" width="144" height="74" rx="8" fill="#2e1065" stroke="#a855f7" stroke-width="1.5"/>
+  <text x="1008" y="142" text-anchor="middle" fill="#faf5ff" font-size="13" font-weight="700">Tail Index</text>
+  <text x="1008" y="160" text-anchor="middle" fill="#e9d5ff" font-size="11">32 B Tail + 8 B Offset</text>
+  <text x="1008" y="176" text-anchor="middle" fill="#c084fc" font-size="10.5">EOF[-8:] verified</text>
+
+  <!-- Memory Tiers -->
+  <text x="40" y="226" fill="#64748b" font-size="11" font-weight="700" letter-spacing="1.2">TIERED MEMORY HIERARCHY (VRAM → RAM → NVMe)</text>
+
+  <rect x="40" y="240" width="326" height="176" rx="10" fill="#11241f" stroke="#10b981" stroke-width="1.5"/>
+  <text x="60" y="268" fill="#34d399" font-size="15" font-weight="700">Tier 1: GPU VRAM (Resident)</text>
+  <text x="60" y="292" fill="#d1fae5" font-size="12">• Dense + GDN weights uploaded once</text>
+  <text x="60" y="314" fill="#d1fae5" font-size="12">• FP16 KV cache &amp; GDN recurrent state</text>
+  <text x="60" y="336" fill="#d1fae5" font-size="12">• MoE hot router + expert cache slots</text>
+  <text x="60" y="362" fill="#6ee7b7" font-size="11.5" font-weight="600">Decode sync: 4 bytes (1 token ID) / step</text>
+  <text x="60" y="384" fill="#94a3b8" font-size="11">Prefill &amp; decode run async on 1 CUDA stream</text>
+
+  <rect x="397" y="240" width="326" height="176" rx="10" fill="#132033" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="417" y="268" fill="#38bdf8" font-size="15" font-weight="700">Tier 2: Host RAM Cache + SIMD</text>
+  <text x="417" y="292" fill="#e0f2fe" font-size="12">• Decoded F32 norms / biases / GDN vectors</text>
+  <text x="417" y="314" fill="#e0f2fe" font-size="12">• AVX2 FP32-act &amp; opt-in AVX-VNNI INT8</text>
+  <text x="417" y="336" fill="#e0f2fe" font-size="12">• Hot MoE LRU slots capped by --ram GB</text>
+  <text x="417" y="362" fill="#7dd3fc" font-size="11.5" font-weight="600">Two-stage residual quant preserves parity</text>
+  <text x="417" y="384" fill="#94a3b8" font-size="11">OpenMP parallel matvec across physical cores</text>
+
+  <rect x="754" y="240" width="326" height="176" rx="10" fill="#1e1b2e" stroke="#8b5cf6" stroke-width="1.5"/>
+  <text x="774" y="268" fill="#a78bfa" font-size="15" font-weight="700">Tier 3: NVMe mmap + Prefetch</text>
+  <text x="774" y="292" fill="#ede9fe" font-size="12">• Full-file SHA-256 verified before serving</text>
+  <text x="774" y="314" fill="#ede9fe" font-size="12">• Layer-ahead OS prefetch (madvise / Win32)</text>
+  <text x="774" y="336" fill="#ede9fe" font-size="12">• Cold MoE experts streamed on cache miss</text>
+  <text x="774" y="362" fill="#c4b5fd" font-size="11.5" font-weight="600">Enables >RAM models (744B MoE design)</text>
+  <text x="774" y="384" fill="#94a3b8" font-size="11">Zero duplicate file copies during load</text>
+</svg>

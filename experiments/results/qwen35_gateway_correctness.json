@@ -1,0 +1,109 @@
+[
+  {
+    "case": "completion-ar",
+    "request": {
+      "model": "q35_4b_hf_q8_0_fixed.qwn",
+      "prompt": "ما هي عاصمة فرنسا؟",
+      "max_tokens": 24,
+      "temperature": 0,
+      "top_p": 1
+    },
+    "response": {
+      "id": "cmpl-848af20e6ac74c7bb266946b5e6d8819",
+      "object": "text_completion",
+      "created": 1795176251,
+      "model": "q35_4b_hf_q8_0_fixed.qwn",
+      "choices": [
+        {
+          "index": 0,
+          "text": "\nعاصمة فرنسا هي باريس (Paris)، وهي أكبر مدينة في فرنسا، وتقع في شمال غرب البلاد. تُعد",
+          "logprobs": null,
+          "finish_reason": "length"
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 6,
+        "completion_tokens": 24,
+        "total_tokens": 30
+      }
+    }
+  },
+  {
+    "case": "chat-ar",
+    "request": {
+      "model": "q35_4b_hf_q8_0_fixed.qwn",
+      "messages": [
+        {
+          "role": "user",
+          "content": "ما هي عاصمة فرنسا؟"
+        }
+      ],
+      "max_tokens": 32,
+      "temperature": 0,
+      "top_p": 1,
+      "enable_thinking": false
+    },
+    "response": {
+      "id": "chatcmpl-ddedddc331874d73b20af41dd686b632",
+      "object": "chat.completion",
+      "created": 1795176258,
+      "model": "q35_4b_hf_q8_0_fixed.qwn",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "عاصمة فرنسا هي **باريس** (Paris).",
+            "refusal": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop"
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 18,
+        "completion_tokens": 11,
+        "total_tokens": 29
+      }
+    }
+  },
+  {
+    "case": "chat-en",
+    "request": {
+      "model": "q35_4b_hf_q8_0_fixed.qwn",
+      "messages": [
+        {
+          "role": "user",
+          "content": "What is the capital of France?"
+        }
+      ],
+      "max_tokens": 32,
+      "temperature": 0,
+      "top_p": 1,
+      "enable_thinking": false
+    },
+    "response": {
+      "id": "chatcmpl-5edccd7995ad48c485e0e1491c34e681",
+      "object": "chat.completion",
+      "created": 1795176262,
+      "model": "q35_4b_hf_q8_0_fixed.qwn",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "The capital of France is **Paris**.",
+            "refusal": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop"
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 19,
+        "completion_tokens": 8,
+        "total_tokens": 27
+      }
+    }
+  }
+]

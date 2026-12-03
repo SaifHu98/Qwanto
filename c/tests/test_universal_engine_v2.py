@@ -228,6 +228,23 @@ class ArchRegistryTests(unittest.TestCase):
         self.assertTrue(any("SSM" in c or "FP16" in c
                             for c in conf.hard_constraints))
 
+    def test_qwen35_selects_hybrid(self):
+        meta = {"architectures": ["Qwen3_5ForConditionalGeneration"],
+                "model_type": "qwen3_5",
+                "hidden_size": 2560, "num_hidden_layers": 32,
+                "num_attention_heads": 16, "num_key_value_heads": 4,
+                "head_dim": 256, "vocab_size": 248320}
+        tensors = [
+            _node("model.layers.0.linear_attn.in_proj_qkv.weight", [2560, 8192]),
+            _node("model.layers.0.linear_attn.out_proj.weight", [4096, 2560]),
+            _node("model.layers.3.self_attn.q_proj.weight", [2560, 8192]),
+            _node("model.layers.3.mlp.gate_proj.weight", [2560, 9216]),
+        ]
+        adapter, conf = self.registry.select(meta, tensors)
+        self.assertEqual(adapter.name, "hybrid_ssm")
+        self.assertGreaterEqual(conf.score, 0.90)
+        self.assertTrue(any("qwen3_5" in e for e in conf.evidence))
+
     def test_unknown_is_last_resort_even_if_high_priority(self):
         class AlwaysWins(UnknownAdapter):
             name = "always"

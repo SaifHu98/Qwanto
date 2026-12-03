@@ -12,6 +12,14 @@ if %ERRORLEVEL% NEQ 0 (
 
 where cl.exe >nul 2>&1
 if %ERRORLEVEL% NEQ 0 (
+  if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" (
+    for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do (
+      if exist "%%I\VC\Auxiliary\Build\vcvars64.bat" (
+        call "%%I\VC\Auxiliary\Build\vcvars64.bat" >nul
+        goto :found_vcvars
+      )
+    )
+  )
   for %%E in (Community Professional Enterprise BuildTools) do (
     if exist "%ProgramFiles%\Microsoft Visual Studio\2022\%%E\VC\Auxiliary\Build\vcvars64.bat" (
       call "%ProgramFiles%\Microsoft Visual Studio\2022\%%E\VC\Auxiliary\Build\vcvars64.bat" >nul

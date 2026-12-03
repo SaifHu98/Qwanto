@@ -133,7 +133,7 @@ Same as Phase 1, plus:
 
 **Why third.** This is the wall: Qwen-3.5 hybrid attention/MLP + MTP
 prediction heads (the `DeepSeek-V4-Pro-Qwen3.5-4B-MTP` model in
-`D:\EcoUni\qwanto\models\`), and MoE architectures in general
+`models\`), and MoE architectures in general
 (Mixtral, DeepSeek-MoE). The current converter has **no reference
 oracle** for either.
 

@@ -20,7 +20,7 @@ ROOT_DIR = C_DIR.parent
 
 
 class ThinkingLevel(str, enum.Enum):
-    LOW = "low"
+    NONE = "none"
     MEDIUM = "medium"
     HIGH = "high"
 
@@ -30,12 +30,21 @@ class ThinkingLevel(str, enum.Enum):
             return cls.MEDIUM
         if isinstance(val, ThinkingLevel):
             return val
+        if isinstance(val, bool):
+            return cls.HIGH if val else cls.NONE
         s = str(val).lower().strip()
         if s in ("low", "fast", "0"):
-            return cls.LOW
+            raise ValueError(
+                "thinking_level=low is disabled: partial-layer truncation is unsupported; "
+                "use none, medium, or high."
+            )
+        if s in ("none", "off", "disabled", "3"):
+            return cls.NONE
         if s in ("high", "deep", "cot", "2"):
             return cls.HIGH
-        return cls.MEDIUM
+        if s in ("medium", "balanced", "1"):
+            return cls.MEDIUM
+        raise ValueError(f"Unsupported thinking_level={val!r}; use none, medium, or high.")
 
 
 class QwnThinkingEngine:

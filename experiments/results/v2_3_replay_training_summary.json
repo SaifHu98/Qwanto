@@ -1,0 +1,122 @@
+{
+  "10": {
+    "config_label": "10",
+    "dataset_file": "sft_replay_10pct.jsonl",
+    "dataset_sha256": "ea3b78588911890cc52c1cedae92da035793fdc2089bca54c682f070df86029d",
+    "checkpoint_dir": "D:\\EcoUni\\qwanto\\experiments\\checkpoints\\qwanto_lora_replay_10",
+    "adapter_sha256": "fc535ef309926c2273efd0724eab1185696a491a5b36a270fb091733b47b21c0",
+    "training_time_seconds": 380.99,
+    "peak_vram_mb": 2542.36,
+    "epochs": 3,
+    "total_steps": 3375,
+    "final_train_loss": 0.2055,
+    "final_val_loss": 0.2206,
+    "loss_history": [
+      {
+        "epoch": 1,
+        "train_loss": 0.8607,
+        "val_loss": 0.3399
+      },
+      {
+        "epoch": 2,
+        "train_loss": 0.2515,
+        "val_loss": 0.2362
+      },
+      {
+        "epoch": 3,
+        "train_loss": 0.2055,
+        "val_loss": 0.2206
+      }
+    ]
+  },
+  "20": {
+    "config_label": "20",
+    "dataset_file": "sft_replay_20pct.jsonl",
+    "dataset_sha256": "dcc29b70f2ba2c71f105d8db5baf5f76902079f56aa9b293ee1852e87358adc1",
+    "checkpoint_dir": "D:\\EcoUni\\qwanto\\experiments\\checkpoints\\qwanto_lora_replay_20",
+    "adapter_sha256": "4d8dfb1e43bc4d2e27ba7c5308b838ba4a63511f5e8b1f21bcf6e853f82cfff9",
+    "training_time_seconds": 362.21,
+    "peak_vram_mb": 2543.27,
+    "epochs": 3,
+    "total_steps": 3375,
+    "final_train_loss": 0.1836,
+    "final_val_loss": 0.1878,
+    "loss_history": [
+      {
+        "epoch": 1,
+        "train_loss": 0.9157,
+        "val_loss": 0.3535
+      },
+      {
+        "epoch": 2,
+        "train_loss": 0.2502,
+        "val_loss": 0.2054
+      },
+      {
+        "epoch": 3,
+        "train_loss": 0.1836,
+        "val_loss": 0.1878
+      }
+    ]
+  },
+  "30": {
+    "config_label": "30",
+    "dataset_file": "sft_replay_30pct.jsonl",
+    "dataset_sha256": "c6a5fa30c910dc0c2c9e0d78272f874298fabfe635059282811cf7c0ca620996",
+    "checkpoint_dir": "D:\\EcoUni\\qwanto\\experiments\\checkpoints\\qwanto_lora_replay_30",
+    "adapter_sha256": "489e10e4f03e477d804835516686f029d3988a3820c3441d432d3834ddaf80f9",
+    "training_time_seconds": 364.58,
+    "peak_vram_mb": 2544.02,
+    "epochs": 3,
+    "total_steps": 3375,
+    "final_train_loss": 0.1688,
+    "final_val_loss": 0.1536,
+    "loss_history": [
+      {
+        "epoch": 1,
+        "train_loss": 0.9225,
+        "val_loss": 0.3716
+      },
+      {
+        "epoch": 2,
+        "train_loss": 0.2395,
+        "val_loss": 0.1697
+      },
+      {
+        "epoch": 3,
+        "train_loss": 0.1688,
+        "val_loss": 0.1536
+      }
+    ]
+  },
+  "40": {
+    "config_label": "40",
+    "dataset_file": "sft_replay_40pct.jsonl",
+    "dataset_sha256": "82e96da0b4b4ebd251c73c7afbdfccae4f9f72101a1d0418db57b1fed919aa08",
+    "checkpoint_dir": "D:\\EcoUni\\qwanto\\experiments\\checkpoints\\qwanto_lora_replay_40",
+    "adapter_sha256": "bc3d6fc87cd21e6c7ac2b8a9d29810c47e9083eedad6ec93e576a2d47589fa6e",
+    "training_time_seconds": 371.81,
+    "peak_vram_mb": 2542.52,
+    "epochs": 3,
+    "total_steps": 3375,
+    "final_train_loss": 0.158,
+    "final_val_loss": 0.146,
+    "loss_history": [
+      {
+        "epoch": 1,
+        "train_loss": 0.9211,
+        "val_loss": 0.3554
+      },
+      {
+        "epoch": 2,
+        "train_loss": 0.2239,
+        "val_loss": 0.1592
+      },
+      {
+        "epoch": 3,
+        "train_loss": 0.158,
+        "val_loss": 0.146
+      }
+    ]
+  }
+}

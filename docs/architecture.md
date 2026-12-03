@@ -1,48 +1,30 @@
-# Qwanto architecture
+# Qwanto Architecture
 
-Qwanto is a local-first inference product with one native engine, one local
-HTTP gateway, one shared web UI, and an optional Tauri host.
+Qwanto Native combines a zero-dependency C11/CUDA native runtime, a local OpenAI-compatible gateway, one shared React UI (`web/`), and an optional Tauri v2 desktop wrapper (`desktop/`).
 
-```mermaid
-flowchart LR
-  Browser[Browser web/dist] -->|HTTP /health and /v1| Gateway[c/openai_server.py]
-  Tauri[Tauri desktop shell] -->|shared web UI| Browser
-  Tauri -->|Rust commands| Agent[Permission policy and tools]
-  Gateway -->|local process stdin/stdout| Qwnrun[c/qwnrun --serve]
-  Qwnrun -->|mmap and prefetch| Model[(user-managed .qwn)]
-  Agent -->|approved native launch| Qwnrun
-```
+![Qwanto Native System Architecture](assets/qwanto-architecture.svg)
 
-## Runtime relationships
+## Runtime Layers
 
-1. `c/qwnrun.c` opens a `.qwn` container and performs native inference. Its
-   persistent mode keeps one process alive and exchanges framed requests over
-   stdin/stdout.
-2. `c/openai_server.py` binds to loopback by default, validates requests,
-   queues work, serves `web/dist` when present, and owns the native process
-   lifecycle. `/health` is the readiness probe; `/v1/*` is the OpenAI-compatible
-   API.
-3. `web/` is transport-only UI code. It calls the configured gateway and keeps
-   the API key in memory. Browser mode has no Tauri IPC, terminal, or arbitrary
-   filesystem capability.
-4. `desktop/src-tauri/` packages the same web output and adds native runtime
-   controls plus an approval-gated coding-agent surface. The release bundle
-   includes `qwnrun` but never a model.
+1. **Native Engine (`c/qwnrun.c`, `c/qwanto_decode.c`)**
+   Opens validated `.qwn` containers (`4 KiB` header, `4 KiB`-aligned / `64 B`-padded payloads) after mandatory fail-closed SHA-256 verification. Runs one-shot CLI generation or persistent `--serve` framed stdin/stdout sessions without per-token heap allocation or string formatting in the decode hot path.
+2. **CUDA Resident & Tiered CPU Backends (`c/cuda/qwn_hypervsq2_cuda_abi.cu`, `c/qwanto_kernels.c`)**
+   - **CUDA Resident Stream (`qwn_cuda.dll` / ABI v1):** Executes embeddings, RMSNorm, RoPE, FP16 Flash-Decoding KV cache, Gated-DeltaNet recurrence, SwiGLU, projections (`Q8_0`, `HyperVSQ-2`, `Q4_0`, F32 MoE router), and greedy argmax inside one non-blocking stream.
+   - **Tiered Memory & CPU SIMD Fallback (`VRAM → RAM → NVMe mmap`):** Preserves [Colibri](https://github.com/s4l4x/colibri)'s layer-ahead prefetch hierarchy (`madvise` / `PrefetchVirtualMemory`), paired with AVX2, opt-in AVX-VNNI (`--kernel vnni`), FMA, and OpenMP across host cores.
+3. **Local OpenAI Gateway (`c/openai_server.py`)**
+   Binds `127.0.0.1` by default, enforces `_is_safe_path()` containment, constant-time `QWANTO_API_KEY` auth, HTTP security headers, and serves `web/dist` when present.
+4. **Shared UI & Desktop Host (`web/`, `desktop/src-tauri/`)**
+   Browser **Qwanto Web** stays strictly HTTP chat-only. **Qwanto Code** packages the exact same `web/dist` inside Tauri v2 with Rust workspace canonicalization and single-use approval tokens for filesystem/git/command tools.
 
-## Memory and model boundary
+![Validated QWN Container and Tiered Memory Hierarchy](assets/qwanto-tiered-memory.svg)
 
-The native decoder preserves the project’s tiered-memory design: VRAM, system
-RAM, and NVMe-backed mappings with layer-ahead prefetching. Models are selected
-by path and validated as `.qwn` containers before launch. GGUF is an external
-runtime path and is unavailable in the native desktop path by default.
+## Support Status
 
-## Support status
-
-| Surface | Status | Evidence |
+| Surface | Status | Evidence / Boundary |
 | --- | --- | --- |
-| Native C build and decoder tests | Supported on CI Linux/Windows | `.github/workflows/ci.yml` |
-| Local gateway and OpenAI-compatible API | Beta | `c/tests/` |
-| Browser dashboard | Beta | `web` build and Vitest |
-| Tauri Windows/Linux packaging | Release workflow | `.github/workflows/release.yml` |
-| macOS packaging | Experimental until a macOS run is observed | tag workflow only |
-| Large real-model inference | Fixture-dependent | tests skip only when the named model is absent |
+| Native C11 engine & tests (`qwnrun`) | **Verified (Windows + Linux WSL)** | Locally tested (`23/23` Win32 C suites, `21/21` Linux GCC suites); `macos-latest` configured in `.github/workflows/ci.yml` (unexecuted locally) |
+| CUDA Resident Backend (`qwn_cuda.dll`) | **Verified (`sm_120` Windows host)** | `3/3` `.cu` tests + `8/8` Scalar & VNNI vs CUDA parity (`0` mismatches) + 10x benchmarks |
+| Local OpenAI `/v1` Gateway | **Verified** | `c/tests/` Python suite + live E2E streaming & cancellation checks |
+| Browser Console (**Qwanto Web**) | **Verified Build & Unit Tests** | `web/` `tsc -b && vite build` + `63/63` Vitest unit tests |
+| Desktop Agent Host (**Qwanto Code**) | **Verified Rust Tests / Blocked Installer Local** | `20/20` `cargo test` & release bin build; local NSIS/MSI/DMG/AppImage installers require hosted CI or local `cargo-tauri`/`makensis`/`pyinstaller` |
+| macOS Native / Metal / DMG | **CI-Configured / Unverified Locally** | Workflow defined in `.github/workflows/ci.yml` & `release.yml`; requires Apple hardware/runner |

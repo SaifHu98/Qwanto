@@ -1,0 +1,30 @@
+{
+  "config_label": "10",
+  "dataset_file": "sft_replay_10pct.jsonl",
+  "dataset_sha256": "ea3b78588911890cc52c1cedae92da035793fdc2089bca54c682f070df86029d",
+  "checkpoint_dir": "D:\\EcoUni\\qwanto\\experiments\\checkpoints\\qwanto_lora_replay_10",
+  "adapter_sha256": "fc535ef309926c2273efd0724eab1185696a491a5b36a270fb091733b47b21c0",
+  "training_time_seconds": 380.99,
+  "peak_vram_mb": 2542.36,
+  "epochs": 3,
+  "total_steps": 3375,
+  "final_train_loss": 0.2055,
+  "final_val_loss": 0.2206,
+  "loss_history": [
+    {
+      "epoch": 1,
+      "train_loss": 0.8607,
+      "val_loss": 0.3399
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.2515,
+      "val_loss": 0.2362
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.2055,
+      "val_loss": 0.2206
+    }
+  ]
+}

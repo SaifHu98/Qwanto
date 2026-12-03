@@ -27,6 +27,7 @@ MIN_FREE_BYTES = 64 * 1024 * 1024
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 SUPPORTED_SOURCE_FORMATS = {"gguf", "safetensors", "pytorch"}
 UNSUPPORTED_SOURCE_EXTENSIONS = {".onnx": "ONNX", ".h5": "Keras/H5", ".keras": "Keras"}
+GIB = 1024 ** 3
 
 
 class AcquisitionError(ValueError):
@@ -38,6 +39,11 @@ def _hidden_process_kwargs() -> dict:
     if os.name != "nt":
         return {}
     return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+
+
+def _native_smoke_timeout(size_bytes: int) -> int:
+    """Allow cold mmap/open time to scale with model size without hanging forever."""
+    return min(120, max(10, 10 + ((max(0, int(size_bytes)) + GIB - 1) // GIB) * 3))
 
 
 @dataclass(frozen=True)
@@ -718,6 +724,234 @@ class SafeDownloadManager:
             )
 
 
+def _is_hex_sha256(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(ch in "0123456789abcdefABCDEF" for ch in value)
+    )
+
+
+def verified_registry_path() -> Path:
+    override = os.environ.get("QWANTO_VERIFIED_MODELS_FILE", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    root_env = os.environ.get("QWANTO_MODEL_ROOT", "").strip()
+    if root_env:
+        return Path(root_env).expanduser().resolve().parent / "verified-models.json"
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+        return (base / "Qwanto" / "verified-models.json").resolve()
+    if sys.platform == "darwin":
+        return (Path.home() / "Library" / "Application Support" / "Qwanto" / "verified-models.json").resolve()
+    base = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+    return (base / "qwanto" / "verified-models.json").resolve()
+
+
+def _load_verified_registry() -> dict:
+    if os.environ.get("QWANTO_DISABLE_SETTINGS") == "1" and not os.environ.get("QWANTO_VERIFIED_MODELS_FILE"):
+        return {}
+    reg = verified_registry_path()
+    if not reg.is_file():
+        return {}
+    try:
+        data = json.loads(reg.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError) as exc:
+        raise AcquisitionError(f"Verified model registry is unreadable or corrupted: {exc}") from exc
+
+
+def record_verified_qwn(path: Path | str, sha256_hex: str, size_bytes: int) -> None:
+    if os.environ.get("QWANTO_DISABLE_SETTINGS") == "1" and not os.environ.get("QWANTO_VERIFIED_MODELS_FILE"):
+        return
+    if not _is_hex_sha256(sha256_hex):
+        raise AcquisitionError("Cannot record invalid SHA-256 digest.")
+    target = Path(path).resolve()
+    reg = verified_registry_path()
+    try:
+        data = _load_verified_registry()
+    except AcquisitionError:
+        data = {}
+    data[str(target)] = {
+        "sha256": sha256_hex.lower(),
+        "size_bytes": int(size_bytes),
+        "verified_at_unix": int(time.time()),
+    }
+    reg.parent.mkdir(parents=True, exist_ok=True)
+    tmp = reg.with_name(reg.name + ".part")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, reg)
+
+
+def resolve_expected_qwn_sha256(path: Path | str) -> tuple[Optional[str], Optional[str]]:
+    target = Path(path).resolve()
+    repo_root = Path(__file__).resolve().parent.parent
+    repo_pin: Optional[str] = None
+    repo_source: Optional[str] = None
+
+    repo_manifest = repo_root / "docs" / "model-manifest.json"
+    if repo_manifest.is_file():
+        try:
+            doc = json.loads(repo_manifest.read_text(encoding="utf-8"))
+            for entry in doc.get("models") or []:
+                rel = entry.get("target_file")
+                sha = entry.get("target_sha256")
+                if isinstance(rel, str) and (repo_root / rel).resolve() == target:
+                    if entry.get("blocked") is True or str(entry.get("status", "")).upper() == "BLOCKED":
+                        reason = entry.get("blocked_reason") or "integrity or provenance blocked"
+                        raise AcquisitionError(
+                            f"Model {target.name} is BLOCKED in repository manifest: {reason}"
+                        )
+                    if _is_hex_sha256(sha):
+                        repo_pin = sha.lower()
+                        repo_source = "repo_manifest"
+        except (OSError, json.JSONDecodeError) as exc:
+            raise AcquisitionError(f"Corrupted repository model manifest: {exc}") from exc
+
+    cert_manifest = repo_root / "experiments" / "certification" / "certified_models.json"
+    if cert_manifest.is_file():
+        try:
+            cert_doc = json.loads(cert_manifest.read_text(encoding="utf-8"))
+            for entry in cert_doc.get("models") or []:
+                rel = entry.get("artifact")
+                sha = entry.get("sha256")
+                if isinstance(rel, str) and (repo_root / rel).resolve() == target:
+                    if entry.get("blocked") is True or str(entry.get("status", "")).upper() == "BLOCKED":
+                        reason = entry.get("blocked_reason") or "integrity or provenance blocked"
+                        raise AcquisitionError(
+                            f"Model {target.name} is BLOCKED in certified manifest: {reason}"
+                        )
+                    if _is_hex_sha256(sha):
+                        cert_sha = sha.lower()
+                        if repo_pin and repo_pin != cert_sha:
+                            raise AcquisitionError(
+                                f"Repository manifests disagree on SHA-256 for {target.name}: "
+                                f"{repo_pin} != {cert_sha}."
+                            )
+                        repo_pin = cert_sha
+                        repo_source = repo_source or "certified_manifest"
+        except (OSError, json.JSONDecodeError) as exc:
+            raise AcquisitionError(f"Corrupted certified model manifest: {exc}") from exc
+
+    sidecar_pin: Optional[str] = None
+    sidecar = target.with_name(target.name + ".manifest.json")
+    if sidecar.exists():
+        try:
+            manifest = json.loads(sidecar.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise AcquisitionError(f"Corrupted sidecar manifest {sidecar.name}: {exc}") from exc
+        if not isinstance(manifest, dict):
+            raise AcquisitionError(f"Invalid sidecar manifest structure in {sidecar.name}.")
+        expected = manifest.get("output_sha256") or manifest.get("sha256")
+        if not _is_hex_sha256(expected):
+            raise AcquisitionError(f"Sidecar manifest {sidecar.name} is missing a valid SHA-256 digest.")
+        sidecar_pin = expected.lower()
+        if repo_pin and sidecar_pin != repo_pin:
+            raise AcquisitionError(
+                f"Sidecar manifest SHA-256 disagrees with {repo_source}: {sidecar_pin} != {repo_pin}."
+            )
+        return sidecar_pin, "sidecar_manifest"
+
+    if repo_pin:
+        return repo_pin, repo_source
+
+    registry = _load_verified_registry()
+    entry = registry.get(str(target))
+    if isinstance(entry, dict) and _is_hex_sha256(entry.get("sha256")):
+        recorded_size = entry.get("size_bytes")
+        if recorded_size is not None and int(recorded_size) != target.stat().st_size:
+            raise AcquisitionError(
+                f"Model size mismatch against verified registry: expected {recorded_size}, got {target.stat().st_size}."
+            )
+        return entry["sha256"].lower(), "verified_registry"
+    return None, None
+
+
+def verify_qwn_integrity(
+    path: Path | str,
+    *,
+    expected_sha256: Optional[str] = None,
+    record_on_first_pass: bool = False,
+) -> dict:
+    """Validate structure, compute SHA-256, and fail closed without a trusted pin."""
+    verify_flag = os.environ.get("QWANTO_VERIFY_SHA256", "").strip().lower()
+    if verify_flag in ("0", "false", "no", "off"):
+        raise AcquisitionError("Cannot bypass SHA-256 integrity verification via QWANTO_VERIFY_SHA256.")
+    if record_on_first_pass:
+        raise AcquisitionError(
+            "Self-hashing trust-on-first-use (record_on_first_pass=True) is disabled; "
+            "use register_verified_qwn() with a trusted expected_sha256 or manifest."
+        )
+    target = Path(path).resolve()
+    validation = validate_qwn(target, include_hash=True)
+    actual = (validation.get("sha256") or "").lower()
+    if not _is_hex_sha256(actual):
+        raise AcquisitionError("Failed to compute SHA-256 digest for QWN container.")
+
+    pinned, pin_source = resolve_expected_qwn_sha256(target)
+
+    env_expected = os.environ.get("QWANTO_EXPECTED_SHA256", "").strip()
+    if env_expected:
+        explicit_env = env_expected.lower()
+        if not _is_hex_sha256(explicit_env):
+            raise AcquisitionError("Invalid QWANTO_EXPECTED_SHA256 digest format.")
+        if pinned and pinned != explicit_env:
+            raise AcquisitionError(
+                f"QWANTO_EXPECTED_SHA256 conflicts with {pin_source}: {pinned} != {explicit_env}."
+            )
+        pinned = explicit_env
+        pin_source = pin_source or "env_expected_sha256"
+
+    if expected_sha256 is not None and str(expected_sha256).strip():
+        explicit = str(expected_sha256).strip().lower()
+        if not _is_hex_sha256(explicit):
+            raise AcquisitionError("Invalid expected SHA-256 format.")
+        if pinned and pinned != explicit:
+            raise AcquisitionError(
+                f"Expected SHA-256 conflicts with {pin_source}: {pinned} != {explicit}."
+            )
+        pinned = explicit
+        pin_source = "explicit_sha256"
+
+    if not pinned:
+        raise AcquisitionError(
+            "Model SHA-256 integrity pin required: provide a trusted repository manifest, "
+            "sidecar .manifest.json, verified registry entry, QWANTO_EXPECTED_SHA256, or expected_sha256."
+        )
+    if actual != pinned:
+        raise AcquisitionError(
+            f"Model integrity check failed (SHA-256 mismatch against {pin_source}): "
+            f"expected {pinned}, got {actual}."
+        )
+
+    validation["integrity_verified"] = True
+    validation["integrity_source"] = pin_source
+    return validation
+
+
+def register_verified_qwn(
+    path: Path | str,
+    *,
+    expected_sha256: Optional[str] = None,
+) -> dict:
+    """Verify a .qwn model against a trusted pin or manifest, then record it explicitly."""
+    target = Path(path).resolve()
+    pinned, pin_source = resolve_expected_qwn_sha256(target)
+    if not (expected_sha256 and str(expected_sha256).strip()) and not pinned and not os.environ.get("QWANTO_EXPECTED_SHA256", "").strip():
+        raise AcquisitionError(
+            "Explicit model registration requires expected_sha256, QWANTO_EXPECTED_SHA256, "
+            "a sidecar .manifest.json, or a repository manifest."
+        )
+    validation = verify_qwn_integrity(
+        target,
+        expected_sha256=expected_sha256,
+        record_on_first_pass=False,
+    )
+    record_verified_qwn(target, validation["sha256"], validation["size_bytes"])
+    validation["registered"] = True
+    return validation
+
+
 def validate_qwn(path: Path | str, *, include_hash: bool = True) -> dict:
     """Validate QWN header, descriptor bounds, alignment, and optional hash."""
     from tools import qwn_convert
@@ -748,7 +982,9 @@ def native_smoke_test(path: Path | str, executable: Optional[Path | str]) -> dic
     if executable is None or not Path(executable).is_file():
         return {"status": "unavailable", "reason": "qwnrun executable is not available on this host"}
     try:
-        resolved_path = str(Path(path).resolve())
+        model_path = Path(path).resolve()
+        resolved_path = str(model_path)
+        timeout_seconds = _native_smoke_timeout(model_path.stat().st_size)
         env = dict(os.environ)
         env["SERVE"] = "1"
         env["SNAP"] = resolved_path
@@ -758,15 +994,15 @@ def native_smoke_test(path: Path | str, executable: Optional[Path | str]) -> dic
             env=env,
             **_hidden_process_kwargs(),
         )
-        stdout, stderr = process.communicate(input=b"PING\n", timeout=10)
+        stdout, stderr = process.communicate(input=b"PING\n", timeout=timeout_seconds)
         if b"PONG" in stdout:
-            return {"status": "passed", "reason": "qwnrun opened the container and answered PING"}
+            return {"status": "passed", "reason": "qwnrun opened the container and answered PING", "timeout_seconds": timeout_seconds}
         detail = stderr.decode("utf-8", "replace").strip()
-        return {"status": "failed", "reason": detail or "qwnrun did not answer PING"}
+        return {"status": "failed", "reason": detail or "qwnrun did not answer PING", "timeout_seconds": timeout_seconds}
     except subprocess.TimeoutExpired:
         process.kill()
         process.communicate()
-        return {"status": "failed", "reason": "qwnrun smoke test timed out"}
+        return {"status": "failed", "reason": f"qwnrun smoke test timed out after {timeout_seconds} seconds", "timeout_seconds": timeout_seconds}
     except Exception as exc:
         return {"status": "failed", "reason": str(exc)}
 

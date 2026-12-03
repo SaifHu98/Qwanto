@@ -73,7 +73,7 @@ QwnAutoPilotConfig qwn_autopilot_detect_hardware(void) {
     } else {
         cfg.max_parallel_tools = 2;
         cfg.speculative_draft_length = 3;
-        cfg.thinking_level = QWN_THINK_LOW;
+        cfg.thinking_level = QWN_THINK_NONE;
     }
 
     return cfg;
@@ -93,7 +93,7 @@ QwnAutoPilotConfig qwn_autopilot_select_config(
     /* Base Matrix Mapping */
     switch (task_type) {
         case QWN_TASK_SIMPLE_QA:
-            cfg.thinking_level = QWN_THINK_LOW;
+            cfg.thinking_level = QWN_THINK_NONE;
             cfg.use_turboquant = true;
             cfg.use_littlebit2 = true;
             cfg.use_pquant = false;
@@ -144,7 +144,7 @@ QwnAutoPilotConfig qwn_autopilot_select_config(
             break;
 
         case QWN_TASK_TOOL_INTENSIVE:
-            cfg.thinking_level = QWN_THINK_LOW;
+            cfg.thinking_level = QWN_THINK_NONE;
             cfg.use_turboquant = true;
             cfg.use_littlebit2 = true;
             cfg.use_pquant = false;
@@ -157,7 +157,7 @@ QwnAutoPilotConfig qwn_autopilot_select_config(
             break;
 
         case QWN_TASK_BATCH:
-            cfg.thinking_level = QWN_THINK_LOW;
+            cfg.thinking_level = QWN_THINK_NONE;
             cfg.use_turboquant = true;
             cfg.use_bitdecoding = true;
             cfg.use_littlebit2 = true;
@@ -185,7 +185,7 @@ QwnAutoPilotConfig qwn_autopilot_select_config(
 
     /* Mode Overrides */
     if (mode == QWN_MODE_MAX_PERFORMANCE) {
-        cfg.thinking_level = QWN_THINK_LOW;
+        cfg.thinking_level = QWN_THINK_NONE;
         cfg.use_turboquant = true;
         cfg.use_bitdecoding = true;
         cfg.use_littlebit2 = true;

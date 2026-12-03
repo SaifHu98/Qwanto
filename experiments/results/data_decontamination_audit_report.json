@@ -1,0 +1,37 @@
+{
+  "report_type": "Qwanto V2.2 Data Decontamination Audit",
+  "dataset_total": 305,
+  "split_counts": {
+    "dev": 60,
+    "val": 60,
+    "test": 185
+  },
+  "exact_leakages": [],
+  "exact_leakage_count": 0,
+  "jaccard_tri_gram_flags": [],
+  "jaccard_flag_count": 0,
+  "dense_semantic_flags": [
+    {
+      "test_id": "ar_039",
+      "source_id": "ar_015",
+      "cosine_sim": 0.8557,
+      "test_prompt": "لماذا تفشل خوارزميات البحث المعجمي البسيطة في استرجاع الوثائق عند استخدام المرادفات اللغوية؟",
+      "source_prompt": "لماذا تفضل مكتبات الاستدلال السريع توحيد التنسيقات في كتل محاذاة 64 بايت أو 4KiB؟"
+    }
+  ],
+  "dense_flag_count": 1,
+  "database_scans": {
+    "D:\\EcoUni\\qwanto\\experiments\\results\\lora_train_memory.db": {
+      "total_rows": 0,
+      "leaked_count": 0,
+      "leaks": []
+    },
+    "D:\\EcoUni\\qwanto\\experiments\\results\\eval_intelligence_memory.db": {
+      "total_rows": 8,
+      "leaked_count": 0,
+      "leaks": []
+    }
+  },
+  "decontamination_verdict": "CLEAN",
+  "audit_passed": true
+}

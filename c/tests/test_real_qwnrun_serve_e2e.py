@@ -1,5 +1,6 @@
 import os
 import sys
+import tempfile
 import unittest
 import subprocess
 import time
@@ -34,18 +35,26 @@ class TestRealQwnrunServeE2E(unittest.TestCase):
         if not exe.exists():
             exe = C_DIR / "qwnrun.exe"
         
-        model_path = PROJECT_ROOT / "experiments" / "results" / "4B_hyper_vsq2.qwn"
+        model_path = PROJECT_ROOT / "experiments" / "results" / "qwen25_0_5b_q8_0.qwn"
+        if not model_path.exists():
+            model_path = PROJECT_ROOT / "experiments" / "results" / "q35_4b_hf_q8_0.qwn"
 
         if not exe.exists():
             self.skipTest(f"qwnrun binary not found at {exe}")
         if not model_path.exists():
             self.skipTest(f"Real .qwn model file not found at {model_path}")
 
+        # qwnrun writes ~3 KB of telemetry to stderr per request. A Windows
+        # anonymous pipe buffers only 4 KiB, so an undrained stderr pipe stalls
+        # the child mid-request and makes this test flaky; log to a file and
+        # report its tail when a frame is missing.
+        self._stderr_log = tempfile.NamedTemporaryFile(
+            prefix="qwnrun_serve_", suffix=".log", delete=False)
         proc = subprocess.Popen(
             [str(exe), str(model_path), "--serve"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE
+            stderr=self._stderr_log
         )
         
         initial_pid = proc.pid
@@ -80,6 +89,10 @@ class TestRealQwnrunServeE2E(unittest.TestCase):
         finally:
             proc.terminate()
             proc.wait(timeout=5)
+            self._stderr_log.close()
+            tail = Path(self._stderr_log.name).read_text(encoding="utf-8", errors="replace")[-1500:]
+            if tail:
+                print(f"[REAL RUNTIME] qwnrun stderr tail:\n{tail}", file=sys.stderr)
 
     def test_runtime_config_reports_requested_threads(self):
         exe = C_DIR / "qwnrun_msvc.exe"

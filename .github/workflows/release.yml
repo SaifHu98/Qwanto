@@ -100,19 +100,23 @@ jobs:
         shell: powershell
         run: |
           Set-Location c
-          $ompLib = (& clang --print-file-name=libomp.lib).Trim()
-          if (-not (Test-Path -LiteralPath $ompLib) -or $ompLib -match '\\arm64\\') {
-            $ompRoots = @('C:\Program Files\Microsoft Visual Studio', 'C:\Program Files (x86)\Microsoft Visual Studio')
-            if (-not [string]::IsNullOrWhiteSpace($env:VCToolsInstallDir) -and (Test-Path -LiteralPath $env:VCToolsInstallDir)) { $ompRoots += $env:VCToolsInstallDir }
-            $ompLib = Get-ChildItem -Path $ompRoots -Filter libomp.lib -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\lib\\x64\\libomp\.lib$' } | Select-Object -First 1 -ExpandProperty FullName
-          }
-          if (-not $ompLib -or -not (Test-Path -LiteralPath $ompLib)) { throw 'LLVM OpenMP import library was not found.' }
-          $ompDllRoots = @('C:\Program Files\Microsoft Visual Studio', 'C:\Program Files (x86)\Microsoft Visual Studio')
+          $ompRoots = @('C:\Program Files\Microsoft Visual Studio', 'C:\Program Files (x86)\Microsoft Visual Studio')
+          if (-not [string]::IsNullOrWhiteSpace($env:VCToolsInstallDir) -and (Test-Path -LiteralPath $env:VCToolsInstallDir)) { $ompRoots += $env:VCToolsInstallDir }
+          $ompLib = Get-ChildItem -Path $ompRoots -Filter libomp.lib -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\lib\\x64\\libomp\.lib$' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $ompLib) { throw 'MSVC LLVM OpenMP x64 import library was not found.' }
+          $ompDllRoots = $ompRoots
           foreach ($root in @($env:VCToolsRedistDir, $env:VCToolsInstallDir)) { if (-not [string]::IsNullOrWhiteSpace($root) -and (Test-Path -LiteralPath $root)) { $ompDllRoots += $root } }
-          $ompDll = Get-ChildItem -Path $ompDllRoots -Filter libomp140.x86_64.dll -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\(?:x64|amd64)\\' } | Select-Object -First 1
-          clang -O3 -mavx2 -mf16c -mfma -fopenmp -D_CRT_SECURE_NO_WARNINGS -Wno-deprecated-declarations "-DQWN_BUILD_OPT_FLAGS=O3,mavx2,mf16c,mfma,openmp" qwnrun.c qwn_runtime_config.c qwanto_decode.c qwanto_native.c qwanto_kernels.c qwanto_turboquant.c qwanto_gpu.c qwanto_autopilot.c qwanto_thinking.c qwn_speculative.c qwanto_agentic.c qwanto_bitdecoding.c qwanto_jetspec.c qwanto_talon.c qwanto_sliminfer.c qwanto_pquant.c qwanto_littlebit.c qwn_paged_kv.c -o qwnrun.exe -lpsapi $ompLib
+          $ompDll = Get-ChildItem -Path $ompDllRoots -Filter libomp140.x86_64.dll -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\(?:x64|amd64)\\' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $ompDll) { throw 'MSVC LLVM OpenMP x64 runtime DLL was not found.' }
+          clang -O3 -mavx2 -mf16c -mfma -fopenmp -D_CRT_SECURE_NO_WARNINGS -Wno-deprecated-declarations "-DQWN_BUILD_OPT_FLAGS=O3,mavx2,mf16c,mfma,openmp" qwnrun.c qwn_runtime_config.c qwanto_decode.c qwanto_native.c qwanto_kernels.c qwanto_turboquant.c qwanto_gpu.c qwanto_autopilot.c qwanto_thinking.c qwn_speculative.c qwanto_agentic.c qwanto_bitdecoding.c qwanto_jetspec.c qwanto_talon.c qwanto_sliminfer.c qwanto_pquant.c qwanto_littlebit.c qwn_paged_kv.c -o qwnrun.exe -lpsapi $ompLib.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item -LiteralPath $ompDll.FullName -Destination libomp140.x86_64.dll -Force
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'qwnrun-isolated-smoke'
+          New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
+          Copy-Item -LiteralPath qwnrun.exe -Destination (Join-Path $smokeDir 'qwnrun.exe') -Force
+          Copy-Item -LiteralPath libomp140.x86_64.dll -Destination (Join-Path $smokeDir 'libomp140.x86_64.dll') -Force
+          $buildInfo = & (Join-Path $smokeDir 'qwnrun.exe') --build-info 2>&1
+          if ($LASTEXITCODE -ne 0 -or $buildInfo -notmatch 'openmp_runtime_loaded=true') { throw "Isolated qwnrun OpenMP smoke test failed: $buildInfo" }
 
       - name: Build optional CUDA sidecar on Windows
         if: runner.os == 'Windows'
@@ -137,10 +141,10 @@ jobs:
         shell: bash
         run: |
           mkdir -p desktop/src-tauri/resources
-          if [ "$RUNNER_OS" = "Windows" ]; then cp c/qwnrun.exe desktop/src-tauri/resources/qwnrun; else cp c/qwnrun desktop/src-tauri/resources/qwnrun; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then cp c/qwnrun.exe desktop/src-tauri/resources/qwnrun.exe; else cp c/qwnrun desktop/src-tauri/resources/qwnrun; fi
           if [ "$RUNNER_OS" = "Windows" ]; then cp c/libomp140.x86_64.dll desktop/src-tauri/resources/libomp140.x86_64.dll; fi
           if [ "$RUNNER_OS" = "Windows" ] && [ -f c/qwn_cuda.dll ]; then cp c/qwn_cuda.dll desktop/src-tauri/resources/qwn_cuda.dll; fi
-          if [ "$RUNNER_OS" = "Windows" ]; then cp dist/qwanto-gateway.exe desktop/src-tauri/resources/qwanto-gateway; else cp dist/qwanto-gateway desktop/src-tauri/resources/qwanto-gateway; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then cp dist/qwanto-gateway.exe desktop/src-tauri/resources/qwanto-gateway.exe; else cp dist/qwanto-gateway desktop/src-tauri/resources/qwanto-gateway; fi
 
       - name: Validate Windows signing configuration
         if: runner.os == 'Windows' && vars.SIGNING_ENABLED == 'true' && vars.QWANTO_WINDOWS_SIGNING_ENABLED == 'true'
@@ -197,8 +201,8 @@ jobs:
           signing-account-name: ${{ vars.QWANTO_AZURE_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ vars.QWANTO_AZURE_CERTIFICATE_PROFILE }}
           files: |
-            ${{ github.workspace }}\desktop\src-tauri\resources\qwnrun
-            ${{ github.workspace }}\desktop\src-tauri\resources\qwanto-gateway
+            ${{ github.workspace }}\desktop\src-tauri\resources\qwnrun.exe
+            ${{ github.workspace }}\desktop\src-tauri\resources\qwanto-gateway.exe
             ${{ github.workspace }}\desktop\src-tauri\resources\libomp140.x86_64.dll
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
@@ -286,8 +290,7 @@ jobs:
       - name: Verify package contains the native resource and no model files
         shell: bash
         run: |
-          test -f desktop/src-tauri/resources/qwnrun
-          test -f desktop/src-tauri/resources/qwanto-gateway
+          if [ "$RUNNER_OS" = "Windows" ]; then test -f desktop/src-tauri/resources/qwnrun.exe && test -f desktop/src-tauri/resources/qwanto-gateway.exe; else test -f desktop/src-tauri/resources/qwnrun && test -f desktop/src-tauri/resources/qwanto-gateway; fi
           if [ -f desktop/src-tauri/resources/qwn_cuda.dll ]; then test "$RUNNER_OS" = "Windows"; fi
           if find desktop/src-tauri/target/release/bundle -type f \( -iname '*.qwn' -o -iname '*.gguf' -o -iname '*.safetensors' \) | grep -q .; then exit 1; fi
           git diff --check
@@ -311,8 +314,8 @@ jobs:
         shell: powershell
         run: |
           $targets = @(
-            (Resolve-Path 'desktop/src-tauri/resources/qwnrun'),
-            (Resolve-Path 'desktop/src-tauri/resources/qwanto-gateway')
+            (Resolve-Path 'desktop/src-tauri/resources/qwnrun.exe'),
+            (Resolve-Path 'desktop/src-tauri/resources/qwanto-gateway.exe')
           ) + @(Get-ChildItem 'desktop/src-tauri/target/release/bundle' -Recurse -File -Include *.exe,*.msi | ForEach-Object { $_.FullName })
           if (Test-Path 'desktop/src-tauri/resources/qwn_cuda.dll') { $targets += (Resolve-Path 'desktop/src-tauri/resources/qwn_cuda.dll') }
           if (Test-Path 'desktop/src-tauri/resources/libomp140.x86_64.dll') { $targets += (Resolve-Path 'desktop/src-tauri/resources/libomp140.x86_64.dll') }

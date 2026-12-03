@@ -141,7 +141,7 @@ real tensor samples within the test tolerances.
 Command:
 
 ```powershell
-python -m benchmarks.benchmark_release_quality --model experiments/results/4B_hyper_vsq2.qwn --executable c/qwnrun_phase2.exe --backend cpu --threads 8 --context-size 4096 --max-tokens 64 --seed 0 --warmup-tokens 8 --repeats 7 --timeout 300 --output D:\EcoUni\qwanto-investigation\phase2-release-clean-e23c2a8-8.json
+python -m benchmarks.benchmark_release_quality --model experiments/results/4B_hyper_vsq2.qwn --executable c/qwnrun_phase2.exe --backend cpu --threads 8 --context-size 4096 --max-tokens 64 --seed 0 --warmup-tokens 8 --repeats 7 --timeout 300 --output <investigation-workspace>\phase2-release-clean-e23c2a8-8.json
 ```
 
 Raw summary output:
@@ -216,7 +216,7 @@ The sanitized, checked-in evidence set is indexed by
 - [`hashes.sha256`](../benchmarks/evidence/windows/2026-08-17/e23c2a8/hashes.sha256)
 
 The original raw Windows JSON files remain outside the repository under
-`D:\EcoUni\qwanto-investigation` and were not staged as source or model data.
+`<investigation-workspace>` and were not staged as source or model data.
 
 ## Validation and blockers
 

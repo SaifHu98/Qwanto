@@ -1,4 +1,6 @@
 # ambienti python / cache
+.venv-train/
+.venv/
 c/mio_env/
 __pycache__/
 **/__pycache__/
@@ -7,6 +9,9 @@ web/node_modules/
 web/dist/
 web/*.tsbuildinfo
 desktop/src-tauri/target/
+desktop/src-tauri/resources/
+/build/
+/dist/
 desktop/src-tauri/gen/
 
 # binari compilati (si rigenerano con make / coli build)
@@ -82,14 +87,72 @@ c/tests/test_uring
 # Temporary and object files
 *.tmp
 *.o
+*.o.tmp
 *.gguf
 *.dll
 *.exp
 *.lib
 *.ilk
 *.pdb
+c/qwnrun.exe
+c/*.exe
+c/tests/*.exe
+experiments/results/*.pid
+experiments/results/dump*
+experiments/results/moe_trace_dump
 .qwanto_presets.json
-Edit
+
+# Local scratch, editor, cache, and experiment artifacts
+*.bak
+*.db
+*.npz
+*.jsonl
+.clangd
+.claude/
+.freebuff/
+.kilo/
+.pytest_cache/
+.vscode/
+artifacts/
+data/
+experiments/checkpoints/
+experiments/data/
+experiments/results/*logits*
+experiments/results/*reference*
+experiments/results/tokenizer_*
+experiments/training_data/
+experiments/v2_4/
+models/
 
 
 
+
+
+# Compiled Linux native binaries without extension
+/c/qwnrun
+/c/glm
+/c/tests/nfc_hash
+/c/tests/test_autopilot
+/c/tests/test_compat_direct
+/c/tests/test_decode_batch
+/c/tests/test_grammar
+/c/tests/test_hypervsq2_kernels
+/c/tests/test_i4_acc512
+/c/tests/test_idot
+/c/tests/test_json
+/c/tests/test_kv_alloc
+/c/tests/test_kv_cache
+/c/tests/test_nfc
+/c/tests/test_q4_0_gemv
+/c/tests/test_q8_0_gemv
+/c/tests/test_qwanto_arch
+/c/tests/test_qwanto_native
+/c/tests/test_runtime_config
+/c/tests/test_scheduler
+/c/tests/test_schema_gbnf
+/c/tests/test_speculative
+/c/tests/test_st
+/c/tests/test_thinking
+/c/tests/test_tier
+/c/tests/test_turboquant_paper
+/c/tests/test_uring

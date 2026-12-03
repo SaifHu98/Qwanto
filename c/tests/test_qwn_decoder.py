@@ -1,3 +1,4 @@
+import hashlib
 import json
 import math
 import os
@@ -23,7 +24,7 @@ def matrix(rows, cols, seed):
             for r in range(rows) for c in range(cols)]
 
 
-def build_fixture(path, moe=False, mtp=False, mtp_reject=False):
+def build_fixture(path, moe=False, mtp=False, mtp_reject=False, write_manifest=True):
     d, inter, vocab = 4, 8, 6
     cfg = {"hidden_size": d, "intermediate_size": inter,
            "num_hidden_layers": 1, "num_attention_heads": 1,
@@ -92,6 +93,11 @@ def build_fixture(path, moe=False, mtp=False, mtp_reject=False):
             )
         tensors.extend(mtp_layer)
     write_qwn(path,tensors,arch_dims=(d,inter,1,1,d,1,vocab,8))
+    if write_manifest:
+        digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        Path(str(path) + ".manifest.json").write_text(
+            json.dumps({"output_sha256": digest}) + "\n", encoding="utf-8"
+        )
     return tensors
 
 
@@ -279,6 +285,21 @@ class NativeDecoderTest(unittest.TestCase):
             self.assertIn("speculative_rejected=", done)
             rejected=int(done.split("speculative_rejected=", 1)[1].split()[0])
             self.assertGreater(rejected, 0, done)
+
+    def test_unmanifested_external_qwn_fails_closed(self):
+        clang=shutil.which("clang")
+        if not clang:self.skipTest("clang not installed")
+        with tempfile.TemporaryDirectory() as td:
+            model=os.path.join(td,"unpinned.qwn");exe=os.path.join(td,"decode.exe" if os.name=="nt" else "decode")
+            build_fixture(model, write_manifest=False)
+            self.compile(clang,exe,HERE/"tests"/"test_qwanto_decode.c")
+            env = dict(os.environ)
+            env["QWANTO_DISABLE_SETTINGS"] = "1"
+            env.pop("QWANTO_VERIFIED_MODELS_FILE", None)
+            env.pop("QWANTO_EXPECTED_SHA256", None)
+            res = subprocess.run([exe, model], env=env, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertNotIn("Deferred", res.stderr + res.stdout)
 
 
 if __name__=="__main__":

@@ -9,9 +9,10 @@ int main(int argc, char **argv){
     Tok T;
     tok_load(&T, argv[1]);
     fprintf(stderr,"loaded: vocab_ids=%d specials=%d\n", T.n_ids, T.nsp);
-    char *line=NULL; size_t cap=0; ssize_t nr;
+    char line[65536];
     int pass=0, tot=0, dpass=0;
-    while((nr=getline(&line,&cap,stdin))>=0){
+    while(fgets(line,sizeof(line),stdin)){
+        size_t nr=strlen(line);
         if(nr>0 && line[nr-1]=='\n'){ line[--nr]=0; }
         if(nr==0) continue;
         char *tab=strchr(line,'\t'); if(!tab) continue;

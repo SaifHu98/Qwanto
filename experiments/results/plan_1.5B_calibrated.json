@@ -1,0 +1,4393 @@
+{
+  "schema_version": "2.0",
+  "arch": "known_dense_transformer",
+  "arch_id": "known_dense_transformer",
+  "family": "dense",
+  "adapter_name": "known_dense_transformer",
+  "classifier_version": "qwanto/qwn_arch_registry:2.0",
+  "planner_version": "qwanto/qwn_quant_plan:2.0",
+  "model_hash": "",
+  "tokenizer_hash": "",
+  "profile": "balanced",
+  "mode": "activation-calibrated",
+  "target_bpw": 3.5,
+  "achieved_bpw": 7.6817,
+  "estimated_payload_bpw": 7.6921,
+  "estimated_effective_bpw": 7.7229,
+  "estimated_bytes_on_disk": 1714459104,
+  "payload_bpw": 7.6921,
+  "outlier_bytes": 12225253,
+  "alignment_bytes": 4096,
+  "confidence": 0.95,
+  "quality_gate": {
+    "max_ppl_relative_increase": 0.03,
+    "max_router_topk_drop": 0.005,
+    "require_arch_confidence_min": 0.85,
+    "require_all_dtypes_resolved": true
+  },
+  "fallback_policy": "raise",
+  "notes": [],
+  "entries": [
+    {
+      "name": "lm_head.weight",
+      "role": "tied_embed",
+      "format": "source:2",
+      "bpw": 31.768544,
+      "sidecar_bytes": 2250656,
+      "sidecar_fraction": 0.009644,
+      "reasons": [
+        "role tied_embed is protected: keep source precision",
+        "keeping source dtype id=2 (32.00 bpw)",
+        "outlier sidecar 0.96% of channels at Q8/FP16 (effective +0.077 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.norm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.embed_tokens.weight",
+      "role": "embed_tok",
+      "format": "Q8_0",
+      "bpw": 8.495,
+      "sidecar_bytes": 2333736,
+      "sidecar_fraction": 0.01,
+      "reasons": [
+        "candidate Q8_0 (8.500 bpw payload)",
+        "role embed_tok ladder starts at Q8_0 (8.500 bpw)",
+        "outlier sidecar 1.00% of channels at Q8/FP16 (effective +0.080 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.0.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.0.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.502563,
+      "sidecar_bytes": 288,
+      "sidecar_fraction": 0.000732,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.07% of channels at Q8/FP16 (effective +0.006 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.0.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.0.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.535,
+      "sidecar_bytes": 23592,
+      "sidecar_fraction": 0.01,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 1.00% of channels at Q8/FP16 (effective +0.080 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.0.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.0.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.535,
+      "sidecar_bytes": 23592,
+      "sidecar_fraction": 0.01,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 1.00% of channels at Q8/FP16 (effective +0.080 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.0.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.0.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.513102,
+      "sidecar_bytes": 1472,
+      "sidecar_fraction": 0.003743,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.37% of channels at Q8/FP16 (effective +0.030 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.0.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.527979,
+      "sidecar_bytes": 110015,
+      "sidecar_fraction": 0.007994,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.80% of channels at Q8/FP16 (effective +0.064 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.0.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.350718,
+      "sidecar_bytes": 92480,
+      "sidecar_fraction": 0.00672,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.67% of channels at Q8/FP16 (effective +0.054 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.0.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.0.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.341937,
+      "sidecar_bytes": 71232,
+      "sidecar_fraction": 0.005176,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.52% of channels at Q8/FP16 (effective +0.041 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.1.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.1.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.510539,
+      "sidecar_bytes": 1184,
+      "sidecar_fraction": 0.003011,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.30% of channels at Q8/FP16 (effective +0.024 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.1.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.1.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.525682,
+      "sidecar_bytes": 17312,
+      "sidecar_fraction": 0.007338,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.73% of channels at Q8/FP16 (effective +0.059 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.1.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.1.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.523688,
+      "sidecar_bytes": 15968,
+      "sidecar_fraction": 0.006768,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.68% of channels at Q8/FP16 (effective +0.054 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.1.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.1.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.524211,
+      "sidecar_bytes": 2720,
+      "sidecar_fraction": 0.006917,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.69% of channels at Q8/FP16 (effective +0.055 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.1.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.524691,
+      "sidecar_bytes": 97088,
+      "sidecar_fraction": 0.007055,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.71% of channels at Q8/FP16 (effective +0.056 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.1.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.32993,
+      "sidecar_bytes": 42176,
+      "sidecar_fraction": 0.003065,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.31% of channels at Q8/FP16 (effective +0.025 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.1.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.1.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.341937,
+      "sidecar_bytes": 71232,
+      "sidecar_fraction": 0.005176,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.52% of channels at Q8/FP16 (effective +0.041 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.2.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.2.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.516235,
+      "sidecar_bytes": 1824,
+      "sidecar_fraction": 0.004639,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.46% of channels at Q8/FP16 (effective +0.037 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.2.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.2.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.52065,
+      "sidecar_bytes": 13920,
+      "sidecar_fraction": 0.0059,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.59% of channels at Q8/FP16 (effective +0.047 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.2.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.2.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.535,
+      "sidecar_bytes": 23592,
+      "sidecar_fraction": 0.01,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 1.00% of channels at Q8/FP16 (effective +0.080 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.2.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.2.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.515381,
+      "sidecar_bytes": 1728,
+      "sidecar_fraction": 0.004395,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.44% of channels at Q8/FP16 (effective +0.035 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.2.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.52666,
+      "sidecar_bytes": 104832,
+      "sidecar_fraction": 0.007617,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.76% of channels at Q8/FP16 (effective +0.061 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.2.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.337877,
+      "sidecar_bytes": 61408,
+      "sidecar_fraction": 0.004462,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.45% of channels at Q8/FP16 (effective +0.036 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.2.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.2.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.359592,
+      "sidecar_bytes": 113951,
+      "sidecar_fraction": 0.00828,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.83% of channels at Q8/FP16 (effective +0.066 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.3.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.3.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.506266,
+      "sidecar_bytes": 704,
+      "sidecar_fraction": 0.00179,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.18% of channels at Q8/FP16 (effective +0.014 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.3.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.3.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.526299,
+      "sidecar_bytes": 17728,
+      "sidecar_fraction": 0.007514,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.75% of channels at Q8/FP16 (effective +0.060 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.3.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.3.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.516758,
+      "sidecar_bytes": 11296,
+      "sidecar_fraction": 0.004788,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.48% of channels at Q8/FP16 (effective +0.038 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.3.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.3.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.514242,
+      "sidecar_bytes": 1600,
+      "sidecar_fraction": 0.004069,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.41% of channels at Q8/FP16 (effective +0.033 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.3.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.516813,
+      "sidecar_bytes": 66112,
+      "sidecar_fraction": 0.004804,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.48% of channels at Q8/FP16 (effective +0.038 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.3.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.338234,
+      "sidecar_bytes": 62272,
+      "sidecar_fraction": 0.004525,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.45% of channels at Q8/FP16 (effective +0.036 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.3.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.3.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.338182,
+      "sidecar_bytes": 62143,
+      "sidecar_fraction": 0.004515,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.45% of channels at Q8/FP16 (effective +0.036 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.4.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.4.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.512533,
+      "sidecar_bytes": 1408,
+      "sidecar_fraction": 0.003581,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.36% of channels at Q8/FP16 (effective +0.029 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.4.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.4.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.51315,
+      "sidecar_bytes": 8864,
+      "sidecar_fraction": 0.003757,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.38% of channels at Q8/FP16 (effective +0.030 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.4.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.4.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.520603,
+      "sidecar_bytes": 13888,
+      "sidecar_fraction": 0.005887,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.59% of channels at Q8/FP16 (effective +0.047 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.4.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.4.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.510539,
+      "sidecar_bytes": 1184,
+      "sidecar_fraction": 0.003011,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.30% of channels at Q8/FP16 (effective +0.024 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.4.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.521615,
+      "sidecar_bytes": 84992,
+      "sidecar_fraction": 0.006176,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.62% of channels at Q8/FP16 (effective +0.049 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.4.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.354633,
+      "sidecar_bytes": 101952,
+      "sidecar_fraction": 0.007408,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.74% of channels at Q8/FP16 (effective +0.059 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.4.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.4.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.337057,
+      "sidecar_bytes": 59424,
+      "sidecar_fraction": 0.004318,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.43% of channels at Q8/FP16 (effective +0.035 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.5.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.5.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.512817,
+      "sidecar_bytes": 1440,
+      "sidecar_fraction": 0.003662,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.37% of channels at Q8/FP16 (effective +0.029 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.5.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.5.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.517802,
+      "sidecar_bytes": 12000,
+      "sidecar_fraction": 0.005086,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.51% of channels at Q8/FP16 (effective +0.041 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.5.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.5.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.518134,
+      "sidecar_bytes": 12224,
+      "sidecar_fraction": 0.005181,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.52% of channels at Q8/FP16 (effective +0.041 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.5.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.5.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.517375,
+      "sidecar_bytes": 1952,
+      "sidecar_fraction": 0.004964,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.50% of channels at Q8/FP16 (effective +0.040 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.5.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.513957,
+      "sidecar_bytes": 54879,
+      "sidecar_fraction": 0.003988,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.40% of channels at Q8/FP16 (effective +0.032 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.5.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.335841,
+      "sidecar_bytes": 56480,
+      "sidecar_fraction": 0.004104,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.41% of channels at Q8/FP16 (effective +0.033 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.5.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.5.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.33756,
+      "sidecar_bytes": 60640,
+      "sidecar_fraction": 0.004406,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.44% of channels at Q8/FP16 (effective +0.035 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.6.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.6.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.515666,
+      "sidecar_bytes": 1760,
+      "sidecar_fraction": 0.004476,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.45% of channels at Q8/FP16 (effective +0.036 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.6.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.6.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.530904,
+      "sidecar_bytes": 20832,
+      "sidecar_fraction": 0.00883,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.88% of channels at Q8/FP16 (effective +0.071 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.6.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.6.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.528625,
+      "sidecar_bytes": 19296,
+      "sidecar_fraction": 0.008179,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.82% of channels at Q8/FP16 (effective +0.065 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.6.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.6.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.513957,
+      "sidecar_bytes": 1568,
+      "sidecar_fraction": 0.003988,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.40% of channels at Q8/FP16 (effective +0.032 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.6.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.522347,
+      "sidecar_bytes": 87872,
+      "sidecar_fraction": 0.006385,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.64% of channels at Q8/FP16 (effective +0.051 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.6.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.352265,
+      "sidecar_bytes": 96224,
+      "sidecar_fraction": 0.006992,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.70% of channels at Q8/FP16 (effective +0.056 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.6.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.6.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.339173,
+      "sidecar_bytes": 64544,
+      "sidecar_fraction": 0.00469,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.47% of channels at Q8/FP16 (effective +0.038 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.7.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.7.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.516235,
+      "sidecar_bytes": 1824,
+      "sidecar_fraction": 0.004639,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.46% of channels at Q8/FP16 (effective +0.037 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.7.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.7.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.519701,
+      "sidecar_bytes": 13280,
+      "sidecar_fraction": 0.005629,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.56% of channels at Q8/FP16 (effective +0.045 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.7.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.7.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.518609,
+      "sidecar_bytes": 12544,
+      "sidecar_fraction": 0.005317,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.53% of channels at Q8/FP16 (effective +0.043 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.7.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.7.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.518514,
+      "sidecar_bytes": 2080,
+      "sidecar_fraction": 0.00529,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.53% of channels at Q8/FP16 (effective +0.042 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.7.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.530176,
+      "sidecar_bytes": 118656,
+      "sidecar_fraction": 0.008622,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.86% of channels at Q8/FP16 (effective +0.069 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.7.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.349832,
+      "sidecar_bytes": 90336,
+      "sidecar_fraction": 0.006564,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.66% of channels at Q8/FP16 (effective +0.053 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.7.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.7.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.347095,
+      "sidecar_bytes": 83712,
+      "sidecar_fraction": 0.006083,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.61% of channels at Q8/FP16 (effective +0.049 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.8.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.8.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.526489,
+      "sidecar_bytes": 2976,
+      "sidecar_fraction": 0.007568,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.76% of channels at Q8/FP16 (effective +0.061 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.8.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.8.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.518182,
+      "sidecar_bytes": 12256,
+      "sidecar_fraction": 0.005195,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.52% of channels at Q8/FP16 (effective +0.042 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.8.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.8.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.535,
+      "sidecar_bytes": 23592,
+      "sidecar_fraction": 0.01,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 1.00% of channels at Q8/FP16 (effective +0.080 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.8.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.8.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.513957,
+      "sidecar_bytes": 1568,
+      "sidecar_fraction": 0.003988,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.40% of channels at Q8/FP16 (effective +0.032 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.8.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.518742,
+      "sidecar_bytes": 73696,
+      "sidecar_fraction": 0.005355,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.54% of channels at Q8/FP16 (effective +0.043 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.8.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.347227,
+      "sidecar_bytes": 84032,
+      "sidecar_fraction": 0.006106,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.61% of channels at Q8/FP16 (effective +0.049 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.8.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.8.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.343008,
+      "sidecar_bytes": 73824,
+      "sidecar_fraction": 0.005364,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.54% of channels at Q8/FP16 (effective +0.043 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.9.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.9.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.512248,
+      "sidecar_bytes": 1376,
+      "sidecar_fraction": 0.003499,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.35% of channels at Q8/FP16 (effective +0.028 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.9.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.9.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.513814,
+      "sidecar_bytes": 9312,
+      "sidecar_fraction": 0.003947,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.39% of channels at Q8/FP16 (effective +0.032 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.9.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.9.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.522407,
+      "sidecar_bytes": 15104,
+      "sidecar_fraction": 0.006402,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.64% of channels at Q8/FP16 (effective +0.051 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.9.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.9.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.512817,
+      "sidecar_bytes": 1440,
+      "sidecar_fraction": 0.003662,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.37% of channels at Q8/FP16 (effective +0.029 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.9.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.514193,
+      "sidecar_bytes": 55808,
+      "sidecar_fraction": 0.004055,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.41% of channels at Q8/FP16 (effective +0.032 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.9.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.346143,
+      "sidecar_bytes": 81408,
+      "sidecar_fraction": 0.005915,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.59% of channels at Q8/FP16 (effective +0.047 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.9.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.9.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.337639,
+      "sidecar_bytes": 60832,
+      "sidecar_fraction": 0.00442,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.44% of channels at Q8/FP16 (effective +0.035 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.10.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.10.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.519084,
+      "sidecar_bytes": 2144,
+      "sidecar_fraction": 0.005452,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.55% of channels at Q8/FP16 (effective +0.044 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.10.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.10.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.508592,
+      "sidecar_bytes": 5792,
+      "sidecar_fraction": 0.002455,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.25% of channels at Q8/FP16 (effective +0.020 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.10.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.10.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.535,
+      "sidecar_bytes": 23592,
+      "sidecar_fraction": 0.01,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 1.00% of channels at Q8/FP16 (effective +0.080 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.10.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.10.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.512817,
+      "sidecar_bytes": 1440,
+      "sidecar_fraction": 0.003662,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.37% of channels at Q8/FP16 (effective +0.029 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.10.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.516227,
+      "sidecar_bytes": 63808,
+      "sidecar_fraction": 0.004636,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.46% of channels at Q8/FP16 (effective +0.037 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.10.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.34802,
+      "sidecar_bytes": 85952,
+      "sidecar_fraction": 0.006245,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.62% of channels at Q8/FP16 (effective +0.050 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.10.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.10.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.339068,
+      "sidecar_bytes": 64288,
+      "sidecar_fraction": 0.004671,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.47% of channels at Q8/FP16 (effective +0.037 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.11.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.11.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.510254,
+      "sidecar_bytes": 1152,
+      "sidecar_fraction": 0.00293,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.29% of channels at Q8/FP16 (effective +0.023 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.11.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.11.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.519843,
+      "sidecar_bytes": 13376,
+      "sidecar_fraction": 0.005669,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.57% of channels at Q8/FP16 (effective +0.045 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.11.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.11.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.520081,
+      "sidecar_bytes": 13536,
+      "sidecar_fraction": 0.005737,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.57% of channels at Q8/FP16 (effective +0.046 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.11.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.11.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.514526,
+      "sidecar_bytes": 1632,
+      "sidecar_fraction": 0.00415,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.42% of channels at Q8/FP16 (effective +0.033 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.11.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.514225,
+      "sidecar_bytes": 55936,
+      "sidecar_fraction": 0.004064,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.41% of channels at Q8/FP16 (effective +0.033 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.11.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.358243,
+      "sidecar_bytes": 110688,
+      "sidecar_fraction": 0.008043,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.80% of channels at Q8/FP16 (effective +0.064 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.11.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.11.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.342678,
+      "sidecar_bytes": 73024,
+      "sidecar_fraction": 0.005306,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.53% of channels at Q8/FP16 (effective +0.042 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.12.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.12.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.533325,
+      "sidecar_bytes": 3744,
+      "sidecar_fraction": 0.009521,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.95% of channels at Q8/FP16 (effective +0.076 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.12.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.12.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.513577,
+      "sidecar_bytes": 9152,
+      "sidecar_fraction": 0.003879,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.39% of channels at Q8/FP16 (effective +0.031 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.12.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.12.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.532756,
+      "sidecar_bytes": 22080,
+      "sidecar_fraction": 0.009359,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.94% of channels at Q8/FP16 (effective +0.075 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.12.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.12.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.514526,
+      "sidecar_bytes": 1632,
+      "sidecar_fraction": 0.00415,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.42% of channels at Q8/FP16 (effective +0.033 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.12.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.518669,
+      "sidecar_bytes": 73408,
+      "sidecar_fraction": 0.005334,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.53% of channels at Q8/FP16 (effective +0.043 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.12.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.353813,
+      "sidecar_bytes": 99968,
+      "sidecar_fraction": 0.007264,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.73% of channels at Q8/FP16 (effective +0.058 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.12.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.12.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.348787,
+      "sidecar_bytes": 87808,
+      "sidecar_fraction": 0.00638,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.64% of channels at Q8/FP16 (effective +0.051 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.13.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.13.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.510539,
+      "sidecar_bytes": 1184,
+      "sidecar_fraction": 0.003011,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.30% of channels at Q8/FP16 (effective +0.024 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.13.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.13.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.51652,
+      "sidecar_bytes": 11136,
+      "sidecar_fraction": 0.00472,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.47% of channels at Q8/FP16 (effective +0.038 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.13.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.13.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.514811,
+      "sidecar_bytes": 9984,
+      "sidecar_fraction": 0.004232,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.42% of channels at Q8/FP16 (effective +0.034 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.13.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.13.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.524211,
+      "sidecar_bytes": 2720,
+      "sidecar_fraction": 0.006917,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.69% of channels at Q8/FP16 (effective +0.055 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.13.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.514819,
+      "sidecar_bytes": 58271,
+      "sidecar_fraction": 0.004234,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.42% of channels at Q8/FP16 (effective +0.034 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.13.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.349303,
+      "sidecar_bytes": 89056,
+      "sidecar_fraction": 0.006471,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.65% of channels at Q8/FP16 (effective +0.052 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.13.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.13.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.343736,
+      "sidecar_bytes": 75584,
+      "sidecar_fraction": 0.005492,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.55% of channels at Q8/FP16 (effective +0.044 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.14.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.14.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.528768,
+      "sidecar_bytes": 3232,
+      "sidecar_fraction": 0.008219,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.82% of channels at Q8/FP16 (effective +0.066 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.14.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.14.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.520365,
+      "sidecar_bytes": 13728,
+      "sidecar_fraction": 0.005819,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.58% of channels at Q8/FP16 (effective +0.047 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.14.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.14.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.535,
+      "sidecar_bytes": 23592,
+      "sidecar_fraction": 0.01,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 1.00% of channels at Q8/FP16 (effective +0.080 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.14.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.14.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.518514,
+      "sidecar_bytes": 2080,
+      "sidecar_fraction": 0.00529,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.53% of channels at Q8/FP16 (effective +0.042 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.14.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.519295,
+      "sidecar_bytes": 75872,
+      "sidecar_fraction": 0.005513,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.55% of channels at Q8/FP16 (effective +0.044 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.14.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.349105,
+      "sidecar_bytes": 88576,
+      "sidecar_fraction": 0.006436,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.64% of channels at Q8/FP16 (effective +0.051 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.14.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.14.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.349065,
+      "sidecar_bytes": 88480,
+      "sidecar_fraction": 0.006429,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.64% of channels at Q8/FP16 (effective +0.051 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.15.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.15.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.52478,
+      "sidecar_bytes": 2784,
+      "sidecar_fraction": 0.00708,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.71% of channels at Q8/FP16 (effective +0.057 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.15.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.15.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.517042,
+      "sidecar_bytes": 11488,
+      "sidecar_fraction": 0.004869,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.49% of channels at Q8/FP16 (effective +0.039 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.15.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.15.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.515144,
+      "sidecar_bytes": 10208,
+      "sidecar_fraction": 0.004327,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.43% of channels at Q8/FP16 (effective +0.035 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.15.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.15.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.507406,
+      "sidecar_bytes": 832,
+      "sidecar_fraction": 0.002116,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.21% of channels at Q8/FP16 (effective +0.017 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.15.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.517684,
+      "sidecar_bytes": 69536,
+      "sidecar_fraction": 0.005053,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.51% of channels at Q8/FP16 (effective +0.040 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.15.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.35454,
+      "sidecar_bytes": 101728,
+      "sidecar_fraction": 0.007392,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.74% of channels at Q8/FP16 (effective +0.059 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.15.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.15.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.343127,
+      "sidecar_bytes": 74112,
+      "sidecar_fraction": 0.005385,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.54% of channels at Q8/FP16 (effective +0.043 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.16.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.16.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.519653,
+      "sidecar_bytes": 2208,
+      "sidecar_fraction": 0.005615,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.56% of channels at Q8/FP16 (effective +0.045 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.16.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.16.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.515428,
+      "sidecar_bytes": 10400,
+      "sidecar_fraction": 0.004408,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.44% of channels at Q8/FP16 (effective +0.035 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.16.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.16.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.517992,
+      "sidecar_bytes": 12128,
+      "sidecar_fraction": 0.005141,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.51% of channels at Q8/FP16 (effective +0.041 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.16.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.16.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.513102,
+      "sidecar_bytes": 1472,
+      "sidecar_fraction": 0.003743,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.37% of channels at Q8/FP16 (effective +0.030 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.16.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.515031,
+      "sidecar_bytes": 59104,
+      "sidecar_fraction": 0.004295,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.43% of channels at Q8/FP16 (effective +0.034 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.16.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.355651,
+      "sidecar_bytes": 104416,
+      "sidecar_fraction": 0.007587,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.76% of channels at Q8/FP16 (effective +0.061 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.16.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.16.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.344767,
+      "sidecar_bytes": 78080,
+      "sidecar_fraction": 0.005673,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.57% of channels at Q8/FP16 (effective +0.045 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.17.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.17.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.535,
+      "sidecar_bytes": 3932,
+      "sidecar_fraction": 0.01,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 1.00% of channels at Q8/FP16 (effective +0.080 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.17.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.17.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.517375,
+      "sidecar_bytes": 11712,
+      "sidecar_fraction": 0.004964,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.50% of channels at Q8/FP16 (effective +0.040 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.17.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.17.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.522929,
+      "sidecar_bytes": 15456,
+      "sidecar_fraction": 0.006551,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.66% of channels at Q8/FP16 (effective +0.052 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.17.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.17.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.516805,
+      "sidecar_bytes": 1888,
+      "sidecar_fraction": 0.004801,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.48% of channels at Q8/FP16 (effective +0.038 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.17.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.51709,
+      "sidecar_bytes": 67200,
+      "sidecar_fraction": 0.004883,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.49% of channels at Q8/FP16 (effective +0.039 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.17.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.360451,
+      "sidecar_bytes": 116032,
+      "sidecar_fraction": 0.008431,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.84% of channels at Q8/FP16 (effective +0.067 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.17.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.17.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.344913,
+      "sidecar_bytes": 78432,
+      "sidecar_fraction": 0.005699,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.57% of channels at Q8/FP16 (effective +0.046 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.18.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.18.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.519653,
+      "sidecar_bytes": 2208,
+      "sidecar_fraction": 0.005615,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.56% of channels at Q8/FP16 (effective +0.045 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.18.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.18.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.519748,
+      "sidecar_bytes": 13312,
+      "sidecar_fraction": 0.005642,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.56% of channels at Q8/FP16 (effective +0.045 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.18.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.18.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.520603,
+      "sidecar_bytes": 13888,
+      "sidecar_fraction": 0.005887,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.59% of channels at Q8/FP16 (effective +0.047 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.18.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.18.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.513957,
+      "sidecar_bytes": 1568,
+      "sidecar_fraction": 0.003988,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.40% of channels at Q8/FP16 (effective +0.032 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.18.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.521623,
+      "sidecar_bytes": 85024,
+      "sidecar_fraction": 0.006178,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.62% of channels at Q8/FP16 (effective +0.049 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.18.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.362686,
+      "sidecar_bytes": 121440,
+      "sidecar_fraction": 0.008824,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.88% of channels at Q8/FP16 (effective +0.071 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.18.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.18.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.347121,
+      "sidecar_bytes": 83776,
+      "sidecar_fraction": 0.006087,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.61% of channels at Q8/FP16 (effective +0.049 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.19.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.19.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.532756,
+      "sidecar_bytes": 3680,
+      "sidecar_fraction": 0.009359,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.94% of channels at Q8/FP16 (effective +0.075 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.19.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.19.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.52027,
+      "sidecar_bytes": 13664,
+      "sidecar_fraction": 0.005792,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.58% of channels at Q8/FP16 (effective +0.046 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.19.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.19.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.531759,
+      "sidecar_bytes": 21408,
+      "sidecar_fraction": 0.009074,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.91% of channels at Q8/FP16 (effective +0.073 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.19.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.19.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.535,
+      "sidecar_bytes": 3932,
+      "sidecar_fraction": 0.01,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 1.00% of channels at Q8/FP16 (effective +0.080 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.19.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.534082,
+      "sidecar_bytes": 134016,
+      "sidecar_fraction": 0.009738,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.97% of channels at Q8/FP16 (effective +0.078 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.19.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.364286,
+      "sidecar_bytes": 125312,
+      "sidecar_fraction": 0.009105,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.91% of channels at Q8/FP16 (effective +0.073 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.19.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.19.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.351313,
+      "sidecar_bytes": 93920,
+      "sidecar_fraction": 0.006824,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.68% of channels at Q8/FP16 (effective +0.055 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.20.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.20.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.535,
+      "sidecar_bytes": 3932,
+      "sidecar_fraction": 0.01,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 1.00% of channels at Q8/FP16 (effective +0.080 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.20.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.20.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.523214,
+      "sidecar_bytes": 15648,
+      "sidecar_fraction": 0.006632,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.66% of channels at Q8/FP16 (effective +0.053 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.20.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.20.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.52027,
+      "sidecar_bytes": 13664,
+      "sidecar_fraction": 0.005792,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.58% of channels at Q8/FP16 (effective +0.046 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.20.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.20.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.521077,
+      "sidecar_bytes": 2368,
+      "sidecar_fraction": 0.006022,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.60% of channels at Q8/FP16 (effective +0.048 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.20.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.516919,
+      "sidecar_bytes": 66528,
+      "sidecar_fraction": 0.004834,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.48% of channels at Q8/FP16 (effective +0.039 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.20.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.357833,
+      "sidecar_bytes": 109695,
+      "sidecar_fraction": 0.007971,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.80% of channels at Q8/FP16 (effective +0.064 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.20.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.20.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.341779,
+      "sidecar_bytes": 70848,
+      "sidecar_fraction": 0.005148,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.51% of channels at Q8/FP16 (effective +0.041 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.21.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.21.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.521362,
+      "sidecar_bytes": 2400,
+      "sidecar_fraction": 0.006104,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.61% of channels at Q8/FP16 (effective +0.049 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.21.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.21.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.526157,
+      "sidecar_bytes": 17632,
+      "sidecar_fraction": 0.007473,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.75% of channels at Q8/FP16 (effective +0.060 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.21.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.21.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.516093,
+      "sidecar_bytes": 10848,
+      "sidecar_fraction": 0.004598,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.46% of channels at Q8/FP16 (effective +0.037 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.21.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.21.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.513957,
+      "sidecar_bytes": 1568,
+      "sidecar_fraction": 0.003988,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.40% of channels at Q8/FP16 (effective +0.032 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.21.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.522192,
+      "sidecar_bytes": 87264,
+      "sidecar_fraction": 0.006341,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.63% of channels at Q8/FP16 (effective +0.051 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.21.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.362977,
+      "sidecar_bytes": 122144,
+      "sidecar_fraction": 0.008875,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.89% of channels at Q8/FP16 (effective +0.071 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.21.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.21.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.342651,
+      "sidecar_bytes": 72960,
+      "sidecar_fraction": 0.005301,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.53% of channels at Q8/FP16 (effective +0.042 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.22.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.22.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.527629,
+      "sidecar_bytes": 3104,
+      "sidecar_fraction": 0.007894,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.79% of channels at Q8/FP16 (effective +0.063 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.22.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.22.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.52554,
+      "sidecar_bytes": 17216,
+      "sidecar_fraction": 0.007297,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.73% of channels at Q8/FP16 (effective +0.058 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.22.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.22.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.520128,
+      "sidecar_bytes": 13568,
+      "sidecar_fraction": 0.005751,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.58% of channels at Q8/FP16 (effective +0.046 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.22.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.22.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.526489,
+      "sidecar_bytes": 2976,
+      "sidecar_fraction": 0.007568,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.76% of channels at Q8/FP16 (effective +0.061 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.22.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.518538,
+      "sidecar_bytes": 72896,
+      "sidecar_fraction": 0.005297,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.53% of channels at Q8/FP16 (effective +0.042 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.22.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.361575,
+      "sidecar_bytes": 118752,
+      "sidecar_fraction": 0.008629,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.86% of channels at Q8/FP16 (effective +0.069 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.22.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.22.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.344423,
+      "sidecar_bytes": 77248,
+      "sidecar_fraction": 0.005613,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.56% of channels at Q8/FP16 (effective +0.045 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.23.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.23.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.535,
+      "sidecar_bytes": 3932,
+      "sidecar_fraction": 0.01,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 1.00% of channels at Q8/FP16 (effective +0.080 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.23.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.23.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.520745,
+      "sidecar_bytes": 13984,
+      "sidecar_fraction": 0.005927,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.59% of channels at Q8/FP16 (effective +0.047 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.23.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.23.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.517185,
+      "sidecar_bytes": 11584,
+      "sidecar_fraction": 0.00491,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.49% of channels at Q8/FP16 (effective +0.039 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.23.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.23.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.512533,
+      "sidecar_bytes": 1408,
+      "sidecar_fraction": 0.003581,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.36% of channels at Q8/FP16 (effective +0.029 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.23.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.512687,
+      "sidecar_bytes": 49888,
+      "sidecar_fraction": 0.003625,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.36% of channels at Q8/FP16 (effective +0.029 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.23.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.34761,
+      "sidecar_bytes": 84960,
+      "sidecar_fraction": 0.006173,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.62% of channels at Q8/FP16 (effective +0.049 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.23.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.23.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.340668,
+      "sidecar_bytes": 68160,
+      "sidecar_fraction": 0.004953,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.50% of channels at Q8/FP16 (effective +0.040 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.24.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.24.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.530192,
+      "sidecar_bytes": 3392,
+      "sidecar_fraction": 0.008626,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.86% of channels at Q8/FP16 (effective +0.069 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.24.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.24.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.524448,
+      "sidecar_bytes": 16480,
+      "sidecar_fraction": 0.006985,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.70% of channels at Q8/FP16 (effective +0.056 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.24.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.24.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.517375,
+      "sidecar_bytes": 11712,
+      "sidecar_fraction": 0.004964,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.50% of channels at Q8/FP16 (effective +0.040 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.24.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.24.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.528483,
+      "sidecar_bytes": 3200,
+      "sidecar_fraction": 0.008138,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.81% of channels at Q8/FP16 (effective +0.065 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.24.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.509465,
+      "sidecar_bytes": 37216,
+      "sidecar_fraction": 0.002704,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.27% of channels at Q8/FP16 (effective +0.022 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.24.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.341567,
+      "sidecar_bytes": 70336,
+      "sidecar_fraction": 0.005111,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.51% of channels at Q8/FP16 (effective +0.041 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.24.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.24.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.335537,
+      "sidecar_bytes": 55744,
+      "sidecar_fraction": 0.00405,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.41% of channels at Q8/FP16 (effective +0.032 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.25.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.25.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.535,
+      "sidecar_bytes": 3932,
+      "sidecar_fraction": 0.01,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 1.00% of channels at Q8/FP16 (effective +0.080 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.25.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.25.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.535,
+      "sidecar_bytes": 23592,
+      "sidecar_fraction": 0.01,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 1.00% of channels at Q8/FP16 (effective +0.080 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.25.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.25.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.519511,
+      "sidecar_bytes": 13152,
+      "sidecar_fraction": 0.005575,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.56% of channels at Q8/FP16 (effective +0.045 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.25.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.25.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.522786,
+      "sidecar_bytes": 2560,
+      "sidecar_fraction": 0.00651,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.65% of channels at Q8/FP16 (effective +0.052 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.25.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.510588,
+      "sidecar_bytes": 41632,
+      "sidecar_fraction": 0.003025,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.30% of channels at Q8/FP16 (effective +0.024 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.25.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.343617,
+      "sidecar_bytes": 75296,
+      "sidecar_fraction": 0.005471,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.55% of channels at Q8/FP16 (effective +0.044 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.25.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.25.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.335431,
+      "sidecar_bytes": 55488,
+      "sidecar_fraction": 0.004032,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.40% of channels at Q8/FP16 (effective +0.032 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.26.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.26.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.535,
+      "sidecar_bytes": 3932,
+      "sidecar_fraction": 0.01,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 1.00% of channels at Q8/FP16 (effective +0.080 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.26.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.26.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.507121,
+      "sidecar_bytes": 4800,
+      "sidecar_fraction": 0.002035,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.20% of channels at Q8/FP16 (effective +0.016 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.26.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.26.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.522644,
+      "sidecar_bytes": 15264,
+      "sidecar_fraction": 0.00647,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.65% of channels at Q8/FP16 (effective +0.052 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.26.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.26.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.51766,
+      "sidecar_bytes": 1984,
+      "sidecar_fraction": 0.005046,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.50% of channels at Q8/FP16 (effective +0.040 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.26.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.51377,
+      "sidecar_bytes": 54144,
+      "sidecar_fraction": 0.003934,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.39% of channels at Q8/FP16 (effective +0.031 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.26.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.343352,
+      "sidecar_bytes": 74656,
+      "sidecar_fraction": 0.005425,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.54% of channels at Q8/FP16 (effective +0.043 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.26.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.26.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.335285,
+      "sidecar_bytes": 55135,
+      "sidecar_fraction": 0.004006,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.40% of channels at Q8/FP16 (effective +0.032 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.27.self_attn.k_proj.bias",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.27.self_attn.k_proj.weight",
+      "role": "attn_k",
+      "format": "Q4_0",
+      "bpw": 4.535,
+      "sidecar_bytes": 3932,
+      "sidecar_fraction": 0.01,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_k ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 1.00% of channels at Q8/FP16 (effective +0.080 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.27.input_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.27.self_attn.o_proj.weight",
+      "role": "attn_o",
+      "format": "Q4_0",
+      "bpw": 4.535,
+      "sidecar_bytes": 23592,
+      "sidecar_fraction": 0.01,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_o ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 1.00% of channels at Q8/FP16 (effective +0.080 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.27.self_attn.q_proj.bias",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.27.self_attn.q_proj.weight",
+      "role": "attn_q",
+      "format": "Q4_0",
+      "bpw": 4.517754,
+      "sidecar_bytes": 11968,
+      "sidecar_fraction": 0.005073,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_q ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.51% of channels at Q8/FP16 (effective +0.041 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.27.self_attn.v_proj.bias",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.27.self_attn.v_proj.weight",
+      "role": "attn_v",
+      "format": "Q4_0",
+      "bpw": 4.525065,
+      "sidecar_bytes": 2816,
+      "sidecar_fraction": 0.007161,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role attn_v ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.72% of channels at Q8/FP16 (effective +0.057 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.27.mlp.down_proj.weight",
+      "role": "ffn_down",
+      "format": "Q4_0",
+      "bpw": 4.522396,
+      "sidecar_bytes": 88064,
+      "sidecar_fraction": 0.006399,
+      "reasons": [
+        "candidate Q4_0 (4.500 bpw payload)",
+        "role ffn_down ladder starts at Q4_0 (4.500 bpw)",
+        "outlier sidecar 0.64% of channels at Q8/FP16 (effective +0.051 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.27.mlp.gate_proj.weight",
+      "role": "ffn_gate",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.346182,
+      "sidecar_bytes": 81504,
+      "sidecar_fraction": 0.005922,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_gate ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.59% of channels at Q8/FP16 (effective +0.047 bpw)"
+      ]
+    },
+    {
+      "name": "model.layers.27.post_attention_layernorm.weight",
+      "role": "norm",
+      "format": "source:0",
+      "bpw": 32.0,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "role norm is protected: keep source precision",
+        "keeping source dtype id=0 (32.00 bpw)",
+        "role marked protected by plan section 5"
+      ]
+    },
+    {
+      "name": "model.layers.27.mlp.up_proj.weight",
+      "role": "ffn_up",
+      "format": "QWN-HyperVSQ-2",
+      "bpw": 2.338816,
+      "sidecar_bytes": 63680,
+      "sidecar_fraction": 0.004627,
+      "reasons": [
+        "candidate QWN-HyperVSQ-2 (2.312 bpw payload)",
+        "role ffn_up ladder starts at QWN-HyperVSQ-2 (2.312 bpw)",
+        "outlier sidecar 0.46% of channels at Q8/FP16 (effective +0.037 bpw)"
+      ]
+    },
+    {
+      "name": "__qwn.config",
+      "role": "unknown",
+      "format": "Q8_0",
+      "bpw": 8.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q8_0 (8.500 bpw payload)",
+        "role unknown ladder starts at Q8_0 (8.500 bpw)"
+      ]
+    },
+    {
+      "name": "__qwn.tokenizer",
+      "role": "unknown",
+      "format": "Q8_0",
+      "bpw": 8.5,
+      "sidecar_bytes": 0,
+      "sidecar_fraction": 0.0,
+      "reasons": [
+        "candidate Q8_0 (8.500 bpw payload)",
+        "role unknown ladder starts at Q8_0 (8.500 bpw)"
+      ]
+    }
+  ],
+  "decisions": [],
+  "validation": {
+    "ok": true,
+    "issues": [
+      {
+        "severity": "warn",
+        "tensor": "",
+        "code": "plan.budget",
+        "message": "achieved 7.68 bpw exceeds target 3.50 bpw"
+      }
+    ]
+  }
+}

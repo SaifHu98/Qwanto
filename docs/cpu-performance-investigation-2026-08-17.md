@@ -71,15 +71,15 @@ Each benchmark record includes a `runtime_config_snapshot` containing these
 values, the prompt hash, selected kernel, model dtype, and decode function.
 
 ```powershell
-python -m benchmarks.benchmark_runtime_phases --mode cold-start --model experiments/results/4B_hyper_vsq2.qwn --executable c/qwnrun_investigation.exe --backend cpu --threads 32 --context-size 4096 --max-tokens 8 --seed 0 --timeout 180 --output D:\EcoUni\qwanto-investigation-clean\cold_start_70083b1.json
+python -m benchmarks.benchmark_runtime_phases --mode cold-start --model experiments/results/4B_hyper_vsq2.qwn --executable c/qwnrun_investigation.exe --backend cpu --threads 32 --context-size 4096 --max-tokens 8 --seed 0 --timeout 180 --output <investigation-clean>/cold_start_70083b1.json
 
-python -m benchmarks.benchmark_runtime_phases --mode prefill --model experiments/results/4B_hyper_vsq2.qwn --executable c/qwnrun_investigation.exe --backend cpu --threads 32 --context-size 4096 --max-tokens 8 --seed 0 --warmup-tokens 8 --timeout 240 --output D:\EcoUni\qwanto-investigation-clean\prefill_70083b1.json
+python -m benchmarks.benchmark_runtime_phases --mode prefill --model experiments/results/4B_hyper_vsq2.qwn --executable c/qwnrun_investigation.exe --backend cpu --threads 32 --context-size 4096 --max-tokens 8 --seed 0 --warmup-tokens 8 --timeout 240 --output <investigation-clean>/prefill_70083b1.json
 
-python -m benchmarks.benchmark_warm_repeats --model experiments/results/4B_hyper_vsq2.qwn --executable c/qwnrun_investigation.exe --backend cpu --threads 32 --context-size 4096 --max-tokens 8 --seed 0 --warmup-tokens 8 --repeats 5 --timeout 240 --output D:\EcoUni\qwanto-investigation-clean\warm_repeats_70083b1.json
+python -m benchmarks.benchmark_warm_repeats --model experiments/results/4B_hyper_vsq2.qwn --executable c/qwnrun_investigation.exe --backend cpu --threads 32 --context-size 4096 --max-tokens 8 --seed 0 --warmup-tokens 8 --repeats 5 --timeout 240 --output <investigation-clean>/warm_repeats_70083b1.json
 
-python -m benchmarks.benchmark_reproducible --model experiments/results/4B_hyper_vsq2.qwn --executable c/qwnrun_investigation.exe --backend cpu --threads 32 --context-size 4096 --max-tokens 64 --seed 0 --warmup-tokens 8 --timeout 240 --output D:\EcoUni\qwanto-investigation-clean\one_shot_64_70083b1.json
+python -m benchmarks.benchmark_reproducible --model experiments/results/4B_hyper_vsq2.qwn --executable c/qwnrun_investigation.exe --backend cpu --threads 32 --context-size 4096 --max-tokens 64 --seed 0 --warmup-tokens 8 --timeout 240 --output <investigation-clean>/one_shot_64_70083b1.json
 
-python -m benchmarks.benchmark_thread_scaling --model experiments/results/4B_hyper_vsq2.qwn --executable c/qwnrun_investigation.exe --backend cpu --threads 1,2,4,8,16,32 --context-size 4096 --max-tokens 8 --seed 0 --warmup-tokens 8 --timeout 300 --output D:\EcoUni\qwanto-investigation-clean\thread_scaling_70083b1.json
+python -m benchmarks.benchmark_thread_scaling --model experiments/results/4B_hyper_vsq2.qwn --executable c/qwnrun_investigation.exe --backend cpu --threads 1,2,4,8,16,32 --context-size 4096 --max-tokens 8 --seed 0 --warmup-tokens 8 --timeout 300 --output <investigation-clean>/thread_scaling_70083b1.json
 
 python -m pytest c/tests/test_runtime_benchmark.py c/tests/test_phase23_hypervsq2_and_speculative.py c/tests/test_real_qwnrun_serve_e2e.py -q
 c/tests/test_hypervsq2_investigation.exe
@@ -87,12 +87,12 @@ c/tests/test_hypervsq2_investigation.exe
 
 Evidence files:
 
-- `D:\EcoUni\qwanto-investigation-clean\cold_start_70083b1.json`
-- `D:\EcoUni\qwanto-investigation-clean\prefill_70083b1.json`
-- `D:\EcoUni\qwanto-investigation-clean\warm_repeats_70083b1.json`
-- `D:\EcoUni\qwanto-investigation-clean\one_shot_64_70083b1.json`
-- `D:\EcoUni\qwanto-investigation-clean\thread_scaling_70083b1.json`
-- Scalar comparison: `D:\EcoUni\qwanto-investigation-clean\warm_decode_repeats_scalar_before.json`
+- `<investigation-clean>/cold_start_70083b1.json`
+- `<investigation-clean>/prefill_70083b1.json`
+- `<investigation-clean>/warm_repeats_70083b1.json`
+- `<investigation-clean>/one_shot_64_70083b1.json`
+- `<investigation-clean>/thread_scaling_70083b1.json`
+- Scalar comparison: `<investigation-clean>/warm_decode_repeats_scalar_before.json`
 
 ## Raw runtime output
 

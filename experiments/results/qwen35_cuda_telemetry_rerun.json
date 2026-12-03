@@ -1,0 +1,24 @@
+{
+  "date": "2026-11-22",
+  "command": "c\\qwnrun.exe experiments\\results\\q35_4b_hf_q8_0.qwn The capital of France is 1 32 --backend cuda --kv-cache fp16 --threads 16 --thinking none",
+  "artifact": {
+    "path": "experiments/results/q35_4b_hf_q8_0.qwn",
+    "sha256": "797630d8318708b194a675d04706f027e71c8820225f43c5efeebb290e37b45a"
+  },
+  "qwnrun_sha256": "461a4afea94048d5568883946387f2e7d1e32738940c0a97b760d288d12c7812",
+  "cuda_dll_sha256": "04b998e42b882464c1c389d4c7bc96a5e08cff254ad282b2f2bf86406113bcde",
+  "telemetry": {
+    "backend": "cuda",
+    "kernel": "q8-0-34-warp-f32",
+    "cuda_dll_sha256": null,
+    "gpu_matmul_count": "498",
+    "cpu_fallback_count": "0",
+    "unsupported_projection_count": null,
+    "gpu_kernel_launch_count": null,
+    "gpu_projection_count": null,
+    "cuda_f32_gemv_count": "0",
+    "cuda_f32_router_gemv_count": "0",
+    "kv_cache_mode_actual": "fp16"
+  },
+  "result_detail": "qwnrun result detail: backend=cuda kernel=q8-0-34-warp-f32 gpu_matmul_count=498 cpu_fallback_count=0 cuda_f32_gemv_count=0 cuda_f32_router_gemv_count=0 active_threads=0 dispatch_reason=Unavailable decode_function=qwn_decoder_generate thinking_mode=none prompt_tokens=5 prefill_ms=1773.242 decode_wall_ms=211.619 sampling_ms=0.018 prefill_tok_per_sec=2.819695 decode_tok_per_sec=4.725483 generation_wall_ms=1984.000 process_create_ms=Unavailable file_open_ms=0.100 mmap_ms=0.039 metadata_parse_ms=0.087 tokenizer_init_ms=209.179 kv_cache_alloc_ms=0.533 advisory_preload_ms=67.394 first_tensor_touch_ms=14401.436 first_real_forward_ms=16242.286 total_end_to_end_ms=16468.000 final_lm_head_calls=2 intermediate_lm_head_calls=0 final_lm_head_ms=229.862 intermediate_lm_head_ms=0.000 early_exit_decisions=0 layers_skipped=0 tokens_saved=0 activation_sum_precompute_calls=0 activation_sum_reuse_count=0 activation_sum_recompute_count=0 activation_sum_mode=precomputed hypervsq2_logical_weight_bytes=0 hypervsq2_logical_flops=0 hypervsq2_kernel_ms=0.000 swiglu_calls=64 swiglu_elements=1769472 swiglu_ms=0.895 hypervsq2_reductions_per_row=0 hypervsq2_reduction_mode=Unavailable delayed_reduction_invocation_count=0 logical_tensor_visits=499 logical_repeated_tensor_accesses=251 logical_tensors_skipped=96 logical_embedding_bytes=2720 logical_attention_bytes=623902720 logical_ffn_bytes=4812963840 logical_lm_head_bytes=1350860800 logical_other_weight_bytes=2147450880 logical_kv_bytes=819200 logical_activation_bytes=1177600 logical_temporary_bytes=279360 config_backend=cuda context_size=32 max_tokens=1 seed=0 kv_cache_mode=fp16 kv_cache_mode_actual=fp16 kv_cache_active=1 kv_cache_algorithm=FP16 kv_cache_kernel=Unavailable kv_cache_allocated_bytes=0 kv_cache_kernel_count=0 kv_cache_upload_bytes=0 kv_cache_kernel_ms=0.000 kv_cache_transfer_ms=0.000 quantization=auto kernel_requested=auto temperature=0 top_p=1"
+}

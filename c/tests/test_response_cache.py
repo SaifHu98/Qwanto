@@ -24,6 +24,12 @@ class TestResponseCache(unittest.TestCase):
         self.assertIsNotNone(cached)
         self.assertEqual(cached["choices"][0]["message"]["content"], "Quantum computing uses qubits...")
 
+        # A different completion budget must not reuse a shorter cached answer.
+        self.assertIsNone(cache.get(prompt, 0.0, 1.0, "qwanto-model", max_tokens=128))
+        cache.put(prompt, 0.0, 1.0, "qwanto-model", payload, max_tokens=32)
+        self.assertIsNone(cache.get(prompt, 0.0, 1.0, "qwanto-model", max_tokens=128))
+        self.assertIsNotNone(cache.get(prompt, 0.0, 1.0, "qwanto-model", max_tokens=32))
+
         # Temperature > 0 should not cache or return cached
         self.assertIsNone(cache.get(prompt, 0.7, 1.0, "qwanto-model"))
 

@@ -1,0 +1,150 @@
+{
+  "model": "experiments\\results\\smollm2_135m_q8_0.qwn",
+  "binary": "G:\\1\\EcoUni\\qwanto\\c\\qwnrun.exe",
+  "perplexity": [
+    {
+      "backend": "cpu",
+      "kernel": "avx2",
+      "kv_cache": "fp16",
+      "returncode": 0,
+      "tokens": 97,
+      "avg_nll": 4.5752,
+      "ppl": 97.0492,
+      "wall_seconds": 0.64,
+      "tok_per_sec": 151.56
+    },
+    {
+      "backend": "cpu",
+      "kernel": "avx2",
+      "kv_cache": "q8",
+      "returncode": 0,
+      "tokens": 97,
+      "avg_nll": 4.5713,
+      "ppl": 96.6743,
+      "wall_seconds": 0.656,
+      "tok_per_sec": 147.87
+    },
+    {
+      "backend": "cpu",
+      "kernel": "avx2",
+      "kv_cache": "turboquant-q4",
+      "returncode": 0,
+      "tokens": 97,
+      "avg_nll": 4.931,
+      "ppl": 138.5195,
+      "wall_seconds": 0.641,
+      "tok_per_sec": 151.33
+    },
+    {
+      "backend": "cpu",
+      "kernel": "vnni",
+      "kv_cache": "fp16",
+      "returncode": 0,
+      "tokens": 97,
+      "avg_nll": 4.5752,
+      "ppl": 97.049,
+      "wall_seconds": 0.718,
+      "tok_per_sec": 135.1
+    },
+    {
+      "backend": "cuda",
+      "kernel": "cuda",
+      "kv_cache": "fp16",
+      "returncode": 0,
+      "tokens": 97,
+      "avg_nll": 4.5751,
+      "ppl": 97.0418,
+      "wall_seconds": 0.406,
+      "tok_per_sec": 238.92
+    },
+    {
+      "backend": "cuda",
+      "kernel": "cuda",
+      "kv_cache": "q8",
+      "returncode": 0,
+      "tokens": 97,
+      "avg_nll": 4.5703,
+      "ppl": 96.5752,
+      "wall_seconds": 2.563,
+      "tok_per_sec": 37.85
+    },
+    {
+      "backend": "cuda",
+      "kernel": "cuda",
+      "kv_cache": "turboquant-q4",
+      "returncode": 1,
+      "stderr_tail": "=490f3caf37399cb8f3987fc90b3db8d01d71ce29fbf8572a12b2750f96463da4 model_dtype=Unavailable backend_requested=cuda backend_actual=Unavailable gpu_kernel_coverage=versioned-qwn-cuda-abi-source-runtime-dll-check-required gpu_matmul_count=0 cpu_fallback_count=0 pid=12812\n[ERROR] CUDA TurboQuant KV kernels are unavailable.\nqwnrun open error: CUDA backend requested but qwn_cuda.dll/device is unavailable\n"
+    }
+  ],
+  "qa": {
+    "math_mul": {
+      "avx2": {
+        "returncode": 0,
+        "output": "Prompt tokens: 16, generating up to 24 tokens...\n 17 * 24 = 424.",
+        "contains_expected": false
+      },
+      "vnni": {
+        "returncode": 0,
+        "output": "Prompt tokens: 16, generating up to 24 tokens...\n 17 * 24 = 424.",
+        "contains_expected": false
+      },
+      "cuda": {
+        "returncode": 0,
+        "output": "Prompt tokens: 16, generating up to 24 tokens...\n 17 * 24 = 424.",
+        "contains_expected": false
+      }
+    },
+    "code_py": {
+      "avx2": {
+        "returncode": 0,
+        "output": "Prompt tokens: 16, generating up to 24 tokens...",
+        "contains_expected": false
+      },
+      "vnni": {
+        "returncode": 0,
+        "output": "Prompt tokens: 16, generating up to 24 tokens...",
+        "contains_expected": false
+      },
+      "cuda": {
+        "returncode": 0,
+        "output": "Prompt tokens: 16, generating up to 24 tokens...",
+        "contains_expected": false
+      }
+    },
+    "sys_byte": {
+      "avx2": {
+        "returncode": 0,
+        "output": "Prompt tokens: 15, generating up to 24 tokens...\n 10000000000000000000000",
+        "contains_expected": false
+      },
+      "vnni": {
+        "returncode": 0,
+        "output": "Prompt tokens: 15, generating up to 24 tokens...\n 10000000000000000000000",
+        "contains_expected": false
+      },
+      "cuda": {
+        "returncode": 0,
+        "output": "Prompt tokens: 15, generating up to 24 tokens...\n 10000000000000000000000",
+        "contains_expected": false
+      }
+    }
+  },
+  "passkey_recall": {
+    "cuda_ctx512": {
+      "returncode": 0,
+      "output": "Prompt tokens: 463, generating up to 20 tokens...\n routine disk flushes, scheduler ticks, network keepalives, and background compaction cycles across nominal windows",
+      "passkey": "73914",
+      "passed": false,
+      "ctx_size": 512,
+      "filler_repeats": 8
+    },
+    "cuda_ctx1536": {
+      "returncode": 0,
+      "output": "Prompt tokens: 1528, generating up to 20 tokens...\n, and background compaction cycles across nominal windows.",
+      "passkey": "73914",
+      "passed": false,
+      "ctx_size": 1536,
+      "filler_repeats": 36
+    }
+  }
+}

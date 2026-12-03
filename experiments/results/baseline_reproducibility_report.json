@@ -1,0 +1,138 @@
+{
+  "report_type": "Qwanto V2.2 Baseline Freeze Report",
+  "timestamp": "2026-11-09T16:55:00Z",
+  "environment": {
+    "python_version": "3.12.10",
+    "os_platform": "Windows-11-10.0.26300-SP0",
+    "torch_version": "2.12.0.dev20260408+cu128",
+    "cuda_version": "12.8",
+    "device_name": "NVIDIA GeForce RTX 5070 Ti Laptop GPU",
+    "cuda_capability": [
+      12,
+      0
+    ],
+    "transformers_version": "5.22.2",
+    "peft_version": "0.21.2"
+  },
+  "model_identity": {
+    "model_name_or_path": "HuggingFaceTB/SmolLM-135M",
+    "architectures": [
+      "LlamaForCausalLM"
+    ],
+    "vocab_size": 49152,
+    "hidden_size": 576,
+    "intermediate_size": 1536,
+    "num_hidden_layers": 30,
+    "num_attention_heads": 9,
+    "num_key_value_heads": 3,
+    "total_parameters": 134515008,
+    "trainable_parameters": 134515008,
+    "context_length": 2048,
+    "rope_theta": 10000.0
+  },
+  "model_file_hashes": {
+    "refs\\main": {
+      "size_bytes": 40,
+      "sha256": "a5834d5a0831828bfc0495bbc29e9c678faf5791d2b7fdf0a7af4cb4535052e0"
+    },
+    ".no_exist\\1d461723eec654e65efdc40cf49301c89c0c92f4\\adapter_config.json": {
+      "size_bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    ".no_exist\\1d461723eec654e65efdc40cf49301c89c0c92f4\\added_tokens.json": {
+      "size_bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    ".no_exist\\1d461723eec654e65efdc40cf49301c89c0c92f4\\chat_template.jinja": {
+      "size_bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "snapshots\\1d461723eec654e65efdc40cf49301c89c0c92f4\\config.json": {
+      "size_bytes": 724,
+      "sha256": "a1fe6f43e20f7a6c6dbc6380222af9526b5cef262446391a281c038249e3e3b7"
+    },
+    "snapshots\\1d461723eec654e65efdc40cf49301c89c0c92f4\\generation_config.json": {
+      "size_bytes": 111,
+      "sha256": "d0df27778d7caa8acc0c2d8eb5cfc11135da6226dbae8c12cc85d0ce6067faaa"
+    },
+    "snapshots\\1d461723eec654e65efdc40cf49301c89c0c92f4\\merges.txt": {
+      "size_bytes": 466391,
+      "sha256": "0b54e8aa4e53d5383e2e4bc635a56b43f9647f7b13832d5d9ecd8f82dac4f510"
+    },
+    "snapshots\\1d461723eec654e65efdc40cf49301c89c0c92f4\\model.safetensors": {
+      "size_bytes": 538090408,
+      "sha256": "c7a387d6fe81ca6dd304aeb809bda3932ff1bbef3ca41c9484502f2f448dc093"
+    },
+    "snapshots\\1d461723eec654e65efdc40cf49301c89c0c92f4\\special_tokens_map.json": {
+      "size_bytes": 831,
+      "sha256": "e786b595b9a23148bf1630df78d9037a048ea671e48bfd3549a1e3c233742bb3"
+    },
+    "snapshots\\1d461723eec654e65efdc40cf49301c89c0c92f4\\tokenizer.json": {
+      "size_bytes": 2104556,
+      "sha256": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c"
+    },
+    "snapshots\\1d461723eec654e65efdc40cf49301c89c0c92f4\\tokenizer_config.json": {
+      "size_bytes": 3685,
+      "sha256": "238ad6b60d48e471624ea70bc79e92f2611844d5016471fee8c167854bcb98e8"
+    },
+    "snapshots\\1d461723eec654e65efdc40cf49301c89c0c92f4\\vocab.json": {
+      "size_bytes": 800662,
+      "sha256": "82b84012e3add4d01d12ba14442026e49b8cbbaead1f79ecf3d919784f82dc79"
+    }
+  },
+  "lora_adapter_hashes": {
+    "adapter_config.json": {
+      "size_bytes": 1148,
+      "sha256": "4b6ad00a415d3b0ef233aa4fa96d4b8352a1398af0ba0047dad7aaf029239f43"
+    },
+    "adapter_model.safetensors": {
+      "size_bytes": 1858776,
+      "sha256": "21f8375174d8aab23c67a50f3442c30cb594d3d854b89a72043a46fb356b216e"
+    },
+    "README.md": {
+      "size_bytes": 5204,
+      "sha256": "b1ad17ef72e2a0165da2bd33ad7527fe12154460cf31632602d4eef7b809cfc1"
+    },
+    "tokenizer.json": {
+      "size_bytes": 3522871,
+      "sha256": "bf346d64f6f0fbcefb4c1b6928a98241467dff36c6fbae5fe1785c4ff90667f4"
+    },
+    "tokenizer_config.json": {
+      "size_bytes": 836,
+      "sha256": "94103fbbe246e2355e3db845321d29d5838d3d8f0aa6b82c887aff916618590c"
+    }
+  },
+  "inference_configuration": {
+    "max_new_tokens": 45,
+    "do_sample": false,
+    "temperature": 0.0,
+    "pad_token_id": null,
+    "prompt_template": "### Instruction:\n{prompt}\n\n### Response:\n",
+    "eval_blind_cases": 185,
+    "baseline_accuracy": 0.1081,
+    "baseline_passed": 20,
+    "domain_breakdown": {
+      "arabic_reasoning": 0.0,
+      "english_logic": 0.1111,
+      "mathematics": 0.2941,
+      "coding_executable": 0.1176,
+      "factual_recall": 0.0476,
+      "multi_hop_reasoning": 0.0952,
+      "hallucination_resistance": 0.0
+    }
+  },
+  "baseline_verification": {
+    "overall_accuracy_percent": 10.81,
+    "passed_cases": 20,
+    "total_cases": 185,
+    "domain_scores": {
+      "arabic_reasoning": "0.0% (0/27)",
+      "english_logic": "11.1% (3/27)",
+      "mathematics": "29.4% (10/34)",
+      "coding_executable": "11.8% (4/34)",
+      "factual_recall": "4.8% (1/21)",
+      "multi_hop_reasoning": "9.5% (2/21)",
+      "hallucination_resistance": "0.0% (0/21)"
+    }
+  }
+}

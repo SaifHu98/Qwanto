@@ -13,6 +13,23 @@ static int argmax(const float *values, int count) {
     return best;
 }
 
+static void top_three(const float *values, int count, int out[3]) {
+    out[0] = out[1] = out[2] = -1;
+    for (int i = 0; i < count; i++) {
+        if (out[0] < 0 || values[i] > values[out[0]]) {
+            out[2] = out[1]; out[1] = out[0]; out[0] = i;
+        } else if (out[1] < 0 || values[i] > values[out[1]]) {
+            out[2] = out[1]; out[1] = i;
+        } else if (out[2] < 0 || values[i] > values[out[2]]) {
+            out[2] = i;
+        }
+    }
+}
+
+static int same_top_three(const int left[3], const int right[3]) {
+    return left[0] == right[0] && left[1] == right[1] && left[2] == right[2];
+}
+
 int main(int argc, char **argv) {
     const char *model = argc > 1 ? argv[1] : "../experiments/results/4B_hyper_vsq2.qwn";
     const char *error = NULL;
@@ -67,16 +84,24 @@ int main(int argc, char **argv) {
     }
     int cpu_token = argmax(cpu_logits, cpu.cfg.vocab);
     int cuda_token = argmax(cuda_logits, cuda.cfg.vocab);
+    int cpu_top[3], cuda_top[3];
+    top_three(cpu_logits, cpu.cfg.vocab, cpu_top);
+    top_three(cuda_logits, cuda.cfg.vocab, cuda_top);
+    int top3_agreement = same_top_three(cpu_top, cuda_top);
     int token_agreement = cpu_token == cuda_token;
-    for (int step = 0; step < 8 && token_agreement; step++) {
+    for (int step = 0; step < 8 && token_agreement && top3_agreement; step++) {
         const float *next_cpu = NULL;
         const float *next_cuda = NULL;
         if (qwn_decoder_forward(&cpu, cpu_token, &next_cpu) != 0 ||
             qwn_decoder_forward(&cuda, cuda_token, &next_cuda) != 0 ||
             !next_cpu || !next_cuda) {
             token_agreement = 0;
+            top3_agreement = 0;
             break;
         }
+        top_three(next_cpu, cpu.cfg.vocab, cpu_top);
+        top_three(next_cuda, cuda.cfg.vocab, cuda_top);
+        if (!same_top_three(cpu_top, cuda_top)) top3_agreement = 0;
         cpu_token = argmax(next_cpu, cpu.cfg.vocab);
         cuda_token = argmax(next_cuda, cuda.cfg.vocab);
         if (cpu_token != cuda_token) token_agreement = 0;
@@ -84,17 +109,20 @@ int main(int argc, char **argv) {
     const QwnRuntimeMetrics *metrics = qwn_decoder_metrics(&cuda);
     const uint64_t matmuls = metrics ? metrics->cuda_matmul_count : 0;
     const uint64_t fallbacks = metrics ? metrics->cpu_fallback_count : 0;
-    printf("HyperVSQ-2 decoder comparison (%s): max_abs=%.9g max_rel=%.9g "
-           "tolerance=%.9g mismatches=%d token_agreement=%s "
-           "cpu_argmax=%d cuda_argmax=%d gpu_matmuls=%llu "
-           "cpu_fallbacks=%llu kernel=%s\n",
+    printf("CUDA decoder comparison (%s): max_abs=%.9g max_rel=%.9g "
+           "tolerance=%.9g mismatches=%d token_agreement=%s top3_agreement=%s "
+           "cpu_top3=%d,%d,%d cuda_top3=%d,%d,%d cpu_argmax=%d cuda_argmax=%d "
+           "gpu_matmuls=%llu cpu_fallbacks=%llu kernel=%s\n",
            cpu_config.kernel, max_abs, max_rel, CUDA_LOGIT_ABS_TOLERANCE,
-           mismatches, token_agreement ? "true" : "false", cpu_token, cuda_token,
+           mismatches, token_agreement ? "true" : "false",
+           top3_agreement ? "true" : "false",
+           cpu_top[0], cpu_top[1], cpu_top[2], cuda_top[0], cuda_top[1], cuda_top[2],
+           cpu_token, cuda_token,
            (unsigned long long)matmuls, (unsigned long long)fallbacks,
            metrics && metrics->cuda_kernel_type[0] ? metrics->cuda_kernel_type : "Unavailable");
 
     const int passed = mismatches == 0 && max_abs <= CUDA_LOGIT_ABS_TOLERANCE &&
-                       token_agreement && matmuls > 0 && fallbacks == 0;
+                       token_agreement && top3_agreement && matmuls > 0 && fallbacks == 0;
     qwn_decoder_close(&cuda);
     qwn_decoder_close(&cpu);
     return passed ? 0 : 1;

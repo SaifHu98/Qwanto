@@ -18,10 +18,16 @@ QwnThinkingConfig qwn_thinking_default_config(QwnThinkingLevel level) {
 
     switch (level) {
         case QWN_THINK_LOW:
-            cfg.early_exit_threshold = 80;
+            cfg.early_exit_threshold = 0;
             cfg.max_speculative_tokens = 0;
             cfg.use_turboquant = 0;
-            cfg.n_layers_max = 4;
+            cfg.n_layers_max = 0;
+            break;
+        case QWN_THINK_NONE:
+            cfg.early_exit_threshold = 0;
+            cfg.max_speculative_tokens = 0;
+            cfg.use_turboquant = 0;
+            cfg.n_layers_max = 0;
             break;
 
         case QWN_THINK_MEDIUM:
@@ -45,6 +51,9 @@ QwnThinkingConfig qwn_thinking_default_config(QwnThinkingLevel level) {
 
 QwnThinkingLevel qwn_thinking_parse_level(const char *name) {
     if (!name || !*name) return QWN_THINK_MEDIUM;
+    if (strcmp(name, "none") == 0 || strcmp(name, "3") == 0) {
+        return QWN_THINK_NONE;
+    }
     if (strcmp(name, "low") == 0 || strcmp(name, "fast") == 0 || strcmp(name, "0") == 0) {
         return QWN_THINK_LOW;
     }
@@ -59,6 +68,7 @@ const char *qwn_thinking_level_name(QwnThinkingLevel level) {
         case QWN_THINK_LOW:    return "low";
         case QWN_THINK_MEDIUM: return "medium";
         case QWN_THINK_HIGH:   return "high";
+        case QWN_THINK_NONE:   return "none";
         default:               return "unknown";
     }
 }
@@ -132,20 +142,125 @@ int qwn_decoder_generate_thinking(
         default_cfg = qwn_thinking_default_config(QWN_THINK_MEDIUM);
         config = &default_cfg;
     }
-
-    const float *logits = NULL;
-    /* Prompt ingestion with thinking forward */
-    for (int i = 0; i < prompt_count; i++) {
-        if (qwn_decoder_forward_thinking(d, prompt[i], &logits, config) != 0) {
-            return -1;
-        }
+    if (config->level == QWN_THINK_LOW) {
+        return -1;
     }
 
+    const float *logits = NULL;
+    if (d->qwn_cuda.resident_active && d->qwn_cuda.resident_prefill &&
+        d->qwn_cuda.resident_forward_greedy &&
+        temperature <= 0.0f &&
+        prompt_count > 0 && d->position + prompt_count <= d->cfg.max_ctx) {
+        uint32_t max_layers = (uint32_t)d->cfg.layers;
+        int32_t cp1 = -1, cp2 = -1;
+        float threshold = (float)config->early_exit_threshold / 100.0f;
+        float think_temp = config->temp_threshold > 0.0f ? config->temp_threshold : 1.0f;
+        if (config->level == QWN_THINK_MEDIUM && d->cfg.layers >= 4) {
+            cp1 = d->cfg.layers / 2;
+            cp2 = (d->cfg.layers * 3) / 4;
+        }
+        int32_t token = -1;
+        QwnCudaTelemetry telemetry;
+        memset(&telemetry, 0, sizeof(telemetry));
+        qwn_cuda_abi_header_init(&telemetry.header, (uint32_t)sizeof(telemetry));
+        double request_started = qwn_decode_wall_seconds();
+        double prefill_started = request_started;
+        memset(&d->generation_metrics, 0, sizeof(d->generation_metrics));
+        d->generation_metrics.prompt_tokens = prompt_count;
+        if (d->qwn_cuda.resident_prefill(
+                &d->qwn_cuda.context, &d->qwn_cuda.resident,
+                (const int32_t *)prompt, (uint32_t)prompt_count, max_layers,
+                0, NULL, &token, &telemetry) != QWN_CUDA_STATUS_OK)
+            return -1;
+        d->position += prompt_count;
+        d->runtime_metrics.prefill_batch_calls++;
+        d->runtime_metrics.prefill_batch_tokens += (uint64_t)prompt_count;
+        d->runtime_metrics.prefill_batch_size = d->prefill_batch > 1 ? d->prefill_batch : 64;
+        snprintf(d->runtime_metrics.prefill_batch_mode,
+                 sizeof(d->runtime_metrics.prefill_batch_mode), "cuda-resident");
+        d->runtime_metrics.final_lm_head_calls++;
+        double decode_started = qwn_decode_wall_seconds();
+        d->generation_metrics.prefill_ms = (decode_started - prefill_started) * 1000.0;
+        int generated = 0;
+        double first_token_at = 0.0;
+        for (int step = 0; step < max_new_tokens; step++) {
+            if (qwn_is_stop_token(&d->cfg, token)) break;
+            if (first_token_at == 0.0) first_token_at = qwn_decode_wall_seconds();
+            if (callback) {
+                char text[512];
+                int n = tok_decode(&d->tokenizer, &token, 1, text, sizeof(text) - 1);
+                if (n > 0) callback(text, n, opaque);
+            }
+            generated++;
+            if (d->position >= d->cfg.max_ctx) break;
+            int32_t exit_layer = (int32_t)max_layers - 1;
+            float conf = 0.0f;
+            if (d->qwn_cuda.resident_forward_greedy(
+                    &d->qwn_cuda.context, &d->qwn_cuda.resident,
+                    token, max_layers, cp1, cp2, threshold, think_temp,
+                    &token, &exit_layer, &conf, &telemetry) != QWN_CUDA_STATUS_OK)
+                return -1;
+            d->position++;
+            d->runtime_metrics.final_lm_head_calls++;
+            config->last_exit_layer = exit_layer;
+            config->last_confidence = conf;
+            if (cp1 >= 0 || cp2 >= 0) d->runtime_metrics.early_exit_decisions++;
+            if (exit_layer + 1 < d->cfg.layers) {
+                int skipped = d->cfg.layers - (exit_layer + 1);
+                d->runtime_metrics.layers_skipped += (uint64_t)skipped;
+                d->runtime_metrics.tokens_saved += (uint64_t)skipped;
+            }
+        }
+        double finished = qwn_decode_wall_seconds();
+        d->generation_metrics.generated_tokens = generated;
+        d->generation_metrics.first_token_ms = first_token_at > 0.0 ?
+            (first_token_at - request_started) * 1000.0 : 0.0;
+        d->generation_metrics.decode_wall_ms = generated > 0 ?
+            (finished - decode_started) * 1000.0 : 0.0;
+        if (d->startup_metrics.first_real_forward_ms <= 0.0 &&
+            d->startup_started_seconds > 0.0)
+            d->startup_metrics.first_real_forward_ms =
+                (finished - d->startup_started_seconds) * 1000.0;
+        d->runtime_metrics.cuda_matmul_count = telemetry.gpu_matmul_count;
+        d->runtime_metrics.gpu_kernel_launch_count = telemetry.gpu_kernel_launch_count;
+        d->runtime_metrics.gpu_projection_count = telemetry.gpu_projection_count;
+        d->runtime_metrics.cuda_resident_bytes = (size_t)telemetry.gpu_resident_bytes;
+        d->runtime_metrics.kv_cache_allocated_bytes = telemetry.kv_cache_resident_bytes;
+        d->runtime_metrics.kv_cache_kernel_count = telemetry.kv_cache_kernel_count;
+        d->runtime_metrics.kv_cache_active = 1;
+        snprintf(d->runtime_metrics.kv_cache_mode_actual,
+                 sizeof(d->runtime_metrics.kv_cache_mode_actual), "fp16");
+        snprintf(d->runtime_metrics.kv_cache_kernel,
+                 sizeof(d->runtime_metrics.kv_cache_kernel), "%s",
+                 telemetry.kv_cache_kernel_type);
+        snprintf(d->runtime_metrics.cuda_kernel_type,
+                 sizeof(d->runtime_metrics.cuda_kernel_type), "%s",
+                 telemetry.kernel_type);
+        snprintf(d->runtime_metrics.backend, sizeof(d->runtime_metrics.backend), "cuda");
+        snprintf(d->runtime_metrics.kernel, sizeof(d->runtime_metrics.kernel), "%s",
+                 telemetry.kernel_type);
+        qwn_decoder_refresh_runtime_metrics(d);
+        return generated;
+    }
+
+    /* Prompt ingestion: chunked when the CPU/paged-FP16 path allows it; the
+     * per-token confidence/early-exit decisions are applied inside. */
+    double request_started = qwn_decode_wall_seconds();
+    double prefill_started = request_started;
+    memset(&d->generation_metrics, 0, sizeof(d->generation_metrics));
+    d->generation_metrics.prompt_tokens = prompt_count;
+    if (qwn_decoder_prefill_thinking(d, prompt, prompt_count, config) != 0)
+        return -1;
+    logits = d->logits;
+    double decode_started = qwn_decode_wall_seconds();
+    d->generation_metrics.prefill_ms = (decode_started - prefill_started) * 1000.0;
+
     int generated = 0;
+    double first_token_at = 0.0;
     for (int step = 0; step < max_new_tokens; step++) {
-        /* Greedy sampling for LOW mode; temperature/top_p sampling for others */
+        /* Greedy sampling when temperature <= 0; temperature/top_p sampling otherwise */
         int token = -1;
-        if (config->level == QWN_THINK_LOW || temperature <= 0.0f) {
+        if (temperature <= 0.0f) {
             /* Greedy argmax */
             int best = 0;
             float max_val = logits[0];
@@ -194,18 +309,14 @@ int qwn_decoder_generate_thinking(
             }
         }
 
-        if (token == d->cfg.eos_id) break;
+        if (qwn_is_stop_token(&d->cfg, token)) break;
+        if (first_token_at == 0.0) first_token_at = qwn_decode_wall_seconds();
 
         /* Emit token via callback */
         if (callback) {
-            if (token >= 0 && token < d->tokenizer.n_ids && d->tokenizer.id2str && d->tokenizer.id2str[token]) {
-                const char *s = d->tokenizer.id2str[token];
-                callback(s, (int)strlen(s), opaque);
-            } else {
-                char text[512];
-                int n = tok_decode(&d->tokenizer, &token, 1, text, sizeof(text) - 1);
-                if (n > 0) callback(text, n, opaque);
-            }
+            char text[512];
+            int n = tok_decode(&d->tokenizer, &token, 1, text, sizeof(text) - 1);
+            if (n > 0) callback(text, n, opaque);
         }
 
         generated++;
@@ -213,5 +324,15 @@ int qwn_decoder_generate_thinking(
             return -1;
         }
     }
+    double finished = qwn_decode_wall_seconds();
+    d->generation_metrics.generated_tokens = generated;
+    d->generation_metrics.first_token_ms = first_token_at > 0.0 ?
+        (first_token_at - request_started) * 1000.0 : 0.0;
+    d->generation_metrics.decode_wall_ms = generated > 0 ?
+        (finished - decode_started) * 1000.0 : 0.0;
+    if (d->startup_metrics.first_real_forward_ms <= 0.0 &&
+        d->startup_started_seconds > 0.0)
+        d->startup_metrics.first_real_forward_ms =
+            (finished - d->startup_started_seconds) * 1000.0;
     return generated;
 }

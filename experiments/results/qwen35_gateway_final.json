@@ -1,0 +1,148 @@
+[
+  {
+    "case": "chat-ar-nothink",
+    "request": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "ما هي عاصمة فرنسا؟"
+        }
+      ],
+      "max_tokens": 32,
+      "temperature": 0,
+      "top_p": 1,
+      "enable_thinking": false,
+      "model": "q35_4b_hf_q8_0.qwn"
+    },
+    "response": {
+      "id": "chatcmpl-c75205e953f040bfb6e325ea614edef7",
+      "object": "chat.completion",
+      "created": 1795176487,
+      "model": "q35_4b_hf_q8_0.qwn",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "عاصمة فرنسا هي **باريس** (Paris).",
+            "refusal": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop"
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 18,
+        "completion_tokens": 11,
+        "total_tokens": 29
+      }
+    }
+  },
+  {
+    "case": "chat-en-nothink",
+    "request": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "What is the capital of France?"
+        }
+      ],
+      "max_tokens": 32,
+      "temperature": 0,
+      "top_p": 1,
+      "enable_thinking": false,
+      "model": "q35_4b_hf_q8_0.qwn"
+    },
+    "response": {
+      "id": "chatcmpl-c72f0719a7c54cd6847883908a0fe714",
+      "object": "chat.completion",
+      "created": 1795176492,
+      "model": "q35_4b_hf_q8_0.qwn",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "The capital of France is **Paris**.",
+            "refusal": null
+          },
+          "logprobs": null,
+          "finish_reason": "stop"
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 19,
+        "completion_tokens": 8,
+        "total_tokens": 27
+      }
+    }
+  },
+  {
+    "case": "chat-ar-think",
+    "request": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "ما هي عاصمة فرنسا؟"
+        }
+      ],
+      "max_tokens": 64,
+      "temperature": 0,
+      "top_p": 1,
+      "enable_thinking": true,
+      "model": "q35_4b_hf_q8_0.qwn"
+    },
+    "response": {
+      "id": "chatcmpl-96e5145916284c86b218f009b2f9f791",
+      "object": "chat.completion",
+      "created": 1795176495,
+      "model": "q35_4b_hf_q8_0.qwn",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "The user is asking for the capital of France. This is factual information.\n\n1.  **Identify the question:** \"ما هي عاصمة فرنسا؟\" (What is the capital of France?)\n2.  **Retrieve knowledge:** The capital of France is Paris.\n3.  **Formulate the",
+            "refusal": null
+          },
+          "logprobs": null,
+          "finish_reason": "length"
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 16,
+        "completion_tokens": 64,
+        "total_tokens": 80
+      }
+    }
+  },
+  {
+    "case": "completion-ar",
+    "request": {
+      "prompt": "ما هي عاصمة فرنسا؟",
+      "max_tokens": 24,
+      "temperature": 0,
+      "top_p": 1,
+      "model": "q35_4b_hf_q8_0.qwn"
+    },
+    "response": {
+      "id": "cmpl-c1af6df4aa1047eea12ad677c9627654",
+      "object": "text_completion",
+      "created": 1795176515,
+      "model": "q35_4b_hf_q8_0.qwn",
+      "choices": [
+        {
+          "index": 0,
+          "text": "\nعاصمة فرنسا هي باريس (Paris)، وهي أكبر مدينة في فرنسا، وتقع في شمال غرب البلاد. تُعد",
+          "logprobs": null,
+          "finish_reason": "length"
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 6,
+        "completion_tokens": 24,
+        "total_tokens": 30
+      }
+    }
+  }
+]

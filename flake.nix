@@ -38,7 +38,7 @@
 
           buildPhase = ''
             runHook preBuild
-            make -C c glm ARCH="$ARCH"
+            make -C c all ARCH="$ARCH"
             runHook postBuild
           '';
 
@@ -46,6 +46,7 @@
             runHook preInstall
             mkdir -p $out/bin
             cp c/glm $out/bin/glm
+            cp c/qwnrun $out/bin/qwnrun
 
             # Wrap coli (the Python CLI) so it finds the right python and the engine
             mkdir -p $out/share/qwanto
@@ -70,11 +71,11 @@
           doCheck = true;
 
           meta = with pkgs.lib; {
-            description = "Run GLM-5.2 (744B MoE) on a consumer machine with ~25 GB RAM";
-            homepage = "https://github.com/JustVugg/qwanto";
+            description = "Qwanto Native — local C11/CUDA LLM inference runtime with tiered NVMe/RAM/VRAM memory";
+            homepage = "https://github.com/SaifHu98/Qwanto";
             license = licenses.asl20;
             platforms = platforms.linux;
-            mainProgram = "glm";
+            mainProgram = "qwnrun";
           };
         };
       in
@@ -111,9 +112,9 @@
             echo "  gcc: $(gcc --version | head -1)"
             echo "  python: $(python3 --version)"
             echo ""
-            echo "Build the engine:   make -C c glm"
-            echo "Run the converter:  python c/qwanto convert --model /path/to/glm52_i4"
-            echo "Chat:               QWANTO_MODEL=/path/to/glm52_i4 ./c/glm ..."
+            echo "Build the engine:   make -C c all"
+            echo "Serve .qwn gateway: python3 c/openai_server.py --model /path/to/model.qwn"
+            echo "One-shot CLI:       ./c/qwnrun /path/to/model.qwn \"Hello\" 64 2048 --backend cpu --thinking none"
           '';
         };
       }

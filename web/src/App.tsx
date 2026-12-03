@@ -91,7 +91,8 @@ export default function App() {
         setDiscoveredModels(inventory.models || [])
         const choice = chooseRecommendedModel(inventory.models || [], model)
         if (choice.model && choice.model.path !== model) setModel(choice.model.path)
-        if (!choice.model && model) setModel("")
+        else if (!choice.model && availableModels.length > 0 && !availableModels.includes(model)) setModel(availableModels[0])
+        else if (!choice.model && availableModels.length === 0 && model) setModel("")
       }
       setConnected(true)
       setGatewayState(state)

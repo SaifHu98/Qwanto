@@ -19,6 +19,7 @@
 #include <limits.h>
 #include "json.h"
 #include "tok_unicode.h"
+#include "tok_nfc.h"
 
 /* ---------- hash map (chiavi binarie con lunghezza) ---------- */
 typedef struct { const char *k; int klen; int v; int used; } ment;
@@ -53,6 +54,9 @@ typedef struct {
     hmap merges;         /* "left\0right" -> rank */
     char **id2str; int *id_added; int n_ids;   /* id -> stringa; id_added=1 se added-token (output letterale) */
     Special *sp; int nsp;                       /* added tokens, ordinati per lunghezza decrescente */
+    int pt_mode;         /* 1=qwen35 marks, 2=qwen2 letters, 3=GPT-2 ByteLevel */
+    int pt_digits;       /* Digits(individual_digits=true) runs first */
+    int nfc;             /* tokenizer.json normalizer is NFC */
     uint32_t byte2cp[256]; int byte2cp_len[256]; char byte2str[256][3];
     int16_t cp2byte[1024];
 } Tok;
@@ -71,6 +75,84 @@ static int u8_put(char *o, uint32_t cp){
     if(cp<0x800){ o[0]=0xC0|(cp>>6); o[1]=0x80|(cp&0x3F); return 2; }
     if(cp<0x10000){ o[0]=0xE0|(cp>>12); o[1]=0x80|((cp>>6)&0x3F); o[2]=0x80|(cp&0x3F); return 3; }
     o[0]=0xF0|(cp>>18); o[1]=0x80|((cp>>12)&0x3F); o[2]=0x80|((cp>>6)&0x3F); o[3]=0x80|(cp&0x3F); return 4;
+}
+
+/* ---------- Unicode NFC ---------- */
+static int tk_utf8_valid(const unsigned char *s, int len){
+    int i=0;
+    while(i<len){
+        unsigned char c=s[i];
+        int k; uint32_t cp;
+        if(c<0x80){ i++; continue; }
+        if(c>=0xC2 && c<=0xDF){ k=2; cp=c&0x1F; }
+        else if(c>=0xE0 && c<=0xEF){ k=3; cp=c&0x0F; }
+        else if(c>=0xF0 && c<=0xF4){ k=4; cp=c&0x07; }
+        else return 0;
+        if(i+k>len) return 0;
+        for(int j=1;j<k;j++){
+            unsigned char cc=s[i+j];
+            if((cc&0xC0)!=0x80) return 0;
+            cp=(cp<<6)|(cc&0x3F);
+        }
+        if((k==3 && cp<0x800) || (k==4 && cp<0x10000) ||
+           (cp>=0xD800 && cp<=0xDFFF) || cp>0x10FFFF) return 0;
+        i+=k;
+    }
+    return 1;
+}
+
+static int tk_u8_len(uint32_t cp){
+    return cp<0x80?1:cp<0x800?2:cp<0x10000?3:4;
+}
+
+/* Full canonical NFC: recursive decomposition, canonical ordering, then
+ * blocked canonical composition (including algorithmic Hangul).  Returns a
+ * malloc'ed UTF-8 buffer, or NULL for invalid UTF-8/allocation failure; the
+ * caller then leaves the input untouched. */
+static char *tk_nfc_normalize(const char *text, int len, int *out_len){
+    if(out_len)*out_len=len;
+    if(len<=0 || !tk_utf8_valid((const unsigned char*)text,len)) return NULL;
+    uint32_t *cps=(uint32_t*)malloc(((size_t)len+1)*sizeof(uint32_t));
+    uint32_t *dec=(uint32_t*)malloc(((size_t)len*4+8)*sizeof(uint32_t));
+    if(!cps || !dec){ free(cps); free(dec); return NULL; }
+    int n=0;
+    for(int i=0;i<len;){ uint32_t cp; int k=u8_next((const unsigned char*)text,len,i,&cp); cps[n++]=cp; i+=k; }
+    int dn=0;
+    for(int i=0;i<n;i++){
+        uint32_t parts[8]; int k=nfc_decompose_cp(cps[i],parts);
+        if(k<=0){ free(cps); free(dec); return NULL; }
+        for(int j=0;j<k;j++) dec[dn++]=parts[j];
+    }
+    /* Canonical ordering: stable insertion sort of each non-starter run. */
+    for(int i=1;i<dn;i++){
+        int cc=nfc_ccc(dec[i]);
+        if(cc==0) continue;
+        uint32_t value=dec[i]; int j=i;
+        while(j>0 && nfc_ccc(dec[j-1])>cc){ dec[j]=dec[j-1]; j--; }
+        dec[j]=value;
+    }
+    /* Canonical composition with blocking. */
+    int outn=0, starter=-1, last_cc=0;
+    for(int i=0;i<dn;i++){
+        uint32_t cp=dec[i]; int cc=nfc_ccc(cp);
+        if(starter>=0 && (last_cc<cc || last_cc==0)){
+            uint32_t composed=nfc_compose_pair(dec[starter],cp);
+            if(composed){ dec[starter]=composed; continue; }
+        }
+        if(cc==0) starter=outn;
+        dec[outn++]=cp;
+        last_cc=cc;
+    }
+    size_t need=0;
+    for(int i=0;i<outn;i++) need+=(size_t)tk_u8_len(dec[i]);
+    char *out=(char*)malloc(need+1);
+    if(!out){ free(cps); free(dec); return NULL; }
+    size_t off=0;
+    for(int i=0;i<outn;i++) off+=(size_t)u8_put(out+off,dec[i]);
+    out[off]=0;
+    free(cps); free(dec);
+    if(out_len)*out_len=(int)off;
+    return out;
 }
 
 /* ---------- mappa byte<->unicode di GPT-2/ByteLevel ---------- */
@@ -100,6 +182,7 @@ static int cmp_sp_len(const void *a, const void *b){ return ((const Special*)b)-
 
 static void tok_load_memory(Tok *T, char *buf){
     memset(T,0,sizeof(*T));
+    T->pt_mode=1;        /* legacy containers: Qwen3.5 regex */
     tk_build_bytemap(T);
     char *arena=NULL; jval *root=json_parse(buf,&arena);
     jval *model=json_get(root,"model");
@@ -144,6 +227,51 @@ static void tok_load_memory(Tok *T, char *buf){
             T->id2str[id]=content; T->id_added[id]=1;
         }
         qsort(T->sp,T->nsp,sizeof(Special),cmp_sp_len);   /* match piu' lungo per primo */
+    }
+    /* Explicit pre-tokenizer profile from the container.  Without this the
+     * runtime cannot distinguish Qwen2 (letters only), Qwen3.5 (letters +
+     * marks) and GPT-2 ByteLevel (different whitespace rules). */
+    jval *pre=json_get(root,"pre_tokenizer");
+    if(pre){
+        jval *mode=json_get(pre,"mode");
+        if(mode&&mode->str){
+            if(!strcmp(mode->str,"qwen2"))T->pt_mode=2;
+            else if(!strcmp(mode->str,"gpt2"))T->pt_mode=3;
+            else T->pt_mode=1;
+        }
+        jval *digits=json_get(pre,"individual_digits");
+        if(digits)T->pt_digits=(int)digits->num;
+        /* Raw HF tokenizer.json support (used by the standalone tokenizer
+         * tests): detect the same families from the real pre_tokenizer. */
+        jval *pre_type=json_get(pre,"type");
+        if(!mode && pre_type && pre_type->str){
+            if(!strcmp(pre_type->str,"ByteLevel")) T->pt_mode=3;
+            else if(!strcmp(pre_type->str,"Sequence")){
+                jval *items=json_get(pre,"pretokenizers");
+                if(items) for(int i=0;i<items->len;i++){
+                    jval *item=items->kids[i];
+                    jval *type=json_get(item,"type");
+                    if(!type||!type->str) continue;
+                    if(!strcmp(type->str,"ByteLevel")) T->pt_mode=3;
+                    else if(!strcmp(type->str,"Digits")){
+                        jval *individual=json_get(item,"individual_digits");
+                        if(individual&&individual->num) T->pt_digits=1;
+                    } else if(!strcmp(type->str,"Split")){
+                        jval *pattern=json_get(item,"pattern");
+                        jval *regex=pattern?json_get(pattern,"Regex"):NULL;
+                        if(regex&&regex->str)
+                            T->pt_mode=strstr(regex->str,"\\p{M}")?1:2;
+                    }
+                }
+            }
+        }
+    }
+    jval *normalizer=pre?json_get(pre,"normalizer"):NULL;
+    if(!normalizer) normalizer=json_get(root,"normalizer");
+    if(normalizer){
+        if(normalizer->str && !strcmp(normalizer->str,"NFC")) T->nfc=1;
+        else { jval *type=json_get(normalizer,"type");
+               if(type&&type->str&&!strcmp(type->str,"NFC")) T->nfc=1; }
     }
     /* arena/buf restano allocati: le stringhe (j_dup) sono malloc indipendenti e ci servono vive */
     (void)arena;
@@ -198,9 +326,13 @@ static void pretok_chunk(Tok *T, const unsigned char *p, int a, int b, int *out,
     off[n]=b;
     #define ISNL(c) ((c)=='\r'||(c)=='\n')
     #define LOW(c) (((c)>='A'&&(c)<='Z')?((c)+32):(c))
+    #define ISLM(c) (is_L(c) || (T->pt_mode==1 && is_M(c)))
     int i=0;
     while(i<n){
         int start=i; uint32_t c=cp[i];
+        if(T->pt_digits && is_N(c)){
+            i++; bpe_piece(T,p,off[start],off[i],out,no,max); continue;
+        }
         /* 1) (?i:'s|'t|'re|'ve|'m|'ll|'d) */
         if(c=='\'' && i+1<n){
             uint32_t d=LOW(cp[i+1]);
@@ -208,24 +340,43 @@ static void pretok_chunk(Tok *T, const unsigned char *p, int a, int b, int *out,
                 if((d=='r'&&d2=='e')||(d=='v'&&d2=='e')||(d=='l'&&d2=='l')){ i+=3; bpe_piece(T,p,off[start],off[i],out,no,max); continue; } }
             if(d=='s'||d=='t'||d=='m'||d=='d'){ i+=2; bpe_piece(T,p,off[start],off[i],out,no,max); continue; }
         }
-        /* 2) [^\r\n\p{L}\p{N}]? \p{L}+ */
+        /* 2) [^\r\n\p{L}\p{N}]? [\p{L}\p{M}]+ (Qwen3.5 tokenizer.json) */
         {
             int j=i;
-            if(!is_L(c) && !ISNL(c) && !is_N(c)){ if(j+1<n && is_L(cp[j+1])) j++; else j=-1; }
+            if(!ISLM(c) && !ISNL(c) && !is_N(c)){
+                if(j+1<n && ISLM(cp[j+1])) j++; else j=-1;
+            }
             if(j>=0){
-                if(is_L(cp[j])){ while(j<n && is_L(cp[j])) j++; i=j; bpe_piece(T,p,off[start],off[i],out,no,max); continue; }
+                if(ISLM(cp[j])){
+                    while(j<n && ISLM(cp[j])) j++;
+                    i=j; bpe_piece(T,p,off[start],off[i],out,no,max); continue;
+                }
             }
         }
-        /* 3) \p{N}{1,3} */
-        if(is_N(c)){ int j=i,k=0; while(j<n && is_N(cp[j]) && k<3){ j++; k++; } i=j; bpe_piece(T,p,off[start],off[i],out,no,max); continue; }
+        /* 3) \p{N} (Qwen) or \p{N}+ (GPT-2) */
+        if(is_N(c)){
+            int j=i;
+            if(T->pt_mode==3){ while(j<n && is_N(cp[j])) j++; }
+            else j++;
+            i=j; bpe_piece(T,p,off[start],off[i],out,no,max); continue;
+        }
         /* 4) ' ?[^\s\p{L}\p{N}]+[\r\n]*' */
         {
             int j=i;
             if(c==' ' && j+1<n && !is_S(cp[j+1]) && !is_L(cp[j+1]) && !is_N(cp[j+1])) j++;
             if(j<n && !is_S(cp[j]) && !is_L(cp[j]) && !is_N(cp[j])){
                 while(j<n && !is_S(cp[j]) && !is_L(cp[j]) && !is_N(cp[j])) j++;
-                while(j<n && ISNL(cp[j])) j++;
+                if(T->pt_mode!=3) while(j<n && ISNL(cp[j])) j++;
                 i=j; bpe_piece(T,p,off[start],off[i],out,no,max); continue;
+            }
+        }
+        if(T->pt_mode==3){
+            /* GPT-2: \s+(?!\S)|\s+ — keep the final space for the next word. */
+            int r=i; while(r<n && is_S(cp[r])) r++;
+            if(r>i){
+                int end=(r<n)?r-1:r;
+                if(end<=i) end=i+1;
+                i=end; bpe_piece(T,p,off[start],off[i],out,no,max); continue;
             }
         }
         /* 5) \s*[\r\n]+  -> run di whitespace fino all'ultimo newline contiguo */
@@ -244,11 +395,18 @@ static void pretok_chunk(Tok *T, const unsigned char *p, int a, int b, int *out,
     }
     #undef ISNL
     #undef LOW
+    #undef ISLM
     free(cp); free(off);
 }
 
 /* ---------- encode: testo -> id (split sugli added token, poi pretok+BPE) ---------- */
 static int tok_encode(Tok *T, const char *text, int len, int *out, int max){
+    char *normalized=NULL;
+    if(T->nfc){
+        int normalized_len=len;
+        normalized=tk_nfc_normalize(text,len,&normalized_len);
+        if(normalized){ text=normalized; len=normalized_len; }
+    }
     const unsigned char *p=(const unsigned char*)text; int no=0; int i=0;
     while(i<len){
         /* prossima occorrenza di un added-token a partire da >= i (match piu' lungo) */
@@ -265,6 +423,7 @@ static int tok_encode(Tok *T, const char *text, int len, int *out, int max){
         if(no<max) out[no++]=hitid;
         i=hitpos+hitlen;
     }
+    free(normalized);
     return no;
 }
 

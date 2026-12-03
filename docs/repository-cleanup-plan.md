@@ -5,7 +5,7 @@
 The `openagent-master/` directory is an isolated, legacy Electron-based reference directory located at the root of the repository. Qwanto Native has transitioned completely to a lightweight **Tauri 2.11 + React 18 + Native C Engine** architecture (`desktop/src-tauri/` + `web/` + `c/`).
 
 ### Inventory Metrics:
-- **Directory Path**: `d:/EcoUni/qwanto/openagent-master`
+- **Directory Path**: `openagent-master`
 - **Total Tracked Files**: 202 files
 - **Total Disk Size**: ~2.10 MB ($2,099,237$ bytes)
 - **Active Build Dependencies**: **0** (neither `web/` nor `desktop/src-tauri/` nor `c/` imports or depends on `openagent-master`).

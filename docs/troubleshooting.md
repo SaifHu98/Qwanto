@@ -1,28 +1,41 @@
 # Troubleshooting
 
+## Model rejected with SHA-256 / manifest verification failure
+
+`qwnrun` and `c/openai_server.py` enforce fail-closed SHA-256 verification before loading any `.qwn` file (`QWANTO_VERIFY_SHA256=0` and silent bypass flags are disabled).
+
+- If you packed a model yourself with `python c/coli pack <src> <out.qwn>`, verify the generated `<out.qwn>.manifest.json` sits beside the `.qwn` file, or register the verified digest explicitly:
+
+  ```sh
+  sha256sum path/to/model.qwn
+  python c/coli register path/to/model.qwn --expected-sha256 <64-hex-sha256>
+  ```
+
+- If a model fails with `BLOCKED` or `SHA-256 mismatch` (such as the quarantined `experiments/results/4B_hyper_vsq2.qwn` file), do not force it to run — re-convert from a clean verified upstream checkpoint instead.
+
+## Gateway returns HTTP 400 on `thinking_level=low`
+
+`thinking_level=low` (`fast`, `0`, `reasoning_effort=low|minimal`) is cleanly disabled because 4-layer truncation degraded output coherence. Use `none` (default), `medium`, or `high`.
+
 ## The dashboard says the gateway is not running
 
-Start the gateway in one terminal and the web UI in another. Use
-`http://127.0.0.1:8000/v1` as the UI base URL. Probe again after the gateway
-prints its listening address.
+Start the gateway cleanly against a verified `.qwn` file, then open or probe `http://127.0.0.1:8000`:
+
+```sh
+python c/coli web --model path/to/model.qwn --host 127.0.0.1 --port 8000
+```
+
+Run `python c/coli doctor --model path/to/model.qwn` to diagnose missing binaries, missing CUDA DLLs, or integrity mismatches before starting the server.
 
 ## The dashboard says the wrong server is selected
 
-The configured URL answered like a static web server, commonly the Vite server
-on port 5173 or another service on port 8080. The gateway health endpoint is
-`http://127.0.0.1:8000/health`, while models/config/telemetry use the `/v1`
-base. The UI intentionally does not treat a static 404 as a gateway.
+The configured URL answered like a static web server (such as Vite on port `5173` or `python -m http.server` on `8080`) rather than Qwanto's gateway. Point the endpoint to `http://127.0.0.1:8000/v1` — the gateway health probe lives at `/health` while OpenAI and Qwanto control endpoints live under `/v1`.
 
-## No model is recommended
+## Windows OpenMP DLL or CUDA DLL not found
 
-Place a real `.qwn` file in a discovered local path, then reconnect. The file
-must pass structural validation, be supported by the available `qwnrun`, and
-fit the reported host resources. A GGUF or source checkpoint is not a native
-runtime model until it has been converted and validated.
+- Run `python c/tools/build_native.py` to compile `c/qwnrun.exe` linked against MSVC LLVM OpenMP (`libomp140.x86_64.dll` placed next to `c/qwnrun.exe`), and run `c/qwnrun.exe --build-info` to confirm `openmp_runtime_loaded=true`.
+- If NVIDIA CUDA Toolkit (`nvcc` + `cl.exe`) is available, run `c\build_cuda.bat` to compile `c/qwn_cuda.dll`. Without `qwn_cuda.dll`, Qwanto safely uses its OpenMP AVX2 / AVX-VNNI CPU fallback unless `--backend cuda` is explicitly forced.
 
-## Benchmark values are unavailable
+## Benchmark values appear as `Unavailable`
 
-Run the reproducible local harness with a real `.qwn` and `qwnrun`, then open
-Benchmark evidence. Missing, zero-token, invalid, or non-measured results are
-shown as unavailable rather than projected. TTFT is unavailable when the
-harness does not observe a first streamed data frame.
+Missing sensors, zero-token outputs, or host profiles are never synthesized. Run `benchmarks/benchmark_reproducible.py` directly against your compiled `qwnrun` and verified `.qwn` file to generate host-specific evidence.

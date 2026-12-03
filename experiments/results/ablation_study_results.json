@@ -1,0 +1,198 @@
+{
+  "cond1_base_only": {
+    "description": "Base Model (No RAG, No LoRA)",
+    "use_rag": false,
+    "total_cases": 185,
+    "passed_cases": 20,
+    "overall_accuracy": 0.1081,
+    "execution_time_seconds": 196.05,
+    "avg_latency_per_query_ms": 1059.74,
+    "vram_allocated_mb": 635.19,
+    "domain_breakdown": {
+      "arabic_reasoning": 0.0,
+      "english_logic": 0.1111,
+      "mathematics": 0.2941,
+      "coding_executable": 0.1176,
+      "factual_recall": 0.0476,
+      "multi_hop_reasoning": 0.0952,
+      "hallucination_resistance": 0.0
+    },
+    "domain_counts": {
+      "arabic_reasoning": {
+        "total": 27,
+        "passed": 0
+      },
+      "english_logic": {
+        "total": 27,
+        "passed": 3
+      },
+      "mathematics": {
+        "total": 34,
+        "passed": 10
+      },
+      "coding_executable": {
+        "total": 34,
+        "passed": 4
+      },
+      "factual_recall": {
+        "total": 21,
+        "passed": 1
+      },
+      "multi_hop_reasoning": {
+        "total": 21,
+        "passed": 2
+      },
+      "hallucination_resistance": {
+        "total": 21,
+        "passed": 0
+      }
+    }
+  },
+  "cond2_base_rag": {
+    "description": "Base Model + Leak-Free Hybrid RAG",
+    "use_rag": true,
+    "total_cases": 185,
+    "passed_cases": 17,
+    "overall_accuracy": 0.0919,
+    "execution_time_seconds": 246.34,
+    "avg_latency_per_query_ms": 1331.55,
+    "vram_allocated_mb": 635.19,
+    "domain_breakdown": {
+      "arabic_reasoning": 0.0,
+      "english_logic": 0.1111,
+      "mathematics": 0.2647,
+      "coding_executable": 0.0588,
+      "factual_recall": 0.0952,
+      "multi_hop_reasoning": 0.0476,
+      "hallucination_resistance": 0.0
+    },
+    "domain_counts": {
+      "arabic_reasoning": {
+        "total": 27,
+        "passed": 0
+      },
+      "english_logic": {
+        "total": 27,
+        "passed": 3
+      },
+      "mathematics": {
+        "total": 34,
+        "passed": 9
+      },
+      "coding_executable": {
+        "total": 34,
+        "passed": 2
+      },
+      "factual_recall": {
+        "total": 21,
+        "passed": 2
+      },
+      "multi_hop_reasoning": {
+        "total": 21,
+        "passed": 1
+      },
+      "hallucination_resistance": {
+        "total": 21,
+        "passed": 0
+      }
+    }
+  },
+  "cond3_lora_only": {
+    "description": "Base Model + LoRA Adapter (No RAG)",
+    "use_rag": false,
+    "total_cases": 185,
+    "passed_cases": 20,
+    "overall_accuracy": 0.1081,
+    "execution_time_seconds": 250.17,
+    "avg_latency_per_query_ms": 1352.25,
+    "vram_allocated_mb": 635.19,
+    "domain_breakdown": {
+      "arabic_reasoning": 0.0,
+      "english_logic": 0.1111,
+      "mathematics": 0.2941,
+      "coding_executable": 0.1176,
+      "factual_recall": 0.0476,
+      "multi_hop_reasoning": 0.0952,
+      "hallucination_resistance": 0.0
+    },
+    "domain_counts": {
+      "arabic_reasoning": {
+        "total": 27,
+        "passed": 0
+      },
+      "english_logic": {
+        "total": 27,
+        "passed": 3
+      },
+      "mathematics": {
+        "total": 34,
+        "passed": 10
+      },
+      "coding_executable": {
+        "total": 34,
+        "passed": 4
+      },
+      "factual_recall": {
+        "total": 21,
+        "passed": 1
+      },
+      "multi_hop_reasoning": {
+        "total": 21,
+        "passed": 2
+      },
+      "hallucination_resistance": {
+        "total": 21,
+        "passed": 0
+      }
+    }
+  },
+  "cond4_lora_rag": {
+    "description": "Base Model + LoRA Adapter + Leak-Free Hybrid RAG",
+    "use_rag": true,
+    "total_cases": 185,
+    "passed_cases": 17,
+    "overall_accuracy": 0.0919,
+    "execution_time_seconds": 291.46,
+    "avg_latency_per_query_ms": 1575.48,
+    "vram_allocated_mb": 635.19,
+    "domain_breakdown": {
+      "arabic_reasoning": 0.0,
+      "english_logic": 0.1111,
+      "mathematics": 0.2647,
+      "coding_executable": 0.0588,
+      "factual_recall": 0.0952,
+      "multi_hop_reasoning": 0.0476,
+      "hallucination_resistance": 0.0
+    },
+    "domain_counts": {
+      "arabic_reasoning": {
+        "total": 27,
+        "passed": 0
+      },
+      "english_logic": {
+        "total": 27,
+        "passed": 3
+      },
+      "mathematics": {
+        "total": 34,
+        "passed": 9
+      },
+      "coding_executable": {
+        "total": 34,
+        "passed": 2
+      },
+      "factual_recall": {
+        "total": 21,
+        "passed": 2
+      },
+      "multi_hop_reasoning": {
+        "total": 21,
+        "passed": 1
+      },
+      "hallucination_resistance": {
+        "total": 21,
+        "passed": 0
+      }
+    }
+  }
+}

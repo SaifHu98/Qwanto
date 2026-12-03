@@ -1,0 +1,161 @@
+{
+  "status": "COMPLETED_REAL_TRAINING",
+  "device": "NVIDIA GeForce RTX 5070 Ti Laptop GPU",
+  "base_model": "HuggingFaceTB/SmolLM-135M",
+  "lora_config": {
+    "r": 8,
+    "alpha": 16,
+    "target_modules": [
+      "q_proj",
+      "v_proj"
+    ],
+    "trainable_params": 460800,
+    "total_params": 134975808,
+    "trainable_percentage": 0.3414
+  },
+  "training_metrics": {
+    "dataset_size": 10,
+    "epochs": 4,
+    "total_steps": 20,
+    "initial_loss": 2.4138,
+    "final_loss": 2.8375,
+    "training_time_seconds": 2.46,
+    "peak_vram_mb": 1158.66,
+    "loss_history": [
+      {
+        "step": 1,
+        "epoch": 1,
+        "loss": 2.4138
+      },
+      {
+        "step": 2,
+        "epoch": 1,
+        "loss": 2.8016
+      },
+      {
+        "step": 3,
+        "epoch": 1,
+        "loss": 1.9336
+      },
+      {
+        "step": 4,
+        "epoch": 1,
+        "loss": 3.8878
+      },
+      {
+        "step": 5,
+        "epoch": 1,
+        "loss": 2.9156
+      },
+      {
+        "step": 6,
+        "epoch": 2,
+        "loss": 2.0564
+      },
+      {
+        "step": 7,
+        "epoch": 2,
+        "loss": 2.7743
+      },
+      {
+        "step": 8,
+        "epoch": 2,
+        "loss": 3.3089
+      },
+      {
+        "step": 9,
+        "epoch": 2,
+        "loss": 2.2039
+      },
+      {
+        "step": 10,
+        "epoch": 2,
+        "loss": 3.0752
+      },
+      {
+        "step": 11,
+        "epoch": 3,
+        "loss": 2.9154
+      },
+      {
+        "step": 12,
+        "epoch": 3,
+        "loss": 3.0365
+      },
+      {
+        "step": 13,
+        "epoch": 3,
+        "loss": 2.6204
+      },
+      {
+        "step": 14,
+        "epoch": 3,
+        "loss": 2.3992
+      },
+      {
+        "step": 15,
+        "epoch": 3,
+        "loss": 1.9732
+      },
+      {
+        "step": 16,
+        "epoch": 4,
+        "loss": 2.4529
+      },
+      {
+        "step": 17,
+        "epoch": 4,
+        "loss": 2.4636
+      },
+      {
+        "step": 18,
+        "epoch": 4,
+        "loss": 2.4036
+      },
+      {
+        "step": 19,
+        "epoch": 4,
+        "loss": 2.4277
+      },
+      {
+        "step": 20,
+        "epoch": 4,
+        "loss": 2.8375
+      }
+    ]
+  },
+  "behavior_verification": {
+    "test_prompt": "What is the structural container alignment required by the QWN specification?",
+    "before_lora_output": "The structural container alignment required by the QWN specification is:\n\n### Explanation:\n\nThe structural container alignment required by the QWN specification is:\n\n### Explanation:",
+    "after_lora_output": "The QWN specification requires that the structural container alignment be aligned with the following constraints:\n\n* The container must be a single-level container.\n* The container must be a single-",
+    "behavior_changed": true,
+    "target_concept_recalled": true
+  },
+  "regression_verification": [
+    {
+      "query": "What is 2 + 2?",
+      "expected": "4",
+      "output": "2 + 2 = 4\n\n### Explanation:\n2 + 2 = 4",
+      "passed": true
+    },
+    {
+      "query": "What is the capital of France?",
+      "expected": "Paris",
+      "output": "France is the largest country in Europe and the second-largest country in the world. It is located",
+      "passed": false
+    },
+    {
+      "query": "Are all squares rectangles?",
+      "expected": "Yes",
+      "output": "No, all squares rectangles are not rectangles. A rectangle is a closed figure with four right angles.",
+      "passed": false
+    }
+  ],
+  "checkpoint_files": [
+    "adapter_config.json",
+    "adapter_model.safetensors",
+    "README.md",
+    "tokenizer.json",
+    "tokenizer_config.json"
+  ]
+}

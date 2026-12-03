@@ -1,0 +1,71 @@
+{
+ "model": "D:\\EcoUni\\qwanto\\experiments\\results\\qwen25_0_5b_q8_0.qwn",
+ "engine": "D:\\EcoUni\\qwanto\\c\\qwnrun.exe",
+ "runs": [
+  {
+   "slots": 1,
+   "clients": 1,
+   "gateway_healthy": true,
+   "gateway_load_s": 1.615,
+   "wall_s": 1.9034,
+   "completion_tokens": 48,
+   "throughput_tokens_per_s": 25.22,
+   "ttft_s": {
+    "min": 0.2943,
+    "max": 0.2943,
+    "mean": 0.2943
+   },
+   "latency_s": [
+    1.9026
+   ],
+   "own_marker_present": 0,
+   "cross_slot_contamination": [],
+   "memory_before": {
+    "worker_count": 1,
+    "workers_rss_bytes": 320176128,
+    "workers_private_bytes": 386506752,
+    "gateway_rss_bytes": 54116352,
+    "worker_pids": [
+     8092
+    ]
+   },
+   "memory_after": {
+    "worker_count": 1,
+    "workers_rss_bytes": 879443968,
+    "workers_private_bytes": 426217472,
+    "gateway_rss_bytes": 54177792,
+    "worker_pids": [
+     8092
+    ]
+   },
+   "memory_after_cancel": {
+    "worker_count": 1,
+    "workers_rss_bytes": 862932992,
+    "workers_private_bytes": 426225664,
+    "gateway_rss_bytes": 54349824,
+    "worker_pids": [
+     12796
+    ]
+   },
+   "responses": [
+    {
+     "marker": "MARK1-0-0959e32e",
+     "text": "<|endoftext|>#include <iostream>\n#include <string>\n#include <vector>\n#include <algorithm>\n#include <cmath>\n#include <cassert>\nusing\u338f = ))) {\n    return 0;\n}\nusing namespace std;\nint main() {\n    int n",
+     "completion_tokens": 48,
+     "ttft_s": 0.2943
+    }
+   ],
+   "cancellation": {
+    "content_seen_before_disconnect": true,
+    "worker_replaced": true,
+    "worker_replaced_after_s": 0.418,
+    "recovery_http_ok": true,
+    "recovery_text": "OK, I will do it.<|",
+    "workers_after": [
+     12796
+    ]
+   }
+  }
+ ],
+ "started_at": "2026-11-20T17:38:02"
+}

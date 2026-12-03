@@ -92,7 +92,7 @@ class QwantoAutoPilot:
 
     def __init__(
         self,
-        model_path: Union[str, Path] = ROOT_DIR / "experiments" / "results" / "4B_hyper_vsq2.qwn",
+        model_path: Union[str, Path] = ROOT_DIR / "experiments" / "results" / "q35_4b_hf_q8_0.qwn",
         mode: str = "balanced",
         auto_detect: bool = True,
     ):
@@ -104,12 +104,12 @@ class QwantoAutoPilot:
         # Matrix definitions contain policy choices only.  No speed, quality,
         # or memory value is inferred from a task label.
         self.matrix = {
-            TaskType.SIMPLE_QA: ("low", False, False, False),
+            TaskType.SIMPLE_QA: ("none", False, False, False),
             TaskType.CODE_GENERATION: ("medium", False, False, False),
             TaskType.REASONING: ("high", False, False, False),
             TaskType.AGENTIC: ("medium", False, False, True),
-            TaskType.TOOL_INTENSIVE: ("low", False, False, True),
-            TaskType.BATCH: ("low", False, False, True),
+            TaskType.TOOL_INTENSIVE: ("none", False, False, True),
+            TaskType.BATCH: ("none", False, False, True),
         }
 
     def generate(
@@ -134,11 +134,16 @@ class QwantoAutoPilot:
         think_cfg, use_tq, use_ssd, use_agt = self.matrix[resolved_task]
 
         if self.mode == "max-performance":
-            think_cfg, use_tq, use_ssd, use_agt = ("low", False, False, True)
+            think_cfg, use_tq, use_ssd, use_agt = ("none", False, False, True)
         elif self.mode == "max-quality":
             think_cfg, use_tq, use_ssd, use_agt = ("high", False, False, False)
 
         if thinking_level != "auto":
+            if str(thinking_level).lower().strip() in ("low", "fast", "0"):
+                raise ValueError(
+                    "thinking_level=low is disabled: partial-layer truncation is unsupported; "
+                    "use none, medium, or high."
+                )
             think_cfg = thinking_level
 
         # Active optimizations list
@@ -148,7 +153,9 @@ class QwantoAutoPilot:
         if use_agt: active_opts.append("agentic_pipeline")
         active_opts.append(f"thinking_{think_cfg}")
 
-        # Step 3: Run native generation
+        # Step 3: Verify integrity and run native generation
+        from model_acquisition import verify_qwn_integrity
+        verify_qwn_integrity(self.model_path, record_on_first_pass=False)
         exe_path = C_DIR / "qwnrun.exe"
         cmd = [
             str(exe_path),
@@ -160,19 +167,18 @@ class QwantoAutoPilot:
         ]
 
         text = ""
-        try:
-            proc = subprocess.run(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=60.0,
-            )
-            text = proc.stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            text = ""
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120.0,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"Native execution failed ({proc.returncode}): {proc.stderr.strip()}")
+        text = proc.stdout.strip()
 
         return AutoPilotResponse(
             text=text,

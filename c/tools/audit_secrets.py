@@ -36,11 +36,17 @@ ALLOW_SUBSTRINGS = [
 
 SKIP_DIRS = {
     '.git',
+    '.venv',
+    '.venv-train',
+    'venv',
     'node_modules',
     'dist',
+    'build',
     'target',
     'openagent-master',
     '.gemini',
+    '.pytest_cache',
+    '__pycache__',
     'artifacts'
 }
 

@@ -1,0 +1,298 @@
+{
+  "stage_500": {
+    "stage_size": 500,
+    "dataset_file": "D:\\EcoUni\\qwanto\\experiments\\training_data\\sft_dataset_500.jsonl",
+    "dataset_sha256": "0e20155890eeb6d221b3455e0622cf99d5d38527a328d458f1cda1a2004f8194",
+    "train_examples": 450,
+    "val_examples": 50,
+    "trainable_parameters": 460800,
+    "total_parameters": 134975808,
+    "trainable_percent": 0.3414,
+    "epochs": 4,
+    "batch_size": 8,
+    "total_optimizer_steps": 228,
+    "initial_val_loss": 1.7353,
+    "final_train_loss": 0.3427,
+    "final_val_loss": 0.2704,
+    "training_time_seconds": 36.79,
+    "peak_vram_mb": 3020.08,
+    "train_loss_curve": [
+      {
+        "epoch": 1,
+        "train_loss": 1.5922
+      },
+      {
+        "epoch": 2,
+        "train_loss": 1.0722
+      },
+      {
+        "epoch": 3,
+        "train_loss": 0.641
+      },
+      {
+        "epoch": 4,
+        "train_loss": 0.3427
+      }
+    ],
+    "val_loss_curve": [
+      {
+        "epoch": 1,
+        "val_loss": 1.2351
+      },
+      {
+        "epoch": 2,
+        "val_loss": 0.8265
+      },
+      {
+        "epoch": 3,
+        "val_loss": 0.5304
+      },
+      {
+        "epoch": 4,
+        "val_loss": 0.2704
+      }
+    ],
+    "checkpoint_dir": "D:\\EcoUni\\qwanto\\experiments\\checkpoints\\qwanto_lora_sft_500",
+    "checkpoint_files": {
+      "adapter_config.json": {
+        "size_bytes": 1148,
+        "sha256": "4b6ad00a415d3b0ef233aa4fa96d4b8352a1398af0ba0047dad7aaf029239f43"
+      },
+      "adapter_model.safetensors": {
+        "size_bytes": 1858776,
+        "sha256": "fbae80b0a1d3a6d3485614da7c684529a3335bfb0e9fb5b73524f05de7bf042c"
+      },
+      "README.md": {
+        "size_bytes": 5204,
+        "sha256": "b1ad17ef72e2a0165da2bd33ad7527fe12154460cf31632602d4eef7b809cfc1"
+      },
+      "tokenizer.json": {
+        "size_bytes": 3522871,
+        "sha256": "bf346d64f6f0fbcefb4c1b6928a98241467dff36c6fbae5fe1785c4ff90667f4"
+      },
+      "tokenizer_config.json": {
+        "size_bytes": 836,
+        "sha256": "94103fbbe246e2355e3db845321d29d5838d3d8f0aa6b82c887aff916618590c"
+      }
+    },
+    "status": "COMPLETED"
+  },
+  "stage_1000": {
+    "stage_size": 1000,
+    "dataset_file": "D:\\EcoUni\\qwanto\\experiments\\training_data\\sft_dataset_1000.jsonl",
+    "dataset_sha256": "cbac69f0852ccc80ca15dfa7dc516b48e9d3b9be280c834192a8c3337c4fd85b",
+    "train_examples": 900,
+    "val_examples": 100,
+    "trainable_parameters": 460800,
+    "total_parameters": 134975808,
+    "trainable_percent": 0.3414,
+    "epochs": 4,
+    "batch_size": 8,
+    "total_optimizer_steps": 452,
+    "initial_val_loss": 1.9056,
+    "final_train_loss": 0.0648,
+    "final_val_loss": 0.0559,
+    "training_time_seconds": 54.74,
+    "peak_vram_mb": 3020.72,
+    "train_loss_curve": [
+      {
+        "epoch": 1,
+        "train_loss": 1.3305
+      },
+      {
+        "epoch": 2,
+        "train_loss": 0.5497
+      },
+      {
+        "epoch": 3,
+        "train_loss": 0.1313
+      },
+      {
+        "epoch": 4,
+        "train_loss": 0.0648
+      }
+    ],
+    "val_loss_curve": [
+      {
+        "epoch": 1,
+        "val_loss": 0.9099
+      },
+      {
+        "epoch": 2,
+        "val_loss": 0.236
+      },
+      {
+        "epoch": 3,
+        "val_loss": 0.077
+      },
+      {
+        "epoch": 4,
+        "val_loss": 0.0559
+      }
+    ],
+    "checkpoint_dir": "D:\\EcoUni\\qwanto\\experiments\\checkpoints\\qwanto_lora_sft_1000",
+    "checkpoint_files": {
+      "adapter_config.json": {
+        "size_bytes": 1148,
+        "sha256": "4b6ad00a415d3b0ef233aa4fa96d4b8352a1398af0ba0047dad7aaf029239f43"
+      },
+      "adapter_model.safetensors": {
+        "size_bytes": 1858776,
+        "sha256": "1c8a76400c981f82c5a0f0ab4ec309267e793c47cbd151bd64782491af248fb6"
+      },
+      "README.md": {
+        "size_bytes": 5204,
+        "sha256": "b1ad17ef72e2a0165da2bd33ad7527fe12154460cf31632602d4eef7b809cfc1"
+      },
+      "tokenizer.json": {
+        "size_bytes": 3522871,
+        "sha256": "bf346d64f6f0fbcefb4c1b6928a98241467dff36c6fbae5fe1785c4ff90667f4"
+      },
+      "tokenizer_config.json": {
+        "size_bytes": 836,
+        "sha256": "94103fbbe246e2355e3db845321d29d5838d3d8f0aa6b82c887aff916618590c"
+      }
+    },
+    "status": "COMPLETED"
+  },
+  "stage_3000": {
+    "stage_size": 3000,
+    "dataset_file": "D:\\EcoUni\\qwanto\\experiments\\training_data\\sft_dataset_3000.jsonl",
+    "dataset_sha256": "ff08b89e5a8b91298068809ce1eb70da888960b4a6f734cc4fd397be5caa1171",
+    "train_examples": 2700,
+    "val_examples": 300,
+    "trainable_parameters": 460800,
+    "total_parameters": 134975808,
+    "trainable_percent": 0.3414,
+    "epochs": 3,
+    "batch_size": 16,
+    "total_optimizer_steps": 507,
+    "initial_val_loss": 1.8266,
+    "final_train_loss": 0.0406,
+    "final_val_loss": 0.0324,
+    "training_time_seconds": 110.13,
+    "peak_vram_mb": 5506.13,
+    "train_loss_curve": [
+      {
+        "epoch": 1,
+        "train_loss": 0.9876
+      },
+      {
+        "epoch": 2,
+        "train_loss": 0.0905
+      },
+      {
+        "epoch": 3,
+        "train_loss": 0.0406
+      }
+    ],
+    "val_loss_curve": [
+      {
+        "epoch": 1,
+        "val_loss": 0.2421
+      },
+      {
+        "epoch": 2,
+        "val_loss": 0.0463
+      },
+      {
+        "epoch": 3,
+        "val_loss": 0.0324
+      }
+    ],
+    "checkpoint_dir": "D:\\EcoUni\\qwanto\\experiments\\checkpoints\\qwanto_lora_sft_3000",
+    "checkpoint_files": {
+      "adapter_config.json": {
+        "size_bytes": 1148,
+        "sha256": "4b6ad00a415d3b0ef233aa4fa96d4b8352a1398af0ba0047dad7aaf029239f43"
+      },
+      "adapter_model.safetensors": {
+        "size_bytes": 1858776,
+        "sha256": "5e6fc651757c58f06625e67cd63a19f1ad0aa97a94a60b1a888deb14a8cf1357"
+      },
+      "README.md": {
+        "size_bytes": 5204,
+        "sha256": "b1ad17ef72e2a0165da2bd33ad7527fe12154460cf31632602d4eef7b809cfc1"
+      },
+      "tokenizer.json": {
+        "size_bytes": 3522871,
+        "sha256": "bf346d64f6f0fbcefb4c1b6928a98241467dff36c6fbae5fe1785c4ff90667f4"
+      },
+      "tokenizer_config.json": {
+        "size_bytes": 836,
+        "sha256": "94103fbbe246e2355e3db845321d29d5838d3d8f0aa6b82c887aff916618590c"
+      }
+    },
+    "status": "COMPLETED"
+  },
+  "stage_5000": {
+    "stage_size": 5000,
+    "dataset_file": "D:\\EcoUni\\qwanto\\experiments\\training_data\\sft_dataset_5000.jsonl",
+    "dataset_sha256": "e9636dd4adcfe8f263cb8f170408eceeafb4f201217fa59f655d2a26aebd4d37",
+    "train_examples": 4500,
+    "val_examples": 500,
+    "trainable_parameters": 460800,
+    "total_parameters": 134975808,
+    "trainable_percent": 0.3414,
+    "epochs": 3,
+    "batch_size": 16,
+    "total_optimizer_steps": 846,
+    "initial_val_loss": 1.7611,
+    "final_train_loss": 0.0288,
+    "final_val_loss": 0.0259,
+    "training_time_seconds": 185.05,
+    "peak_vram_mb": 5510.86,
+    "train_loss_curve": [
+      {
+        "epoch": 1,
+        "train_loss": 0.6271
+      },
+      {
+        "epoch": 2,
+        "train_loss": 0.0415
+      },
+      {
+        "epoch": 3,
+        "train_loss": 0.0288
+      }
+    ],
+    "val_loss_curve": [
+      {
+        "epoch": 1,
+        "val_loss": 0.0563
+      },
+      {
+        "epoch": 2,
+        "val_loss": 0.0317
+      },
+      {
+        "epoch": 3,
+        "val_loss": 0.0259
+      }
+    ],
+    "checkpoint_dir": "D:\\EcoUni\\qwanto\\experiments\\checkpoints\\qwanto_lora_sft_5000",
+    "checkpoint_files": {
+      "adapter_config.json": {
+        "size_bytes": 1148,
+        "sha256": "4b6ad00a415d3b0ef233aa4fa96d4b8352a1398af0ba0047dad7aaf029239f43"
+      },
+      "adapter_model.safetensors": {
+        "size_bytes": 1858776,
+        "sha256": "f35200ffaa3129a6d1669a75677750a423efc6a8b7c093b73db687d3eafc0e3a"
+      },
+      "README.md": {
+        "size_bytes": 5204,
+        "sha256": "b1ad17ef72e2a0165da2bd33ad7527fe12154460cf31632602d4eef7b809cfc1"
+      },
+      "tokenizer.json": {
+        "size_bytes": 3522871,
+        "sha256": "bf346d64f6f0fbcefb4c1b6928a98241467dff36c6fbae5fe1785c4ff90667f4"
+      },
+      "tokenizer_config.json": {
+        "size_bytes": 836,
+        "sha256": "94103fbbe246e2355e3db845321d29d5838d3d8f0aa6b82c887aff916618590c"
+      }
+    },
+    "status": "COMPLETED"
+  }
+}

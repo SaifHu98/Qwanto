@@ -182,18 +182,18 @@ PROFILES: Dict[str, Dict[str, float]] = {
 CANDIDATE_LADDER: Dict[TensorRole, List[Optional[str]]] = {
     TensorRole.NORM:         [None, "Q8_0"],
     TensorRole.BIAS:         [None, "Q8_0"],
-    TensorRole.EMBED_TOK:    [None, "Q8_0", "QWN-HyperVSQ"],
-    TensorRole.LM_HEAD:      [None, "Q8_0", "QWN-HyperVSQ"],
+    TensorRole.EMBED_TOK:    ["Q8_0", None],
+    TensorRole.LM_HEAD:      ["Q8_0", None],
     TensorRole.TIED_EMBED:   [None],                       # de-duped at write-time
     TensorRole.ATTN_Q:       ["Q4_0", "QWN-VSQ", "QWN-VSQ-Ultra"],
     TensorRole.ATTN_K:       ["Q4_0", "QWN-VSQ", "QWN-VSQ-Ultra"],
     TensorRole.ATTN_V:       ["Q4_0", "QWN-VSQ", "QWN-VSQ-Ultra"],
     TensorRole.ATTN_O:       ["Q4_0", "QWN-VSQ", "QWN-VSQ-Ultra"],
     TensorRole.ATTN_QKV_FUSED:["Q4_0", "QWN-VSQ", "QWN-VSQ-Ultra"],
-    TensorRole.FFN_GATE:     ["Q4_0", "QWN-HyperVSQ-2", "QWN-HyperVSQ"],
-    TensorRole.FFN_UP:       ["Q4_0", "QWN-HyperVSQ-2", "QWN-HyperVSQ"],
-    TensorRole.FFN_DOWN:     ["Q4_0", "QWN-VSQ", "QWN-HyperVSQ"],
-    TensorRole.FFN_GATE_UP_FUSED:["Q4_0", "QWN-HyperVSQ-2", "QWN-HyperVSQ"],
+    TensorRole.FFN_GATE:     ["QWN-HyperVSQ-2", "Q4_0", "QWN-HyperVSQ"],
+    TensorRole.FFN_UP:       ["QWN-HyperVSQ-2", "Q4_0", "QWN-HyperVSQ"],
+    TensorRole.FFN_DOWN:     ["Q4_0", "QWN-VSQ", "QWN-HyperVSQ-2"],
+    TensorRole.FFN_GATE_UP_FUSED:["QWN-HyperVSQ-2", "Q4_0", "QWN-HyperVSQ"],
     TensorRole.ROUTED_EXPERT:["QWN-HyperVSQ-2", "Q4_0", "QWN-HyperVSQ"],
     TensorRole.SHARED_EXPERT:["Q4_0", "QWN-VSQ", "QWN-HyperVSQ"],
     TensorRole.ROUTER:       [None, "Q8_0"],
@@ -337,11 +337,11 @@ class QuantPlanner:
                    for n in graph.nodes]
         plan.entries = entries
 
-        # If achieved bpw exceeds the budget, walk through FFN / MoE
+        # If achieved bpw is below budget, walk through FFN / MoE
         # tensors (largest contributors) and bump them up the ladder.
         achieved = _aggregate_bpw(entries)
         attempts = 0
-        while achieved > self.target_bpw and attempts < 4:
+        while achieved < self.target_bpw and attempts < 4:
             entries = self._tighten(entries, graph)
             new_achieved = _aggregate_bpw(entries)
             if abs(new_achieved - achieved) < 1e-4:
@@ -452,7 +452,7 @@ class QuantPlanner:
                 f"arch confidence weak ({graph.confidence.score:.2f}); "
                 f"candidate precision may be raised by budget pass")
 
-        return TensorPlanEntry(
+        entry = TensorPlanEntry(
             name=node.name,
             role=role.value,
             format=(chosen.name if chosen else f"source:{node.dtype_id}"),
@@ -461,6 +461,8 @@ class QuantPlanner:
             sidecar_fraction=sidecar_fraction,
             reasons=reasons,
         )
+        entry._numel = node.numel
+        return entry
 
     # ------------------------------------------------------------------
     def _tighten(self, entries: Sequence[TensorPlanEntry],
@@ -499,10 +501,12 @@ class QuantPlanner:
             reasons = list(e.reasons) + [
                 f"budget pass raised precision from {e.format} to "
                 f"{next_spec.name} (+{new_bpw - e.bpw:.3f} bpw)"]
-            out.append(TensorPlanEntry(
+            bumped = TensorPlanEntry(
                 name=e.name, role=e.role, format=next_spec.name,
                 bpw=new_bpw, sidecar_bytes=e.sidecar_bytes,
-                sidecar_fraction=e.sidecar_fraction, reasons=reasons))
+                sidecar_fraction=e.sidecar_fraction, reasons=reasons)
+            bumped._numel = getattr(e, "_numel", sizes.get(e.name, 0))
+            out.append(bumped)
         out.sort(key=lambda x: -sizes.get(x.name, 0))
         return out
 
@@ -515,10 +519,12 @@ class QuantPlanner:
             if "QWN-HyperVSQ-2" in e.format or "Q2" in e.format:
                 reasons = list(e.reasons) + [
                     "confidence gate forced QWN-HyperVSQ-2 -> Q4_0"]
-                out.append(TensorPlanEntry(
+                safe_entry = TensorPlanEntry(
                     name=e.name, role=e.role, format="Q4_0",
                     bpw=Q4_0.payload_bpw, sidecar_bytes=e.sidecar_bytes,
-                    sidecar_fraction=e.sidecar_fraction, reasons=reasons))
+                    sidecar_fraction=e.sidecar_fraction, reasons=reasons)
+                safe_entry._numel = getattr(e, "_numel", 0)
+                out.append(safe_entry)
             else:
                 out.append(e)
         return out

@@ -13,9 +13,10 @@ extern "C" {
  * Thinking Levels (aligned with Gemini 3.7 Flash architecture)
  * ------------------------------------------------------------------------- */
 typedef enum {
-    QWN_THINK_LOW = 0,      /* Fast-fire mode: 5x speedup target, 4 layers, greedy */
-    QWN_THINK_MEDIUM = 1,   /* Balanced mode: 2.5x speedup target, early exit, TurboQuant */
-    QWN_THINK_HIGH = 2      /* Deep reasoning mode: 1x baseline, full depth, max reasoning */
+    QWN_THINK_LOW = 0,      /* Disabled: layer truncation corrupted output quality; fail closed */
+    QWN_THINK_MEDIUM = 1,   /* Balanced mode: early exit, TurboQuant */
+    QWN_THINK_HIGH = 2,     /* Deep reasoning mode: full depth, max reasoning */
+    QWN_THINK_NONE = 3      /* Standard mode: full depth, no speculative/early-exit skip */
 } QwnThinkingLevel;
 
 typedef struct {
@@ -24,7 +25,7 @@ typedef struct {
     int max_speculative_tokens;  /* Max draft tokens per step (0 for low, 3 for med, 10 for high) */
     float temp_threshold;        /* Temperature for confidence estimation (default 1.0f) */
     int use_turboquant;          /* Enable TurboQuant for KV-Cache */
-    int n_layers_max;            /* Max layers to run in LOW mode (default 4) */
+    int n_layers_max;            /* Deprecated: partial layer truncation is disabled */
     float *confidence_buffer;    /* Caller-provided or scratch per-layer confidence [layers] */
     int last_exit_layer;         /* Telemetry: index of the layer that exited early */
     float last_confidence;       /* Telemetry: confidence value at early exit */
@@ -41,7 +42,7 @@ typedef struct QwnDecoder QwnDecoder;
 /* Returns a default configured thinking profile for the requested level */
 QwnThinkingConfig qwn_thinking_default_config(QwnThinkingLevel level);
 
-/* Parse thinking level from string ("low", "medium", "high", "0", "1", "2") */
+/* Parse thinking level from string ("none", "medium", "high", "1", "2", "3") */
 QwnThinkingLevel qwn_thinking_parse_level(const char *name);
 
 /* Return human-readable string for thinking level */

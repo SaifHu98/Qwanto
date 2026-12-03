@@ -10,7 +10,7 @@
     "os": "Windows 11 (user-specified target)",
     "cuda": "13.3 (user-specified/locally installed toolkit)"
   },
-  "managed_model_directory": "C:\\Users\\saifx\\AppData\\Local\\Qwanto\\models",
+  "managed_model_directory": "%LOCALAPPDATA%\\Qwanto\\models",
   "source_and_destination_disk": {
     "path": "C:\\",
     "free_bytes_at_generation": 69321977856,
@@ -100,7 +100,7 @@
   "source_commit": "a1984025880cd2de41c442472f1b2c951b882b5f",
   "git_worktree_dirty_at_generation": false,
   "source": {
-    "path": "D:\\EcoUni\\qwanto\\models\\Qwen3.8-27B-UD-IQ2_M.gguf",
+    "path": "models\\Qwen3.8-27B-UD-IQ2_M.gguf",
     "size_bytes": 10319907904,
     "sha256": "04a89ef4fa9c8726d09331433346809bbab692b4851d49d0738ba8d58a1ae740"
   }

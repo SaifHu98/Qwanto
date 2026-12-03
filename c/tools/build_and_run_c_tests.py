@@ -35,10 +35,15 @@ TEST_SPECS = [
     ("tests/test_qwanto_arch", ["tests/test_qwanto_arch.c", "qwanto_core.c", "qwanto_router.c", "qwanto_attention.c", "aio_compat.c"]),
     ("tests/test_qwanto_native", ["tests/test_qwanto_native.c", "qwanto_native.c", "qwanto_kernels.c", "qwanto_core.c"]),
     ("tests/test_hypervsq2_kernels", ["tests/test_hypervsq2_kernels.c", "qwanto_native.c", "qwanto_kernels.c"]),
+    ("tests/test_q4_0_gemv", ["tests/test_q4_0_gemv.c", "qwanto_native.c", "qwanto_kernels.c"]),
+    ("tests/test_q8_0_gemv", ["tests/test_q8_0_gemv.c", "qwanto_native.c", "qwanto_kernels.c"]),
     ("tests/test_kv_cache", ["tests/test_kv_cache.c", "qwanto_turboquant.c", "qwanto_native.c", "qwanto_kernels.c"]),
     ("tests/test_turboquant_paper", ["tests/test_turboquant_paper.c", "qwanto_turboquant.c", "qwanto_native.c", "qwanto_kernels.c"]),
+    ("tests/test_nfc", ["tests/test_nfc.c"]),
     ("tests/test_runtime_config", ["tests/test_runtime_config.c", "qwn_runtime_config.c"]),
     ("tests/test_speculative", ["tests/test_speculative.c"] + QWNRUN_LIB_SRCS),
+    ("tests/test_thinking", ["tests/test_thinking.c"] + QWNRUN_LIB_SRCS),
+    ("tests/test_autopilot", ["tests/test_autopilot.c"] + QWNRUN_LIB_SRCS),
 ]
 
 

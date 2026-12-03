@@ -1,381 +1,285 @@
-<p align="center">
-  <img src="assets/brand/qwanto-icon.png" width="112" height="112" alt="Qwanto Native logo" />
-</p>
+<div align="center">
 
-<p align="center">
-  <a href="https://github.com/SaifHu98/Qwanto/actions/workflows/ci.yml"><img src="https://github.com/SaifHu98/Qwanto/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/SaifHu98/Qwanto/releases"><img src="https://img.shields.io/github/v/release/SaifHu98/Qwanto?include_prereleases&label=release" alt="Latest release" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-8bd5ca" alt="Apache 2.0 license" /></a>
-</p>
+<img src="docs/assets/qwanto-social-preview.png" alt="Qwanto — Tiered-Memory Local LLM Engine & OpenAI-Compatible Runtime" width="100%">
 
-# Qwanto Native — Local AI Runtime, QWN Format, Web Console, and Coding Agent
+# Qwanto
 
-Qwanto Native combines a native runtime, validated `.qwn` containers, a local
-gateway, Qwanto Web, and Qwanto Code.
+**Zero-overhead C/CUDA local LLM inference runtime with `VRAM -> Host RAM -> NVMe mmap` tiering, mandatory fail-closed SHA-256 verification, OpenAI-compatible gateway, and single-source Web UI.**
 
-## Native Engine Highlights
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2563eb.svg)](LICENSE)
+[![Release: Public Source Preview](https://img.shields.io/badge/Release-Public%20Source%20Preview-0ea5e9.svg)](RELEASE_READINESS.md)
+[![Security: Fail-Closed SHA-256](https://img.shields.io/badge/Security-Fail--Closed%20SHA--256-10b981.svg)](docs/security-model.md)
+[![API: OpenAI /v1 Compatible](https://img.shields.io/badge/API-OpenAI%20%2Fv1%2Fchat%2Fcompletions-8b5cf6.svg)](docs/api.md)
+[![Runtime: C11 · CUDA · AVX2 · VNNI · AVX-512](https://img.shields.io/badge/Engine-C11%20%7C%20CUDA%20%7C%20AVX2%20%7C%20VNNI-f59e0b.svg)](docs/architecture.md)
 
-- **Native C runtime:** `qwnrun` opens validated QWN containers, runs the
-  decoder, and exposes a persistent line-oriented `--serve` protocol for the
-  gateway and desktop host.
-- **Validated container boundary:** the loader checks QWN metadata, tensor
-  counts, descriptor bounds, payload bounds, and supported dtypes before
-  inference. The implemented layout has a 4 KiB header, 64-byte tensor
-  payload padding, and a tail-block offset recorded by the converter.
-- **Native execution paths:** target-specific SIMD kernels are compiled for
-  supported CPU targets. HyperVSQ-2 and Q4_0 paths are exercised by native
-  tests. Native NextN/MTP speculation now has checkpoint/restore and factual
-  acceptance counters, while target verification remains sequential and is not
-  presented as a speedup.
-- **Memory-aware runtime:** the QWN loader uses memory mapping and layer-ahead
-  prefetching. CPU/RAM/NVMe residency planning is implemented; CUDA execution
-  is reported only when a compatible `qwn_cuda.dll` completes a supported
-  matmul on the selected device.
-- **Loopback gateway:** `c/openai_server.py` serves local health, model,
-  telemetry, and OpenAI-compatible `/v1` endpoints. It supervises the native
-  process and binds to loopback by default.
-- **Model lifecycle:** the local registry, converter, validator, acquisition
-  flow, and measured telemetry keep model provenance explicit. A model is not
-  activated from a filename alone.
-- **Qwanto Code boundary:** the Tauri desktop surface adds approval-gated
-  workspace tools, files, diffs, skills, plugins, and project memory around
-  the shared runtime.
-- **No bundled weights:** installers contain runtime resources only. Users
-  import or download model files explicitly; no model weights are shipped.
+[Quick Start](#quick-start) ·
+[Live Web UI](#live-web-ui) ·
+[Benchmarks & Accuracy](#verified-benchmarks--accuracy) ·
+[Architecture](#architecture--tiered-memory) ·
+[Security & Integrity](#security--integrity) ·
+[Support Matrix](#platform--release-maturity-matrix) ·
+[Roadmap](ROADMAP.md)
 
-## Verified Performance Evidence
+</div>
 
-Performance claims are evidence claims, not product slogans. This table is
-generated from `benchmark_evidence.json`,
-`benchmarks/evidence/windows/2026-08-22/*.json`,
-`benchmarks/benchmark_matrix.json`, and the checked-in model manifest.
-The two real local CPU rows are the validated 4B HyperVSQ-2 QWN fixture and
-the 1.5B Q4_0 fixture converted from a DeepSeek-R1-Distill-Qwen GGUF source:
+---
 
-| Model | Native QWN Format | Size | Backend Actually Used | Decode tok/s | TTFT | Evidence Class | Reproduce |
-| --- | --- | --- | --- | ---: | ---: | --- | --- |
-| DeepSeek-V4-Pro-Qwen3.5-4B-HyperVSQ2 | QWN container (HyperVSQ-2) | 1.18 GiB | CPU (avx-vnni) | 8.154199 | Unavailable | MEASURED | [`docs/performance-report.md`](docs/performance-report.md) |
-| DeepSeek-V4-Pro-Qwen3.5-4B-HyperVSQ2 | QWN container (HyperVSQ-2) | 1.18 GiB | CPU (vnni, 8 threads) | 8.784 | Unavailable | MEASURED | [`4b_hyper_vsq2_cpu_128_for_compare.json`](benchmarks/evidence/windows/2026-08-22/4b_hyper_vsq2_cpu_128_for_compare.json) |
-| DeepSeek-V4-Pro-Qwen3.5-4B-HyperVSQ2 | QWN container (HyperVSQ-2) | 1.18 GiB | CUDA (RTX 5070 Ti, hypervsq2-74-q8-reference) | 8.216 (128 tok) | Unavailable | MEASURED | [`4b_hyper_vsq2_cuda_128.json`](benchmarks/evidence/windows/2026-08-22/4b_hyper_vsq2_cuda_128.json) |
-| DeepSeek-R1-Distill-Qwen-1.5B-Q4_0 | QWN container (Q4_0) | 959.86 MiB | CPU | 1.718469 (64 tok) | 6556 ms | MEASURED | [`1.5b_q4_0_64tok.json`](benchmarks/evidence/windows/2026-08-22/1.5b_q4_0_64tok.json) |
-| DeepSeek-R1-Distill-Qwen-1.5B-Q4_0 | QWN container (Q4_0) | 959.86 MiB | CPU | 2.474 (128 tok, 8 threads) | Unavailable | MEASURED | [`1.5b_q4_0_128tok_cpu.json`](benchmarks/evidence/windows/2026-08-22/1.5b_q4_0_128tok_cpu.json) |
+> [!IMPORTANT]
+> **Publication Scope:** Qwanto is published as an **Apache-2.0 source-first preview**. Signed end-user desktop installers, Apple-hardware macOS verification, and `experiments/results/4B_hyper_vsq2.qwn` (blocked fail-closed due to manifest SHA-256 mismatch) are excluded. See [RELEASE_READINESS.md](RELEASE_READINESS.md).
 
-Each row is valid only for the recorded executable hash, model hash, prompt,
-context, seed, token limit, threads, and host. They are not universal
-throughput claims.
+## Core Highlights
 
-### 2026-08-28 local model audit
-
-The following audit used the current source tree and a temporary Windows Clang
-`qwnrun` binary (`SHA-256 c6e0f2d781b6b374bac0398e569bccf6145e3046f34cd6a5019643d0bd965ba2`).
-It used CPU, `top_p=1`, temperature `0`, context `2048`, and one cold process
-per row. These are diagnostic measurements, not release-quality benchmark
-rows: the temporary binary was not built with OpenMP or release ISA flags.
-
-| Local artifact tested | Format | File size | Prompt tokens | Generated | Prefill tok/s | Decode tok/s | Actual backend/kernel | Result |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| DeepSeek-R1-Distill-Qwen 1.5B | QWN Q4_0 | 1,006,483,816 B | 6 | 16 | 0.915259 | 0.924933 | CPU / scalar | `status=ok` |
-| DeepSeek-V4-Pro-Qwen3.5 4B | QWN BF16 (baseline) | 8,655,205,784 B | 12 | 8 | 0.305899 | 0.299913 | CPU / scalar | `status=ok` |
-| DeepSeek-V4-Pro-Qwen3.5 4B | QWN HyperVSQ-2 | 1,266,202,104 B | 12 | 8 | 0.472111 | 0.430528 | CPU / scalar | `status=ok` |
-
-The factual timing values are retained here only to make the local run
-reproducible; no cross-model or hardware-general speed claim follows from them.
-
-The corresponding runtime resource plan reported planned NVMe-backed bytes of
-`1,006,082,432` for the 1.5B Q4_0 artifact, `8,654,655,040` for the 4B BF16
-baseline, and `1,265,610,304` for 4B HyperVSQ-2. These are runtime telemetry
-values for those processes, not peak-RSS measurements.
-
-| Source → QWN conversion | Source size | QWN size | Size change | Conversion throughput |
-| --- | ---: | ---: | ---: | ---: |
-| DeepSeek-R1 1.5B Q4_K_M → Q4_0 | 1,117,320,800 B | 1,006,483,816 B | -9.92% | 1,264.792 MB/s |
-| DeepSeek-V4-Pro 4B BF16 → baseline | 8,665,621,152 B | 8,655,205,784 B | -0.12% | 542.507 MB/s |
-| DeepSeek-V4-Pro 4B BF16 → HyperVSQ-2 | 8,665,621,152 B | 1,266,202,104 B | -85.38% | 63.157 MB/s |
-
-The model-directory audit found that only the 4B artifact is a genuine
-HyperVSQ-2 QWN model. The 1.5B files labelled `none` and `hyper_vsq2` have
-the same hash/size and contain Q4-compatible payloads, so they are not counted
-as HyperVSQ-2. The `15B_none.qwn` file has the same 1.5B parameter metadata and
-is not counted as a third model. Qwen3.8/Flash-Next sources remain separate
-conversion gates because of mixed IQ/K layouts, MTP/DeltaNet coverage, and
-Flash-Next multi-shard handling; no fabricated HyperVSQ-2 row is added for
-them.
-
-The current real Qwen3.8 fixed QWN artifact also passed a one-token native MTP
-speculative check: `NATIVE_MTP_COMPLETED`, one proposal, one rejection, and
-greedy output `2`, matching ordinary target-only generation. This is a
-correctness check, not a speed or quality benchmark.
-
-On RTX 5070 Ti Laptop with the current `qwn_cuda.dll` ABI 1 (74-byte
-HyperVSQ-2 reference path), the CUDA execution reports
-`backend_actual=cuda` with `gpu_matmul_count=11264` and `cpu_fallback_count=0`
-at 128 tokens, but the CUDA reference path produces `8.216 tok/s` while the
-local CPU VNNI path produces `8.784 tok/s` for the same model and prompt
-(CUDA 5.9% slower at 128 tokens on this hardware). The CUDA ABI supports
-HYPER_VSQ2 only — a CUDA attempt on the 1.5B Q4_0 model fails closed
-(`benchmarks/evidence/windows/2026-08-22/1.5b_q4_0_cuda_attempt.json` /
-`1.5b_cuda_probe.log`) with `rc=-1` and `layer 0 attn matmul failed`. A
-release-quality Q4_K / Q5_K / Q6_K CUDA path is not implemented and is
-tracked under `docs/dtype-support-roadmap.md` Phase 1.
-
-The full machine-readable evidence and generators are in
-[`docs/performance.md`](docs/performance.md),
-[`docs/performance-report.json`](docs/performance-report.json),
-[`docs/model-manifest.json`](docs/model-manifest.json),
-[`benchmarks/benchmark_matrix.json`](benchmarks/benchmark_matrix.json),
-[`docs/qwn-supported-quantizations.md`](docs/qwn-supported-quantizations.md),
-[`benchmarks/generate_performance_report.py`](benchmarks/generate_performance_report.py).
-Unknown values remain `Unavailable`; the report never substitutes zeros,
-host guesses, or projections. Archived GGUF/`llama-server` measurements are
-kept in a separate `EXPERIMENTAL_EXTERNAL` section for provenance only;
-GGUF is not an executable Qwanto runtime format.
-
-### Runtime Feature Status
-
-| Capability | Status | Evidence |
+| Pillar | What Qwanto Ships Today | Verified Contract |
 | --- | --- | --- |
-| FP32 / FP16 / BF16 | Implemented container dtypes; no current performance row | [`docs/qwn-format.md`](docs/qwn-format.md), [`docs/qwn-supported-quantizations.md`](docs/qwn-supported-quantizations.md) |
-| Q8_0 | Implemented container dtype; no current performance row | [`docs/qwn-format.md`](docs/qwn-format.md) |
-| Q4_0 | Measured native CPU row (1.5B) | [`benchmark_matrix.json`](benchmarks/benchmark_matrix.json) |
-| VSQ / VSQ_ULTRA / HYPER_VSQ | Experimental/reference only; local reference matrix only | [`docs/qwn-supported-quantizations.md`](docs/qwn-supported-quantizations.md) |
-| HyperVSQ-2 CPU kernel | Measured native CPU result (4B) | [`benchmark_matrix.json`](benchmarks/benchmark_matrix.json) |
-| HyperVSQ-2 CUDA kernel | Compiled and ABI-1 dispatched on detected sm_120 RTX 5070 Ti; no end-to-end Q4_0 model path is wired through it, so the Q4_0 CUDA attempt fails closed and the 4B HyperVSQ-2 local CUDA record remains diagnostic only. | [`docs/cuda-hypervsq2-design.md`](docs/cuda-hypervsq2-design.md) |
-| TWLA / LittleBit-2 / TurboQuant | Reference/experimental only; no end-to-end QWN evidence | [`docs/qwn-format.md`](docs/qwn-format.md), [`docs/qwn-supported-quantizations.md`](docs/qwn-supported-quantizations.md) |
-| JetSpec / SlimInfer / BitDecoding | Reference/experimental only | [`docs/qwn-supported-quantizations.md`](docs/qwn-supported-quantizations.md) |
+| **Tiered Memory Engine** | Streams `.qwn` weights across **VRAM -> Host RAM -> NVMe `mmap`** with layer-ahead prefetching | `4 KiB`-aligned tensors, `64 B` padding, tail-block footer ([spec](docs/qwn-format.md)) |
+| **Zero-Overhead Hot Path** | Pure C99/C11 decoder + CUDA ABI (`qwn_cuda.dll` / `libqwn_cuda.so`) with load-time tensor resolution | Scalar, AVX2, AVX-VNNI (`VNNI_BATCH_MB=4`), AVX-512, CUDA (`0` CPU fallbacks) |
+| **Fail-Closed Integrity** | Mandatory SHA-256 verification against manifest, `verified-models.json`, or `--expected-sha256` | Refuses tampered/blocked containers (`rc=1`); `thinking_level=low` returns `HTTP 400` |
+| **Drop-In OpenAI Gateway** | Thread-pooled gateway (`c/openai_server.py`) with `/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/health` | SSE streaming, opt-in `QWANTO_API_KEY`, `_is_safe_path()` + security headers |
+| **Single-Source UI** | React + TypeScript + Vite console (`web/`) served directly by the gateway or Tauri desktop shell (`desktop/`) | Auto-selects active CLI model; real-time streaming chat + controls |
 
-`TWLA`, `LittleBit-2`, `TurboQuant`, `JetSpec`, `SlimInfer`, and `BitDecoding`
-exist as decoder implementations or framework modules under `c/qwanto_*.c`
-that are compiled into `qwnrun` via the Makefile `QWNRUN_SRCS` list but are
-not exercised on any current measured native-inference path. Their dtype IDs
-are not present in the `.qwn` container envelope, so they cannot appear in a
-published `.qwn` performance row without first adding the corresponding
-`QWN_DT_*` enum entry and reader. See
-[`docs/dtype-support-roadmap.md`](docs/dtype-support-roadmap.md) for the
-planned expansion.
+---
 
-### How to reproduce
+## Quick Start
 
-Both rows above are reproduced end-to-end by the same harness:
+### 1. Clone and Build the Native Runtime
 
-```powershell
-# 4B HyperVSQ-2 row (the canonical CPU record)
-python benchmarks/benchmark_reproducible.py --model experiments/results/4B_hyper_vsq2.qwn --executable c/qwnrun.exe --backend cpu --context-size 4096 --max-tokens 64 --seed 0 --warmup-tokens 8 --output benchmark_evidence.json
+```bash
+git clone https://github.com/SaifHu98/Qwanto.git
+cd Qwanto
 
-# 1.5B Q4_0 rows (require the converted .qwn in models/qwn/, generated from the GGUF source via `python c/tools/qwn_convert.py convert --quant q4_0`)
-python benchmarks/benchmark_reproducible.py --model "models/qwn/DeepSeek_R1_Distill_Qwen_1.5B_Q4_0.qwn" --executable c/qwnrun.exe --backend auto --context-size 2048 --max-tokens 64 --seed 0 --warmup-tokens 4 --output "benchmarks/evidence/windows/2026-08-22/1.5b_q4_0_64tok.json"
-python benchmarks/benchmark_reproducible.py --model "models/qwn/DeepSeek_R1_Distill_Qwen_1.5B_Q4_0.qwn" --executable c/qwnrun.exe --backend cpu --threads 8 --context-size 2048 --max-tokens 128 --seed 0 --warmup-tokens 8 --output "benchmarks/evidence/windows/2026-08-22/1.5b_q4_0_128tok_cpu.json"
+# Windows (Clang 21 + OpenMP; outputs c/qwnrun.exe)
+python c/tools/build_native.py
 
-# Roll up the matrix and the rendered report (pass every evidence file you want to keep)
-python benchmarks/generate_benchmark_matrix.py --evidence benchmark_evidence.json --evidence benchmarks/evidence/windows/2026-08-22/1.5b_q4_0_64tok.json --evidence benchmarks/evidence/windows/2026-08-22/1.5b_q4_0_128tok_cpu.json
-python benchmarks/generate_performance_report.py --evidence benchmark_evidence.json --evidence benchmarks/evidence/windows/2026-08-22/1.5b_q4_0_64tok.json --evidence benchmarks/evidence/windows/2026-08-22/1.5b_q4_0_128tok_cpu.json --manifest docs/model-manifest.json
+# Linux / macOS / WSL (GCC + OpenMP; outputs c/qwnrun)
+make -C c CC=gcc qwnrun
 ```
 
-Replace `-DD-CRT_SECURE_NO_WARNINGS` / `--thinking none` etc. with the actual
-flags emitted by the rows above if your local `qwnrun.exe` does not recognise
-the same switches.
+<details>
+<summary>Alternative setups: Web Dashboard, Docker, Nix Flake, or CUDA Rebuild</summary>
 
-Research citations and projections are intentionally separate from measured
-results. A referenced paper is not an integrated Qwanto feature until code,
-tests, an end-to-end model path, and measured evidence exist.
+```bash
+# Build & test Web UI (single source of truth for browser + Tauri)
+cd web && npm install && npm run build && npm test && cd ..
 
-## QWN Quantization and Container Formats
+# Recompile CUDA ABI DLL on Windows with nvcc
+c\build_cuda.bat
 
-QWN is a validated native container, not only a file extension. Its layout
-and validation rules are documented in
-[`docs/qwn-format.md`](docs/qwn-format.md):
+# Container or reproducible Nix dev shell
+docker build -t qwanto:preview .
+nix develop
+```
 
-- a 4 KiB header with tensor and payload metadata;
-- 64-byte-aligned tensor payload blocks for predictable native access;
-- descriptor and payload bounds validation before a tensor is used;
-- memory-mapped loading with prefetch hooks;
-- explicit dtype IDs for FP32, FP16, Q4_0, HyperVSQ-2, TWLA 1.58-bit, and
-  TurboQuant where the implementation supports them.
+See [docs/quickstart.md](docs/quickstart.md), [Dockerfile](Dockerfile), and [flake.nix](flake.nix).
 
-The current evidence distinguishes formats precisely:
+</details>
 
-| Format | Current status | Trade-off |
-| --- | --- | --- |
-| FP32 / FP16 | Implemented container dtypes; no current performance row | Precision and compatibility at a larger memory footprint. |
-| Q4_0 | Implemented and container-validated; no matching native inference row in the current report | Conventional 4-bit compression; speed and quality require same-host measurement. |
-| HyperVSQ-2 | Validated conversion and measured native QWN evidence | Lower storage and memory pressure; model quality and speed remain workload-dependent. |
-| TWLA | Reference/experimental only; no complete model evidence | Experimental sub-2-bit path, not a model-level claim. |
-| LittleBit-2 | Reference/experimental only; no complete model evidence | Low-rank binary factors trade representation size against approximation error. |
-| TurboQuant | Reference/experimental only; no complete model evidence | Low-bit KV-cache storage trades capacity against approximation behavior. |
-| JetSpec / SlimInfer / BitDecoding | Reference/experimental only | No tested Qwanto end-to-end evidence is published. |
+### 2. Inspect Capabilities & Verify Model Integrity
 
-Conversion MB/s is not inference tokens/s. Different model sizes, hosts,
-backends, token limits, and runtime hashes must not be compared as though they
-were one benchmark.
+```bash
+# Inspect compiled ISA kernels, OpenMP, and binary SHA-256
+./c/qwnrun --build-info --json
 
-## Product Surfaces
+# Run 10-point environment, memory, CUDA, and fail-closed SHA-256 diagnostics
+python c/coli doctor --model <path-to-model.qwn>
 
-Qwanto Native is the umbrella product. Qwanto Code is its desktop coding-agent
-surface, not an unrelated product:
+# Run full interactive walkthrough (build-info, doctor, tamper test, CUDA inference, OpenAI SSE)
+python examples/demo_terminal.py --model <path-to-model.qwn> --backend cuda
+```
+
+<details>
+<summary>Sample observed <code>coli doctor</code> &amp; fail-closed SHA-256 tamper output (verified)</summary>
 
 ```text
-Qwanto Native
-├── Native Runtime
-│   ├── qwnrun
-│   ├── .qwn format
-│   ├── quantization and validation
-│   └── local OpenAI-compatible gateway
-├── Qwanto Web
-│   └── safe browser console for local chat and model status
-└── Qwanto Code
-    └── desktop coding agent with workspace, files, diffs, approvals, skills, plugins, and project memory
+qwanto doctor · experiments\results\smollm2_135m_q8_0.qwn
+[  ok] model.path         model container is readable
+[  ok] model.config       embedded __qwn.config present
+[  ok] model.tokenizer    embedded __qwn.tokenizer present
+[  ok] model.integrity    SHA-256 integrity verified
+[  ok] model.shards       valid QWN container
+[  ok] storage.disk       model backing store is available
+[  ok] memory.ram         host RAM fits container metadata
+[  ok] engine.binary      engine executable is ready
+[  ok] accelerator.cuda   CUDA engine and devices are available
+[  ok] security.isolation unauthenticated local access (set QWANTO_API_KEY for authorization)
+result ok
+
+Tampered model exit code: 1 (refused fail-closed)
+  qwnrun open error: model SHA-256 integrity mismatch (tampered or corrupted file)
 ```
 
-Qwanto Web is a safe browser client. It can call the configured local HTTP
-gateway for chat and model status, but it cannot read arbitrary files, execute
-tools, launch subprocesses, or access Tauri commands. Qwanto Code is the
-desktop agent surface and shares the native runtime with Qwanto Web. Internet
-search and GitHub integration are optional, explicit external opt-ins;
-inference remains local-first.
+</details>
 
-## Architecture
+### 3. Serve OpenAI API + Web UI
 
-```mermaid
-flowchart LR
-    Web[Qwanto Web\nBrowser-safe React console] -->|loopback HTTP| Gateway[Local gateway\nhealth + OpenAI-compatible /v1]
-    Code[Qwanto Code\nTauri desktop surface] --> Host[Rust host\napprovals + supervision]
-    Host --> Gateway
-    Gateway -->|persistent stdin/stdout protocol| Runtime[qwnrun\nNative C runtime]
-    Runtime -->|validate + mmap + prefetch| QWN[(User-managed .qwn model)]
-    Runtime -. optional dynamic backend .-> GPU[Supported CUDA VRAM path]
+```bash
+# Start gateway + Web console at http://127.0.0.1:8080/
+python c/openai_server.py --model <path-to-model.qwn> --host 127.0.0.1 --port 8080
+
+# Verify /health, /v1/models, and live streaming SSE in one shot
+python examples/smoke_test.py --url http://127.0.0.1:8080
+
+# Send a prompt via OpenAI Python client or cURL
+python examples/openai_chat.py --url http://127.0.0.1:8080 --prompt "Explain tiered memory caching in two sentences."
+bash examples/curl_chat.sh
 ```
 
-The gateway owns runtime lifecycle and structured telemetry. The desktop host
-owns privileged workspace operations and approval tokens. The browser never
-inherits those privileges.
+```python
+from openai import OpenAI
 
-## Qwanto Code
-
-Qwanto Code keeps the coding workspace small and focused: **Project, Chats,
-Files, Changes, Settings**. Its top controls expose model selection,
-Plan/Agent mode, start/stop, gateway state, and compact runtime settings.
-
-The desktop surface provides:
-
-- validated local model library actions, focused conversion/download dialogs,
-  activation only after QWN metadata and hardware-fit checks;
-- Fast, Balanced, and Deep profiles mapped only to supported runtime
-  parameters such as context, maximum output, and sampling. CPU threads,
-  GPU offload, KV mode, batching, and speculative decoding remain unavailable
-  until the runtime reports an implementation;
-- live prompt/completion/total token, TTFT, tokens/s, elapsed, context, tool,
-  and queue metrics, with `Unavailable` for metrics not reported by runtime;
-- workspace-safe attachments with previews, size limits, explicit removal,
-  and model capability checks;
-- editable local project memory, checkpoints, resume support, export, clear,
-  and per-project disable controls;
-- local built-in skills invoked with `@skill-name`, capability-declared
-  plugins disabled by default, approval tokens, containment, redaction, and
-  fail-closed third-party execution;
-- optional GitHub and web-search skills that require explicit approval for
-  external access and repository writes.
-
-## Model lifecycle
-
-1. Import or download a user-managed source model with explicit consent.
-2. Convert it to QWN when the selected architecture and quantization are
-   supported; conversion writes atomically and records evidence.
-3. Validate the container, metadata, tensor bounds, hash, and host fit.
-4. Review the model in Settings and explicitly activate the validated model.
-5. Start the shared loopback gateway and persistent `qwnrun` service on demand.
-6. Run local Web or Code sessions while telemetry and approvals remain visible.
-
-Installers never contain model weights. GGUF, Safetensors, and PyTorch files
-are source artifacts only; they must be converted and validated into QWN
-before qwnrun, the gateway, or Qwanto Code can activate them. There is no
-llama-server, Ollama, cloud, or other external inference fallback.
-
-## Installation and quick start
-
-### Native runtime and gateway
-
-Build the native runtime with the supported toolchain:
-
-```sh
-make -C c qwnrun
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="local-dev")
+stream = client.chat.completions.create(
+    model="q35_4b_hf_q8_0.qwn",
+    messages=[{"role": "user", "content": "Explain NVMe-to-VRAM tiering concisely."}],
+    stream=True,
+)
+for chunk in stream:
+    print(chunk.choices[0].delta.content or "", end="", flush=True)
 ```
 
-Inspect a local QWN container before use:
+---
 
-```sh
-python c/coli inspect experiments/results/4B_hyper_vsq2.qwn
+## Live Web UI
+
+Running `c/openai_server.py` serves the built `web/dist` dashboard directly on `http://127.0.0.1:8080/`. Screenshots below were captured live via Chrome DevTools Protocol against active gateway runs:
+
+<div align="center">
+  <img src="docs/assets/qwanto-web-demo.png" alt="Qwanto Web UI connected to live OpenAI gateway streaming response" width="94%">
+</div>
+
+<details>
+<summary>Open Web Console Settings Drawer Screenshot (Live Gateway Endpoint, Model Selector, Temperature &amp; Token Controls)</summary>
+
+<div align="center">
+  <img src="docs/assets/qwanto-web-settings.png" alt="Qwanto Web UI settings bar with active model selector and sampling parameters" width="94%">
+</div>
+
+</details>
+
+---
+
+## Verified Benchmarks & Accuracy
+
+All measurements below were collected directly from repository binaries (`c/qwnrun.exe`, `c/qwn_cuda.dll`, `c/openai_server.py`) on **Windows 11 (`32` logical threads, AVX2/FMA/F16C/AVX-VNNI) + NVIDIA RTX 5070 Ti Laptop GPU (`12,227` MiB VRAM, driver `616.87`, Clang `21.1.6`, NVCC `13.3`)**. Full JSON/CSV artifacts and binary SHA-256 provenance are published in [docs/performance-report.md](docs/performance-report.md) and [`benchmarks/evidence/windows/2026-11-30/`](benchmarks/evidence/windows/2026-11-30/benchmark_10x_verified.csv).
+
+<div align="center">
+  <img src="docs/assets/qwanto-benchmarks.svg" alt="Qwanto 10x Verified CPU vs CUDA Throughput Chart" width="96%">
+</div>
+
+### Native 10x Throughput (`2026-11-30`, Warmup = 2, Measured Runs = 10, `temp = 0.0`)
+
+| Model | Size (MiB) | Backend / Kernel | Prefill Median (tok/s) | Decode Median (tok/s) | Decode P95 (tok/s) | TTFT Median (ms) | RAM RSS (MiB) | VRAM Resident (MiB) | CPU Fallback |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **SmolLM2-135M** (`Q8_0`) | 138.7 | `cuda` (`q8-0-34-warp-f32`) | 6097.1 | **261.4** | 263.6 | 7.22 | 350.9 | 181.9 | 0 |
+| **SmolLM2-135M** (`Q8_0`) | 138.7 | `cpu` (`avx2`) | 1128.6 | **152.0** | 157.3 | 39.02 | 223.3 | 0.0 | 0 |
+| **Qwen2.5-0.5B** (`Q8_0`) | 507.1 | `cuda` (`q8-0-34-warp-f32`) | 2648.2 | **237.6** | 245.6 | 13.59 | 765.9 | 525.3 | 0 |
+| **Qwen2.5-0.5B** (`Q8_0`) | 507.1 | `cpu` (`avx2`) | 423.5 | **41.0** | 41.3 | 85.07 | 640.2 | 0.0 | 0 |
+| **Granite-3.0-1B-A400M** (`MoE`) | 1356.7 | `cpu` (`avx2`) | 316.0 | **67.9** | 69.7 | 110.76 | 1466.5 | 0.0 | 0 |
+| **Granite-3.0-1B-A400M** (`MoE`) | 1356.7 | `cuda` (`q8-0-34-warp-f32`) | 111.4 | **15.3** | 15.5 | 314.16 | 1600.6 | 1327.4 | 0 |
+| **Qwen3.5-4B** (`GDN+GQA Q8_0`) | 4275.5 | `cuda` (`q8-0-34-warp-f32`) | 283.1 | **69.1** | 70.8 | 123.64 | 4887.2 | 4379.0 | 0 |
+| **Qwen3.5-4B** (`GDN+GQA Q8_0`) | 4275.5 | `cpu` (`avx2`) | 28.4 | **5.2** | 5.2 | 1231.55 | 4765.7 | 0.0 | 0 |
+
+- **Gateway Streaming TTFT (`q35_4b_hf_q8_0.qwn` CUDA, N = 10, `0` errors):** `107.61 ms` median (`127.32 ms` P95) at `24` prompt tokens; `1822.03 ms` median (`1825.89 ms` P95) at `512` prompt tokens.
+- **Honest Sparse MoE Disclosure:** On `Granite-3.0-1B-A400M`, CPU `avx2` (`67.9` tok/s) beats the current unbatched MoE CUDA path (`15.3` tok/s) by **4.4x** due to per-expert launch overhead. Fusing CUDA MoE dispatch is prioritized in [ROADMAP.md](ROADMAP.md).
+- **Blocked Artifact Gate:** `experiments/results/4B_hyper_vsq2.qwn` fails closed (`rc=1`, manifest SHA-256 mismatch).
+
+### Cross-Backend Dispatch Parity, Perplexity & Accuracy (`2026-12-03`)
+
+Verified with [c/tools/verify_dispatch.py](file:///g:/1/EcoUni/qwanto/c/tools/verify_dispatch.py) and [benchmarks/eval_accuracy.py](file:///g:/1/EcoUni/qwanto/benchmarks/eval_accuracy.py) (pattern inspired by `opensetlabs/openset-llm`):
+
+| Verification Suite | Arms / KV Modes | Observed Result |
+| --- | --- | --- |
+| **Dispatch Parity (`SmolLM2-135M`, 32 tok)** | `scalar` · `avx2` · `vnni` · `cuda` | **100% character-exact across all 4 arms** (`0` CPU fallbacks) |
+| **Dispatch Parity (`Qwen3.5-4B`, 24 tok)** | `avx2` · `vnni` · `cuda` | **100% character-exact across all 3 arms** (`6,225` GPU matmuls, `0` fallbacks) |
+| **Perplexity (`Qwen3.5-4B`, `--ppl`, 92 tok)** | `fp16` / `q8` / `turboquant-q4` | `25.9855` (`AVX2 FP16`) == `25.9855` (`CUDA FP16`), `25.9852` (`VNNI FP16`), `25.9556` (`CUDA Q8`), `28.6078` (`CPU TurboQuant-Q4`) |
+| **Deterministic QA & Passkey (`Qwen3.5-4B`)** | `avx2` · `vnni` · `cuda` | **3 / 3** QA identical across all arms; CUDA passkey **`PASS`** at `ctx512` (`73914`), **`FAIL`** at `ctx1536` under repetitive filler |
+
+```bash
+# Reproduce dispatch parity and accuracy checks on any local verified .qwn container
+python c/tools/verify_dispatch.py --model <path-to-model.qwn>
+python benchmarks/eval_accuracy.py --model <path-to-model.qwn>
 ```
 
-Run a persistent native service (the gateway normally supervises this for
-you):
+<details>
+<summary>Historical 2026-08-22 Benchmark Matrix Archive (Pre-Block Reference — Read Disclosure)</summary>
 
-```sh
-c/qwnrun experiments/results/4B_hyper_vsq2.qwn --serve
-```
+Archived records in [benchmarks/benchmark_matrix.json](benchmarks/benchmark_matrix.json) measured earlier `2026-08-22` prototype runs (`Backend Actually Used`: `cpu-hypervsq2`, `4B_hyper_vsq2.qwn` at `8.154199` tok/s) prior to the `2026-11-26` integrity closure that marked `experiments/results/4B_hyper_vsq2.qwn` **BLOCKED** due to manifest SHA-256 mismatch (`776fa131... != 43c128cd...`). Those prototype numbers are retained solely for historical regression traceability (`c/tests/test_benchmark_matrix.py`) and must not be used for current release evaluation.
 
-Start the local gateway and shared Web console with a user-managed model:
+</details>
 
-```sh
-python c/openai_server.py --model experiments/results/4B_hyper_vsq2.qwn
-cd web
-npm ci
-npm run dev
-```
+---
 
-The browser development server is only the frontend. The gateway is the local
-API boundary and is normally reached at loopback.
+## Architecture & Tiered Memory
 
-### Qwanto Code development shell
+<div align="center">
+  <img src="docs/assets/qwanto-architecture.svg" alt="Qwanto End-to-End Architecture" width="96%">
+</div>
 
-```sh
-make -C c qwnrun
-mkdir -p desktop/src-tauri/resources
-cp c/qwnrun desktop/src-tauri/resources/qwnrun
-cd web && npm ci && npm run build
-cd ../desktop
-cargo tauri dev
-```
+<br>
 
-See [`desktop/README.md`](desktop/README.md) for Windows staging and Rust
-validation commands. Release installers are produced by the tag workflow;
-they include runtime resources but no models.
+<div align="center">
+  <img src="docs/assets/qwanto-tiered-memory.svg" alt="Qwanto VRAM to RAM to NVMe Tiered Memory Hierarchy" width="96%">
+</div>
 
-## Security and local-first boundaries
+| Subsystem | Key Files | Responsibility |
+| --- | --- | --- |
+| **Native Engine** | [c/qwnrun.c](c/qwnrun.c), [c/qwanto_decode.c](c/qwanto_decode.c), [c/qwanto_kernels.c](c/qwanto_kernels.c), [c/qwanto_native.c](c/qwanto_native.c) | Container loader, load-time tensor resolution, GQA/GDN/MoE decoder, SIMD kernels |
+| **CUDA ABI Bridge** | [c/cuda/qwn_cuda_abi.h](c/cuda/qwn_cuda_abi.h), [c/cuda/qwn_hypervsq2_cuda_abi.cu](c/cuda/qwn_hypervsq2_cuda_abi.cu) | Versioned `qwn_cuda` shared library, GPU-resident projection & KV execution |
+| **OpenAI Gateway & CLI** | [c/openai_server.py](c/openai_server.py), [c/coli](c/coli), [c/doctor.py](c/doctor.py) | Multi-slot `EnginePool`, OpenAI REST + SSE streaming, `.qwn` packing, diagnostics |
+| **Web & Desktop Shell** | [web/](web/README.md), [desktop/src-tauri/](desktop/src-tauri/Cargo.toml) | Browser-only React console + optional Tauri v2 desktop wrapper |
+| **`.qwn` Container** | [docs/qwn-format.md](docs/qwn-format.md) | `4 KiB` header, `4 KiB`-aligned tensor payloads, `64 B` padding, embedded config/tokenizer, 8-byte tail-block offset |
 
-- The gateway binds to loopback by default and preserves HTTP defense headers;
-  bearer authentication is opt-in through the documented environment
-  contract.
-- Qwanto Web is unprivileged. File access, command execution, edits, commits,
-  and process supervision remain in Qwanto Code behind approvals.
-- Project memory, attachments, plugin settings, and diagnostics remain local
-  by default. Secrets are kept out of logs and exported bundles are redacted.
-- Internet search, GitHub access, external runtimes, and downloads are
-  opt-in tools, not cloud inference fallbacks. Each external or destructive
-  action requires clear approval.
-- Plugins declare capabilities, remain disabled by default, and are not
-  executed unless a future sandbox/supervisor and trust policy allow them.
-- The unsigned Beta.4 release, when published, is not a signed or
-  production-ready release. Windows SmartScreen and macOS Gatekeeper may
-  warn; verify the attached SHA-256 checksums before installing.
+---
 
-## Documentation map
+## Security & Integrity
 
-- [QWN performance and quantization](docs/performance.md)
-- [Generated performance evidence](docs/performance-report.md)
-- [QWN container format](docs/qwn-format.md)
-- [Benchmark methodology](docs/benchmark-methodology.md)
-- [Architecture](docs/architecture.md)
-- [API and gateway contract](docs/api.md)
-- [Desktop agent boundary](docs/desktop-agent.md)
-- [Skills and plugins](docs/skills-and-plugins.md)
-- [Web UI safety boundary](docs/web-ui.md)
-- [Security model](docs/security-model.md)
-- [Local-only behavior](docs/local-only.md)
-- [Conversion and acquisition](docs/conversion.md)
-- [Packaging and conditional signing](docs/packaging.md)
-- [Release engineering](docs/release-engineering-plan.md)
-- [Release readiness](RELEASE_READINESS.md)
+- **Mandatory Fail-Closed Verification:** Every model open verifies container SHA-256 against `docs/model-manifest.json`, `verified-models.json`, or `--expected-sha256` before reading weights into memory; no silent bypass is permitted ([docs/security-model.md](docs/security-model.md)).
+- **Containment & Defense Headers:** User-supplied filesystem paths pass `_is_safe_path()`. HTTP responses enforce `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and strict `Referrer-Policy`. Opt-in `QWANTO_API_KEY` enforces bearer authorization.
+- **Quality & Safety Guardrails:** `thinking_level=low` stays disabled fail-closed (`HTTP 400`) to avoid layer-truncated incoherent generations (`none`, `medium`, and `high` remain active).
+- **Reporting Vulnerabilities:** See [SECURITY.md](SECURITY.md).
 
-The approved Qwanto Native mark is sourced from
-[`assets/brand/qwanto-icon.png`](assets/brand/qwanto-icon.png). Platform and
-Web mirrors are checked by `c/tools/check_brand_assets.py`; no alternate
-lettermark is part of the supported product identity.
+---
+
+## Platform & Release Maturity Matrix
+
+| Surface / Capability | Status | Verified Scope | Notes |
+| --- | --- | --- | --- |
+| **Native Engine (Windows Clang + CUDA)** | **Verified** | `23/23` C test entries (`test_i4_acc512` skipped on non-AVX512 Win build) + `10x` benchmarks | RTX 5070 Ti verified (`qwn_cuda.dll` ABI v1) |
+| **Native Engine (Linux WSL Ubuntu GCC)** | **Verified** | `make -C c CC=gcc qwnrun test-c` exited `0` (incl. `test_i4_acc512` AVX-512 & `test_uring`) | POSIX `compat_direct` test skipped cleanly |
+| **Python Gateway & CLI Tools** | **Verified** | `pytest`: `334` passed, `17` skipped; `verify_dispatch`, `eval_accuracy`, `smoke_test` | OpenAI `/v1/*` + SSE + `c/coli doctor` |
+| **Web Dashboard (`web/`)** | **Verified** | `tsc -b && vite build` + `vitest` (`12` files / `63` tests) + live CDP screenshots | Single-source React/Vite UI |
+| **macOS Build / Metal** | **CI-Only / Unverified** | Configured in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | Not yet built or executed on Apple hardware |
+| **Signed Desktop / MSI / NSIS Installers** | **Blocked (Not Built)** | [`.github/workflows/release.yml`](.github/workflows/release.yml) | Pending signing certificates, `cargo-tauri` / WiX / PyInstaller bundles |
+
+---
+
+## FAQ
+
+<details>
+<summary>Which model architectures and quantizations are verified end-to-end?</summary>
+
+Dense Qwen2.5, SmolLM2, hybrid Qwen3.5 (`GDN + GQA`), LLaMA-style dense containers, and Granite MoE in `.qwn` format (`Q8_0` verified across CPU & CUDA; `Q4_0` CPU GEMV verified; see [docs/qwn-supported-quantizations.md](docs/qwn-supported-quantizations.md)). `experiments/results/4B_hyper_vsq2.qwn` remains fail-closed `BLOCKED`.
+
+</details>
+
+<details>
+<summary>How do I inspect dispatch and perplexity on my own hardware?</summary>
+
+Run `python c/tools/verify_dispatch.py --model <model.qwn>` to compare `scalar`, `avx2`, `vnni`, and `cuda` outputs and enforce `cpu_fallback_count == 0`, then run `python benchmarks/eval_accuracy.py --model <model.qwn>` for `--ppl`, KV-cache fidelity, and QA checks.
+
+</details>
+
+<details>
+<summary>Where is the full documentation index?</summary>
+
+Start at [docs/index.md](docs/index.md), [docs/quickstart.md](docs/quickstart.md), [docs/development.md](docs/development.md), [docs/api.md](docs/api.md), and [docs/troubleshooting.md](docs/troubleshooting.md).
+
+</details>
+
+---
+
+## Roadmap, Contributing & Attribution
+
+- **Roadmap:** [ROADMAP.md](ROADMAP.md) — CUDA MoE expert dispatch fusion, VNNI tile optimizations, macOS hardware CI validation, and signed desktop releases.
+- **Contributing:** Pull requests welcome! See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [docs/development.md](docs/development.md).
+- **Support:** File bugs, hardware compatibility reports, or feature requests using [GitHub Issue Templates](.github/ISSUE_TEMPLATE/bug_report.yml) or read [SUPPORT.md](SUPPORT.md).
+- **Attribution & License:** Licensed under the [Apache License 2.0](LICENSE). Preserves upstream Colibri multi-tier memory attribution and acknowledges MIT-licensed pattern inspirations from [`opensetlabs/openset-llm`](THIRD_PARTY_NOTICES.md). Cite Qwanto via [CITATION.cff](CITATION.cff).

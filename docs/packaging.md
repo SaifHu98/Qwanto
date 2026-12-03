@@ -45,7 +45,7 @@ engine, builds Tauri, checks that the resource exists, rejects model files in
 the bundle, and runs `git diff --check`. `workflow_dispatch` and
 `package-validation-*` are package validation gates. For a Beta release, wait
 for hosted CI and package checks to pass, then create a version tag such as
-`v0.1.0-beta.4` and push it; the tag-triggered workflow publishes a prerelease
+`v0.1.0-beta.9` and push it; the tag-triggered workflow publishes a prerelease
 only after every Windows, macOS, and Linux package job is green.
 
 ## Branding

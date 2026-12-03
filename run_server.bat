@@ -1,33 +1,35 @@
 @echo off
-title Qwanto Server
+setlocal EnableExtensions
+set "ROOT=%~dp0"
+set "MODEL_PATH=%~1"
+if "%MODEL_PATH%"=="" set "MODEL_PATH=%QWANTO_MODEL%"
+
 echo.
-echo ===================================
-echo   Qwanto - Inference Runtime
-echo ===================================
+echo   Qwanto Native - Local Inference Runtime ^& OpenAI Gateway
+echo   Loopback: http://127.0.0.1:8000/
 echo.
 
-REM Kill any existing process on port 8000
-for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":8000" ^| findstr "LISTENING" 2^>nul') do (
-    echo Killing PID %%a on port 8000...
-    taskkill /F /PID %%a >nul 2>&1
+if "%MODEL_PATH%"=="" (
+  echo [ERROR] Provide a verified .qwn model path: run_server.bat path\to\model.qwn
+  echo         Or set QWANTO_MODEL=path\to\model.qwn
+  exit /b 1
+)
+if not exist "%MODEL_PATH%" (
+  echo [ERROR] Model file not found: "%MODEL_PATH%"
+  exit /b 1
 )
 
-REM Check if engine exists
-if not exist "%~dp0c\glm.exe" (
-    echo [ERROR] Engine not found: c\glm.exe
-    echo Build it first with: cd c ^& make glm
-    echo.
-    pause
+pushd "%ROOT%"
+if not exist "c\qwnrun.exe" (
+  echo [INFO] Building c\qwnrun.exe...
+  call c\build_native.bat
+  if errorlevel 1 (
+    popd
     exit /b 1
+  )
 )
 
-echo Starting Qwanto on http://127.0.0.1:8000/
-echo Press Ctrl+C to stop
-echo.
-
-cd /d "%~dp0c"
-python coli web --model "D:\models\glm52_i4" --ram 20 --port 8000 --auto-tier
-
-echo.
-echo Server stopped.
-pause
+python c\coli web --model "%MODEL_PATH%" --host 127.0.0.1 --port 8000
+set "RC=%ERRORLEVEL%"
+popd
+exit /b %RC%

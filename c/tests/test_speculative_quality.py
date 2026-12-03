@@ -48,9 +48,9 @@ class TestSpeculativeQuality(unittest.TestCase):
 
     def test_adaptive_draft_length(self):
         """Verify dynamic draft length adjustment."""
-        target_model = ROOT_DIR / "experiments" / "results" / "4B_hyper_vsq2.qwn"
+        target_model = ROOT_DIR / "experiments" / "results" / "q35_4b_hf_q8_0.qwn"
         if not target_model.exists():
-            self.skipTest("Target model 4B_hyper_vsq2.qwn not present")
+            self.skipTest("Target model q35_4b_hf_q8_0.qwn not present")
 
         engine = SaguaroEngine(
             target_model=target_model,
@@ -77,7 +77,7 @@ class TestSpeculativeQuality(unittest.TestCase):
 
     def test_saguaro_engine_generation(self):
         """Verify missing compatible draft fails closed without fake metrics."""
-        model_path = ROOT_DIR / "experiments" / "results" / "4B_hyper_vsq2.qwn"
+        model_path = ROOT_DIR / "experiments" / "results" / "q35_4b_hf_q8_0.qwn"
         if not model_path.exists():
             self.skipTest("Target model not present")
 

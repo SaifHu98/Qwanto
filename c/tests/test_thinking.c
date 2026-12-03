@@ -3,7 +3,7 @@
 #include <string.h>
 #include <math.h>
 #include <assert.h>
-#include "qwanto_thinking.h"
+#include "../qwanto_thinking.h"
 
 static int g_tests_run = 0;
 static int g_tests_passed = 0;
@@ -33,10 +33,17 @@ static int g_tests_passed = 0;
 static void test_config_profiles(void) {
     QwnThinkingConfig low = qwn_thinking_default_config(QWN_THINK_LOW);
     EXPECT_TRUE(low.level == QWN_THINK_LOW);
-    EXPECT_TRUE(low.n_layers_max == 4);
-    EXPECT_TRUE(low.early_exit_threshold == 80);
+    EXPECT_TRUE(low.n_layers_max == 0);
+    EXPECT_TRUE(low.early_exit_threshold == 0);
     EXPECT_TRUE(low.max_speculative_tokens == 0);
     EXPECT_TRUE(low.use_turboquant == 0);
+
+    QwnThinkingConfig none = qwn_thinking_default_config(QWN_THINK_NONE);
+    EXPECT_TRUE(none.level == QWN_THINK_NONE);
+    EXPECT_TRUE(none.n_layers_max == 0);
+    EXPECT_TRUE(none.early_exit_threshold == 0);
+    EXPECT_TRUE(none.max_speculative_tokens == 0);
+    EXPECT_TRUE(none.use_turboquant == 0);
 
     QwnThinkingConfig med = qwn_thinking_default_config(QWN_THINK_MEDIUM);
     EXPECT_TRUE(med.level == QWN_THINK_MEDIUM);
@@ -55,6 +62,9 @@ static void test_config_profiles(void) {
  * Test 2: Level Parsing & String Names
  * ------------------------------------------------------------------------- */
 static void test_level_parsing(void) {
+    EXPECT_TRUE(qwn_thinking_parse_level("none") == QWN_THINK_NONE);
+    EXPECT_TRUE(qwn_thinking_parse_level("3") == QWN_THINK_NONE);
+
     EXPECT_TRUE(qwn_thinking_parse_level("low") == QWN_THINK_LOW);
     EXPECT_TRUE(qwn_thinking_parse_level("fast") == QWN_THINK_LOW);
     EXPECT_TRUE(qwn_thinking_parse_level("0") == QWN_THINK_LOW);
@@ -68,6 +78,7 @@ static void test_level_parsing(void) {
     EXPECT_TRUE(qwn_thinking_parse_level("cot") == QWN_THINK_HIGH);
     EXPECT_TRUE(qwn_thinking_parse_level("2") == QWN_THINK_HIGH);
 
+    EXPECT_TRUE(strcmp(qwn_thinking_level_name(QWN_THINK_NONE), "none") == 0);
     EXPECT_TRUE(strcmp(qwn_thinking_level_name(QWN_THINK_LOW), "low") == 0);
     EXPECT_TRUE(strcmp(qwn_thinking_level_name(QWN_THINK_MEDIUM), "medium") == 0);
     EXPECT_TRUE(strcmp(qwn_thinking_level_name(QWN_THINK_HIGH), "high") == 0);

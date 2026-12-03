@@ -1,0 +1,171 @@
+{
+ "schema": 1,
+ "generated": "2026-11-20",
+ "purpose": "Permanent regression pins for certified Qwanto containers. A tokenizer, EOS, logits or topology change must fail this manifest.",
+ "models": [
+  {
+   "key": "qwen35_4b_hybrid_q8",
+   "architecture": "Qwen3_5ForConditionalGeneration/hybrid GDN",
+   "artifact": "experiments/results/q35_4b_hf_q8_0.qwn",
+   "source": "models/Qwen3.5-4B",
+   "source_sha": "checkpoint-directory",
+   "config": {
+    "is_qwen35": 1,
+    "num_hidden_layers": 32
+   },
+   "reference": "experiments/results/qwen35_hf_reference.json",
+   "metrics": "experiments/results/qwen35_logits_metrics.json",
+   "metrics_kind": "list",
+   "min_cosine": 0.9994,
+   "sha256": "797630d8318708b194a675d04706f027e71c8820225f43c5efeebb290e37b45a",
+   "reference_sha256": "317557abf78a678bcb5b65993610922b8a16999ac0efa27a0a3f31e0d83c056b",
+   "metrics_sha256": "f45b8c2f1ebde441b26f471dff2bd4cd2240d93563cf32ff43e30f3d3f1e3a8d",
+   "reference_eos_token_id": 248046,
+   "tokenizer_probes": [
+    {
+     "text": "ما هي عاصمة فرنسا؟",
+     "ids": [
+      148360,
+      159138,
+      42526,
+      161467,
+      191450,
+      152033
+     ]
+    }
+   ],
+   "thresholds": {
+    "top1_all": true,
+    "min_cosine": 0.9994
+   },
+   "eos_token_id": 248046,
+   "tokenizer_parity": {
+    "cases": 11,
+    "exact": 11
+   }
+  },
+  {
+   "key": "qwen25_0_5b_dense_q8",
+   "architecture": "Qwen2ForCausalLM/dense GQA",
+   "artifact": "experiments/results/qwen25_0_5b_q8_0.qwn",
+   "source": "models/Qwen2.5-0.5B-Instruct",
+   "source_sha": "fdf756fa7fcbe7404d5c60e26bff1a0c8b8aa1f72ced49e7dd0210fe288fb7fe",
+   "config": {
+    "is_qwen35": 0,
+    "num_hidden_layers": 24,
+    "tie_word_embeddings": 1
+   },
+   "reference": "experiments/results/qwen25_hf_reference.json",
+   "metrics": "experiments/results/qwen25_qwn_logits.json",
+   "metrics_kind": "summary",
+   "min_cosine": 0.99,
+   "sha256": "388cdb2480a68d21e7bd5e02009c9f30d60461f1e2342cb8a2635efff63b179c",
+   "reference_sha256": "2c728b8b71e8f912854a7e238ff2cf129ca585335159fbb50518cca076af89e2",
+   "metrics_sha256": "e7e6e1e31362242d34b6f8758b608706277ee1a2edd3147fdb834f6397611a68",
+   "reference_eos_token_id": 151645,
+   "tokenizer_probes": [
+    {
+     "text": "The capital of France is",
+     "ids": [
+      785,
+      6722,
+      315,
+      9625,
+      374
+     ]
+    }
+   ],
+   "thresholds": {
+    "top1_all": true,
+    "min_cosine": 0.99
+   },
+   "eos_token_id": 151645,
+   "tokenizer_parity": {
+    "cases": 11,
+    "exact": 11
+   }
+  },
+  {
+   "key": "smollm2_135m_dense_q8",
+   "architecture": "LlamaForCausalLM/dense MHA",
+   "artifact": "experiments/results/smollm2_135m_q8_0.qwn",
+   "source": "models/SmolLM2-135M-Instruct",
+   "source_sha": "5af571cbf074e6d21a03528d2330792e532ca608f24ac70a143f6b369968ab8c",
+   "config": {
+    "is_qwen35": 0,
+    "num_hidden_layers": 30
+   },
+   "reference": "experiments/results/smollm2_hf_reference.json",
+   "metrics": "experiments/results/smollm2_qwn_logits.json",
+   "metrics_kind": "summary",
+   "min_cosine": 0.99,
+   "sha256": "e8ceaffe80ccbba309f8068f1d7e4d3f38f4090bbebfe0edf88b80fad75b65f6",
+   "reference_sha256": "4ac25678b831e0ed09d4fe8d6997ebcc8ce96ec6471258791ce0ff5e468b9654",
+   "metrics_sha256": "cbb9c7bb45db31e39c390dfd92a50bfb1f80a9c3fa6b4d8c1d1d253c501668d5",
+   "reference_eos_token_id": 2,
+   "tokenizer_probes": [
+    {
+     "text": "The capital of France is",
+     "ids": [
+      504,
+      3575,
+      282,
+      4649,
+      314
+     ]
+    }
+   ],
+   "thresholds": {
+    "top1_all": true,
+    "min_cosine": 0.99
+   },
+   "eos_token_id": 2,
+   "tokenizer_parity": {
+    "cases": 11,
+    "exact": 11
+   }
+  },
+  {
+   "key": "granite_1b_a400m_moe_q8",
+   "architecture": "GraniteMoeForCausalLM/MoE top-8",
+   "artifact": "experiments/results/granite_1b_a400m_q8_0.qwn",
+   "source": "models/granite-3.0-1b-a400m",
+   "source_sha": "f7ae1cee56a9ea6c5360437b1c0407f8d84816b2cc75470f4e7e5236fa2a07dc",
+   "config": {
+    "is_qwen35": 0,
+    "n_routed_experts": 32,
+    "num_experts_per_tok": 8,
+    "norm_topk_prob": 1
+   },
+   "reference": "experiments/results/granite_hf_reference.json",
+   "metrics": "experiments/results/granite_qwn_logits.json",
+   "metrics_kind": "summary",
+   "min_cosine": 0.99,
+   "sha256": "50e0e47fc30a141b64c8a458a9ef38548cce8828bffa3719c1f562f6ec6f3c1a",
+   "reference_sha256": "2c2042531b65153c4038bcbfbe56412baddfd86540801d975b2c2e32fdd9c4a7",
+   "metrics_sha256": "f4f526df0796f6196bd962ffa149829740458542cbf0fb0f61c44bd038d395e3",
+   "reference_eos_token_id": 0,
+   "tokenizer_probes": [
+    {
+     "text": "The capital of France is",
+     "ids": [
+      1318,
+      18926,
+      432,
+      45600,
+      438
+     ]
+    }
+   ],
+   "thresholds": {
+    "top1_all": true,
+    "min_cosine": 0.99
+   },
+   "eos_token_id": 0,
+   "tokenizer_parity": {
+    "cases": 11,
+    "exact": 11
+   }
+  }
+ ]
+}

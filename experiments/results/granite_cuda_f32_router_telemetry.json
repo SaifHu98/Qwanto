@@ -1,0 +1,20 @@
+{
+ "source": "/v1/qwanto/telemetry after one granite /v1/completions request (prompt=Hello, max_tokens=4, temperature=0)",
+ "model": "experiments/results/granite_1b_a400m_q8_0.qwn",
+ "backend_actual": "cuda",
+ "config_backend": "cuda",
+ "kernel": "q8-0-34-warp-f32",
+ "gpu_matmul_count": 3713,
+ "gpu_kernel_launch_count": 3713,
+ "gpu_projection_count": 3713,
+ "cuda_f32_gemv_count": 133,
+ "cuda_f32_router_gemv_count": 133,
+ "gpu_upload_count": 1582,
+ "gpu_upload_bytes": 950701248,
+ "gpu_resident_bytes": 950701248,
+ "cpu_fallback_count": 0,
+ "unsupported_projection_count": 0,
+ "cuda_kernel_type": "q8-0-34-warp-f32",
+ "cuda_dll_sha256": "04b998e42b882464c1c389d4c7bc96a5e08cff254ad282b2f2bf86406113bcde",
+ "pid": 10608
+}

@@ -22,7 +22,14 @@ def test_versioned_abi_declares_exact_hypervsq2_contract():
     assert "QWN_CUDA_ABI_VERSION 1u" in source
     assert "QWN_CUDA_HYPERVSQ2_BLOCK_BYTES 74u" in source
     assert "QWN_CUDA_HYPERVSQ2_BLOCK_ELEMENTS 256u" in source
-    assert "QWN_CUDA_MAX_RESIDENT_TENSORS 512u" in source
+    assert "QWN_CUDA_MAX_RESIDENT_TENSORS 4096u" in source
+    assert "QWN_CUDA_TENSOR_Q8_0_34 = 2" in source
+    assert "QWN_CUDA_TENSOR_Q4_0_18 = 3" in source
+    assert "QWN_CUDA_TENSOR_F32_4 = 4" in source
+    assert "QWN_CUDA_INPUT_F32 = 2" in source
+    assert "QWN_CUDA_CAP_Q8_0_GEMV" in source
+    assert "QWN_CUDA_CAP_Q4_0_GEMV" in source
+    assert "QWN_CUDA_CAP_F32_GEMV" in source
     for symbol in (
         "qwn_cuda_abi_query",
         "qwn_cuda_abi_get_capabilities",
@@ -32,6 +39,9 @@ def test_versioned_abi_declares_exact_hypervsq2_contract():
         "qwn_cuda_abi_upload_tensor",
         "qwn_cuda_abi_hypervsq2_gemv",
         "qwn_cuda_abi_hypervsq2_gemm",
+        "qwn_cuda_abi_q8_0_gemv",
+        "qwn_cuda_abi_q4_0_gemv",
+        "qwn_cuda_abi_f32_gemv",
         "qwn_cuda_abi_synchronize",
         "qwn_cuda_abi_get_telemetry",
         "qwn_cuda_abi_last_error",

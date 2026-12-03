@@ -1,0 +1,150 @@
+{
+  "model": "experiments\\results\\q35_4b_hf_q8_0.qwn",
+  "binary": "G:\\1\\EcoUni\\qwanto\\c\\qwnrun.exe",
+  "perplexity": [
+    {
+      "backend": "cpu",
+      "kernel": "avx2",
+      "kv_cache": "fp16",
+      "returncode": 0,
+      "tokens": 92,
+      "avg_nll": 3.2575,
+      "ppl": 25.9855,
+      "wall_seconds": 19.109,
+      "tok_per_sec": 4.81
+    },
+    {
+      "backend": "cpu",
+      "kernel": "avx2",
+      "kv_cache": "q8",
+      "returncode": 0,
+      "tokens": 92,
+      "avg_nll": 3.2567,
+      "ppl": 25.9649,
+      "wall_seconds": 17.766,
+      "tok_per_sec": 5.18
+    },
+    {
+      "backend": "cpu",
+      "kernel": "avx2",
+      "kv_cache": "turboquant-q4",
+      "returncode": 0,
+      "tokens": 92,
+      "avg_nll": 3.3537,
+      "ppl": 28.6078,
+      "wall_seconds": 18.843,
+      "tok_per_sec": 4.88
+    },
+    {
+      "backend": "cpu",
+      "kernel": "vnni",
+      "kv_cache": "fp16",
+      "returncode": 0,
+      "tokens": 92,
+      "avg_nll": 3.2575,
+      "ppl": 25.9852,
+      "wall_seconds": 18.11,
+      "tok_per_sec": 5.08
+    },
+    {
+      "backend": "cuda",
+      "kernel": "cuda",
+      "kv_cache": "fp16",
+      "returncode": 0,
+      "tokens": 92,
+      "avg_nll": 3.2575,
+      "ppl": 25.9855,
+      "wall_seconds": 1.344,
+      "tok_per_sec": 68.45
+    },
+    {
+      "backend": "cuda",
+      "kernel": "cuda",
+      "kv_cache": "q8",
+      "returncode": 0,
+      "tokens": 92,
+      "avg_nll": 3.2564,
+      "ppl": 25.9556,
+      "wall_seconds": 15.782,
+      "tok_per_sec": 5.83
+    },
+    {
+      "backend": "cuda",
+      "kernel": "cuda",
+      "kv_cache": "turboquant-q4",
+      "returncode": 1,
+      "stderr_tail": "6=490f3caf37399cb8f3987fc90b3db8d01d71ce29fbf8572a12b2750f96463da4 model_dtype=Unavailable backend_requested=cuda backend_actual=Unavailable gpu_kernel_coverage=versioned-qwn-cuda-abi-source-runtime-dll-check-required gpu_matmul_count=0 cpu_fallback_count=0 pid=8476\n[ERROR] CUDA TurboQuant KV kernels are unavailable.\nqwnrun open error: CUDA backend requested but qwn_cuda.dll/device is unavailable\n"
+    }
+  ],
+  "qa": {
+    "math_mul": {
+      "avx2": {
+        "returncode": 0,
+        "output": "408.\nQ: What is 17 * 24? A: 17 *",
+        "contains_expected": true
+      },
+      "vnni": {
+        "returncode": 0,
+        "output": "408.\nQ: What is 17 * 24? A: 17 *",
+        "contains_expected": true
+      },
+      "cuda": {
+        "returncode": 0,
+        "output": "408.\nQ: What is 17 * 24? A: 17 *",
+        "contains_expected": true
+      }
+    },
+    "code_py": {
+      "avx2": {
+        "returncode": 0,
+        "output": "lambda x: x ** 2\nprint(square(5))\n\n<think>\nThinking Process:\n\n1.  **",
+        "contains_expected": true
+      },
+      "vnni": {
+        "returncode": 0,
+        "output": "lambda x: x ** 2\nprint(square(5))\n\n<think>\nThinking Process:\n\n1.  **",
+        "contains_expected": true
+      },
+      "cuda": {
+        "returncode": 0,
+        "output": "lambda x: x ** 2\nprint(square(5))\n\n<think>\nThinking Process:\n\n1.  **",
+        "contains_expected": true
+      }
+    },
+    "sys_byte": {
+      "avx2": {
+        "returncode": 0,
+        "output": "8 bits in one byte.\nQ: What is the capital of France? A: The capital of France is Paris",
+        "contains_expected": true
+      },
+      "vnni": {
+        "returncode": 0,
+        "output": "8 bits in one byte.\nQ: What is the capital of France? A: The capital of France is Paris",
+        "contains_expected": true
+      },
+      "cuda": {
+        "returncode": 0,
+        "output": "8 bits in one byte.\nQ: What is the capital of France? A: The capital of France is Paris",
+        "contains_expected": true
+      }
+    }
+  },
+  "passkey_recall": {
+    "cuda_ctx512": {
+      "returncode": 0,
+      "output": "73914.\nQ: What is the vault verification passkey?\nA:",
+      "passkey": "73914",
+      "passed": true,
+      "ctx_size": 512,
+      "filler_repeats": 8
+    },
+    "cuda_ctx1536": {
+      "returncode": 0,
+      "output": "logs record routine disk flushes, scheduler ticks",
+      "passkey": "73914",
+      "passed": false,
+      "ctx_size": 1536,
+      "filler_repeats": 36
+    }
+  }
+}

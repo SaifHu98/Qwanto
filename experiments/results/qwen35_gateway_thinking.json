@@ -1,0 +1,23 @@
+{
+  "id": "chatcmpl-8caf868313334dceabad3db60511d505",
+  "object": "chat.completion",
+  "created": 1795176536,
+  "model": "q35_4b_hf_q8_0.qwn",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "The user is asking for the capital of France. This is factual information. I need to provide a concise answer.\n\nThe capital of France is Paris.\n\nI should respond in Arabic since the question is in Arabic.\n\nAnswer: باريس (Paris)\n</think>\n\nعاصمة فرنسا هي **باريس**.",
+        "refusal": null
+      },
+      "logprobs": null,
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 21,
+    "completion_tokens": 62,
+    "total_tokens": 83
+  }
+}

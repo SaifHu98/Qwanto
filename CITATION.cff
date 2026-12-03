@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+title: "Qwanto Native"
+message: "If you reference Qwanto Native, HyperVSQ-2, or the GPU-resident Gated-DeltaNet runtime in academic or engineering work, please cite this repository."
+type: software
+authors:
+  - alias: "SaifHu98"
+repository-code: "https://github.com/SaifHu98/Qwanto"
+url: "https://github.com/SaifHu98/Qwanto"
+license: Apache-2.0
+keywords:
+  - llm-inference
+  - cuda
+  - quantization
+  - hypervsq-2
+  - gated-deltanet
+  - tiered-memory
+  - openai-api
+  - local-ai

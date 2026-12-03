@@ -1,22 +1,32 @@
 @echo off
-setlocal
-set "MSVC=C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.51.36231"
-set "MSVC_LIB=%MSVC%\lib\x64"
-set "MSVC_INC=%MSVC%\include"
-set "SDK_INC=C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\ucrt"
-set "SDK_INC_UM=C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um"
-set "SDK_LIB=C:\Program Files (x86)\Windows Kits\10\Lib\10.0.22621.0\um\x64"
+setlocal EnableExtensions
+set "SRC=%~dp0"
+if "%SRC:~-1%"=="\" set "SRC=%SRC:~0,-1%"
 
-set "SRC=D:\EcoUni\qwanto\c"
-set "OUT1=D:\EcoUni\qwanto\c\test_gpu_detection.exe"
-set "OUT2=D:\EcoUni\qwanto\c\test_gpu_kernels.exe"
-set "OUT3=D:\EcoUni\qwanto\c\test_bitdecoding.exe"
-set "OUT4=D:\EcoUni\qwanto\c\test_jetspec.exe"
-set "OUT5=D:\EcoUni\qwanto\c\test_talon.exe"
-set "OUT6=D:\EcoUni\qwanto\c\test_sliminfer.exe"
-set "OUT7=D:\EcoUni\qwanto\c\test_pquant.exe"
-set "OUT8=D:\EcoUni\qwanto\c\test_littlebit.exe"
-set "OUT9=D:\EcoUni\qwanto\c\test_unified_5000.exe"
+where cl.exe >nul 2>&1
+if %ERRORLEVEL% NEQ 0 (
+  if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" (
+    for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do (
+      if exist "%%I\VC\Auxiliary\Build\vcvars64.bat" (
+        call "%%I\VC\Auxiliary\Build\vcvars64.bat" >nul
+        goto :vs_ready
+      )
+    )
+  )
+)
+:vs_ready
+
+if defined VCToolsInstallDir set "MSVC_LIB=%VCToolsInstallDir%lib\x64" & set "MSVC_INC=%VCToolsInstallDir%include"
+if defined WindowsSdkDir set "SDK_INC=%WindowsSdkDir%Include\%WindowsSDKVersion%ucrt" & set "SDK_INC_UM=%WindowsSdkDir%Include\%WindowsSDKVersion%um" & set "SDK_LIB=%WindowsSdkDir%Lib\%WindowsSDKVersion%um\x64"
+set "OUT1=%SRC%\test_gpu_detection.exe"
+set "OUT2=%SRC%\test_gpu_kernels.exe"
+set "OUT3=%SRC%\test_bitdecoding.exe"
+set "OUT4=%SRC%\test_jetspec.exe"
+set "OUT5=%SRC%\test_talon.exe"
+set "OUT6=%SRC%\test_sliminfer.exe"
+set "OUT7=%SRC%\test_pquant.exe"
+set "OUT8=%SRC%\test_littlebit.exe"
+set "OUT9=%SRC%\test_unified_5000.exe"
 
 clang -O3 -march=x86-64-v3 -mavxvnni -Wno-deprecated-declarations ^
     -I"%MSVC_INC%" -I"%SDK_INC%" -I"%SDK_INC_UM%" -I"%SRC%" ^

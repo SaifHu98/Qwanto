@@ -15,6 +15,7 @@
 typedef struct {
     int hidden, intermediate, layers, heads, kv_heads, head_dim;
     int q_head_dim, k_head_dim, v_head_dim;
+    int rope_dim; /* rotated width per head; 0/absent means head_dim */
     int vocab, max_ctx, bos_id, eos_id;
     float rms_eps, rope_theta;
     int tie_embeddings;
@@ -22,7 +23,18 @@ typedef struct {
     int total_layers, mtp_layers, mtp_layer_start;
     int n_routed_experts, num_experts_per_tok, norm_topk_prob;
     int ssm_inner, ssm_state, ssm_groups, ssm_dt_rank, ssm_conv_kernel;
+    int stop_ids[16];
+    int n_stop_ids;
 } QwnConfig;
+
+static inline int qwn_is_stop_token(const QwnConfig *c, int token) {
+    if (!c || token < 0) return 0;
+    if (token == c->eos_id && c->eos_id >= 0) return 1;
+    for (int i = 0; i < c->n_stop_ids; i++) {
+        if (c->stop_ids[i] == token) return 1;
+    }
+    return 0;
+}
 
 #define QWN_MOE_MAX_EXPERTS 256
 #define QWN_MOE_MAX_TOPK 8
@@ -67,6 +79,11 @@ typedef struct {
     QwnMoeExpert moe_experts[QWN_MOE_MAX_EXPERTS];
     int moe_expert_count, moe_topk, moe_intermediate, moe_norm_topk;
     int is_ssm;           /* 1 if this layer is SSM (skip attention entirely) */
+    /* Pre-decoded F32 auxiliary vectors cached once at load time. */
+    float *input_norm_f32, *post_norm_f32;
+    float *q_norm_f32, *k_norm_f32;
+    float *q_bias_f32, *k_bias_f32, *v_bias_f32, *o_bias_f32;
+    float *ssm_a_f32, *ssm_dt_f32, *ssm_norm_f32, *ssm_conv_f32;
 } QwnLayerTensors;
 
 #include "qwanto_turboquant.h"
@@ -87,11 +104,22 @@ typedef struct {
     QwnCudaKvResetFn kv_cache_reset;
     QwnCudaGemvFn gemv_hypervsq2;
     QwnCudaGemmFn gemm_hypervsq2;
+    QwnCudaGemvFn gemv_q8_0;
+    QwnCudaGemvFn gemv_q4_0;
+    QwnCudaGemvFn gemv_f32;
     QwnCudaSynchronizeFn synchronize;
     QwnCudaTelemetryFn get_telemetry;
     QwnCudaLastErrorFn last_error;
+    QwnCudaResidentCreateFn resident_create;
+    QwnCudaResidentDestroyFn resident_destroy;
+    QwnCudaResidentResetFn resident_reset;
+    QwnCudaResidentPrefillFn resident_prefill;
+    QwnCudaResidentForwardFn resident_forward;
+    QwnCudaResidentForwardGreedyFn resident_forward_greedy;
     QwnCudaAbiInfo capabilities;
     QwnCudaContextHandle context;
+    QwnCudaResidentHandle resident;
+    int resident_active;
     struct {
         const QwnTensorDesc *desc;
         QwnCudaTensorHandle tensor;
@@ -104,6 +132,8 @@ typedef struct {
 
 typedef struct {
     uint64_t cuda_matmul_count;
+    uint64_t cuda_f32_gemv_count;
+    uint64_t cuda_f32_router_gemv_count;
     uint64_t cpu_fallback_count;
     uint64_t cuda_upload_bytes;
     size_t cuda_resident_bytes;
@@ -164,6 +194,16 @@ typedef struct {
     uint64_t swiglu_calls;
     uint64_t swiglu_elements;
     double swiglu_ms;
+    uint64_t prefill_batch_calls;
+    uint64_t prefill_batch_tokens;
+    uint64_t moe_grouped_calls;
+    uint64_t moe_grouped_tokens;
+    uint64_t moe_grouped_experts;
+    /* FNV-1a of the selected expert ids across grouped-MoE calls.  Used to
+     * verify that an approximate kernel preserves routing top-k. */
+    uint64_t moe_topk_hash;
+    int prefill_batch_size;
+    char prefill_batch_mode[32];
     char dispatch_reason[256];
     char backend[16];
     char kernel[32];
@@ -192,9 +232,12 @@ typedef struct {
 } QwnStartupMetrics;
 
 int qwn_sha256_file_hex(const char *path, char output[65]);
+int qwn_register_verified_model(const char *path, const char *expected_sha256,
+                                const char **error);
 
 typedef struct QwnDecoder {
     QwnModel model;
+    char model_path[1024];
     char model_sha256[65];
     QwnConfig cfg;
     Tok tokenizer;
@@ -205,8 +248,17 @@ typedef struct QwnDecoder {
     uint16_t *value_cache;
     void *kv_allocation;
     float *x, *xb, *q, *k, *v, *att, *ctx, *gate, *up, *hidden, *logits;
-    float *moe_router, *moe_out;
+    float *moe_router, *moe_out, *moe_input;
     float *norm_weights;
+    /* Chunked-prefill workspace (CPU, paged FP16 KV). Allocated once at open;
+     * the per-token decode path never touches it. */
+    float *pf_x, *pf_xb, *pf_proj, *pf_proj2, *pf_ctx, *pf_swiglu;
+    float *pf_k, *pf_v, *pf_norm, *pf_conv;
+    /* Grouped-MoE slots: [token][top-k][hidden], allocated only for MoE models. */
+    float *pf_moe_slots;
+    /* Lazy: prefill_capacity * vocab floats, used for thinking checkpoints. */
+    float *pf_logits;
+    int prefill_batch, prefill_capacity, prefill_max_dim;
     float *ssm_states;
     float *ssm_conv_states;
     size_t ssm_state_layer_stride;
@@ -224,6 +276,7 @@ typedef struct QwnDecoder {
     const QwnTensorDesc *embed_weight;
     const QwnTensorDesc *lm_head_weight;
     const QwnTensorDesc *final_norm_weight;
+    float *final_norm_f32;
     QwnResidencyPlan residency;
     QwnPlacement *residency_items;
     uint64_t prefetch_calls;
@@ -277,6 +330,15 @@ void qwn_decoder_reset(QwnDecoder *d);
 /* Consume one token and return logits predicting the next token. */
 int qwn_decoder_forward(QwnDecoder *d, int token, const float **logits);
 
+/* Process a prompt, in chunked batches when the active configuration allows
+ * it. Returns the logits for the last prompt token. */
+int qwn_decoder_prefill(QwnDecoder *d, const int *tokens, int count);
+
+/* Thinking-aware prompt ingestion: batches projections but applies the
+ * per-token confidence/early-exit decision at each checkpoint layer. */
+int qwn_decoder_prefill_thinking(QwnDecoder *d, const int *tokens, int count,
+                                 QwnThinkingConfig *config);
+
 /* Execute one native Qwen NextN/MTP draft step.  The preceding base-model
  * forward supplies the trunk hidden state; this function has an independent
  * MTP KV cache and never mutates the base-model KV cache or position. */
@@ -293,5 +355,8 @@ int qwn_decoder_forward_thinking(QwnDecoder *d, int token, const float **logits,
 int qwn_decoder_generate(QwnDecoder *d, const int *prompt, int prompt_count,
                          int max_new_tokens, float temperature, float top_p,
                          void (*callback)(const char *, int, void *), void *opaque);
+
+/* Monotonic wall-clock helper shared with thinking and speculative modules. */
+double qwn_decode_wall_seconds(void);
 
 #endif

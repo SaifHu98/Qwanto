@@ -1,0 +1,100 @@
+[
+  {
+    "case": "english_raw",
+    "prompt": "The capital of France is",
+    "prompt_ids_hf": [
+      760,
+      6511,
+      314,
+      9338,
+      369
+    ],
+    "rc": 0,
+    "elapsed_s": 19.105,
+    "stdout": "Prompt tokens: 5, generating up to 32 tokens...\n Paris.\nA. True\nB. False\nAnswer:\nA\n\nWhich of the following is NOT a reason for the decline of the Roman Empire?\n",
+    "stderr_tail": "level=none speculative_status=DISABLED speculative_drafted=0 speculative_accepted=0 speculative_rejected=0 speculative_target_passes=0\nqwnrun result detail: backend=cpu kernel=vnni gpu_matmul_count=0 cpu_fallback_count=0 active_threads=0 dispatch_reason=Unavailable decode_function=qwn_decoder_generate thinking_mode=none prompt_tokens=5 prefill_ms=518.307 decode_wall_ms=7168.430 sampling_ms=0.704 prefill_tok_per_sec=9.646785 decode_tok_per_sec=4.464018 generation_wall_ms=7688.000 process_create_ms=Unavailable file_open_ms=0.186 mmap_ms=0.275 metadata_parse_ms=0.056 tokenizer_init_ms=179.893 kv_cache_alloc_ms=39.134 advisory_preload_ms=61.489 first_tensor_touch_ms=10884.327 first_real_forward_ms=11467.105 total_end_to_end_ms=18656.000 final_lm_head_calls=33 intermediate_lm_head_calls=0 final_lm_head_ms=458.601 intermediate_lm_head_ms=0.000 early_exit_decisions=0 layers_skipped=0 tokens_saved=0 activation_sum_precompute_calls=0 activation_sum_reuse_count=0 activation_sum_recompute_count=0 activation_sum_mode=precomputed hypervsq2_logical_weight_bytes=0 hypervsq2_logical_flops=0 hypervsq2_kernel_ms=0.000 swiglu_calls=1056 swiglu_elements=10911744 swiglu_ms=19.882 hypervsq2_reductions_per_row=0 hypervsq2_reduction_mode=Unavailable delayed_reduction_invocation_count=0 logical_tensor_visits=8249 logical_repeated_tensor_accesses=8001 logical_tensors_skipped=3072 logical_embedding_bytes=87040 logical_attention_bytes=10294394880 logical_ffn_bytes=79413903360 logical_lm_head_bytes=22289203200 logical_other_weight_bytes=35432939520 logical_kv_bytes=87694336 logical_activation_bytes=46006272 logical_temporary_bytes=8939520 config_backend=cpu context_size=4096 max_tokens=32 seed=0 kv_cache_mode=fp16 kv_cache_mode_actual=fp16 kv_cache_active=1 kv_cache_algorithm=FP16 kv_cache_kernel=Unavailable kv_cache_allocated_bytes=0 kv_cache_kernel_count=0 kv_cache_upload_bytes=0 kv_cache_kernel_ms=0.000 kv_cache_transfer_ms=0.000 quantization=auto kernel_requested=auto temperature=0 top_p=1\n"
+  },
+  {
+    "case": "arabic_raw",
+    "prompt": "مرحبا، كيف حالك؟",
+    "prompt_ids_hf": [
+      148739,
+      28850,
+      150027,
+      66459,
+      159783,
+      65931,
+      160161,
+      152033
+    ],
+    "rc": 0,
+    "elapsed_s": 19.366,
+    "stdout": "Prompt tokens: 16, generating up to 32 tokens...\n ֪ʶ ʽ ֪ʶ ֪ʶ ֪ʶ ֪ʶ ֪\\xca\n",
+    "stderr_tail": "el=none speculative_status=DISABLED speculative_drafted=0 speculative_accepted=0 speculative_rejected=0 speculative_target_passes=0\nqwnrun result detail: backend=cpu kernel=vnni gpu_matmul_count=0 cpu_fallback_count=0 active_threads=0 dispatch_reason=Unavailable decode_function=qwn_decoder_generate thinking_mode=none prompt_tokens=16 prefill_ms=879.931 decode_wall_ms=7069.414 sampling_ms=0.664 prefill_tok_per_sec=18.183238 decode_tok_per_sec=4.526542 generation_wall_ms=7953.000 process_create_ms=Unavailable file_open_ms=0.166 mmap_ms=0.039 metadata_parse_ms=0.056 tokenizer_init_ms=182.690 kv_cache_alloc_ms=38.227 advisory_preload_ms=61.772 first_tensor_touch_ms=10889.240 first_real_forward_ms=11833.911 total_end_to_end_ms=18922.000 final_lm_head_calls=33 intermediate_lm_head_calls=0 final_lm_head_ms=457.323 intermediate_lm_head_ms=0.000 early_exit_decisions=0 layers_skipped=0 tokens_saved=0 activation_sum_precompute_calls=0 activation_sum_reuse_count=0 activation_sum_recompute_count=0 activation_sum_mode=precomputed hypervsq2_logical_weight_bytes=0 hypervsq2_logical_flops=0 hypervsq2_kernel_ms=0.000 swiglu_calls=1056 swiglu_elements=14155776 swiglu_ms=17.423 hypervsq2_reductions_per_row=0 hypervsq2_reduction_mode=Unavailable delayed_reduction_invocation_count=0 logical_tensor_visits=8249 logical_repeated_tensor_accesses=8001 logical_tensors_skipped=3072 logical_embedding_bytes=87040 logical_attention_bytes=10294394880 logical_ffn_bytes=79413903360 logical_lm_head_bytes=22289203200 logical_other_weight_bytes=35432939520 logical_kv_bytes=124694528 logical_activation_bytes=46006272 logical_temporary_bytes=8939520 config_backend=cpu context_size=4096 max_tokens=32 seed=0 kv_cache_mode=fp16 kv_cache_mode_actual=fp16 kv_cache_active=1 kv_cache_algorithm=FP16 kv_cache_kernel=Unavailable kv_cache_allocated_bytes=0 kv_cache_kernel_count=0 kv_cache_upload_bytes=0 kv_cache_kernel_ms=0.000 kv_cache_transfer_ms=0.000 quantization=auto kernel_requested=auto temperature=0 top_p=1\n"
+  },
+  {
+    "case": "arabic_question",
+    "prompt": "ما هي عاصمة فرنسا؟",
+    "prompt_ids_hf": [
+      148360,
+      159138,
+      42526,
+      161467,
+      191450,
+      152033
+    ],
+    "rc": 0,
+    "elapsed_s": 19.43,
+    "stdout": "Prompt tokens: 18, generating up to 32 tokens...\n ڶ ڶ ڶ ڶ ڶ ڶ ڶ ڶ ڶ ڶ \\xda\n",
+    "stderr_tail": "el=none speculative_status=DISABLED speculative_drafted=0 speculative_accepted=0 speculative_rejected=0 speculative_target_passes=0\nqwnrun result detail: backend=cpu kernel=vnni gpu_matmul_count=0 cpu_fallback_count=0 active_threads=0 dispatch_reason=Unavailable decode_function=qwn_decoder_generate thinking_mode=none prompt_tokens=18 prefill_ms=957.647 decode_wall_ms=7068.523 sampling_ms=0.672 prefill_tok_per_sec=18.796072 decode_tok_per_sec=4.527112 generation_wall_ms=8016.000 process_create_ms=Unavailable file_open_ms=0.065 mmap_ms=0.030 metadata_parse_ms=0.051 tokenizer_init_ms=178.255 kv_cache_alloc_ms=38.351 advisory_preload_ms=61.180 first_tensor_touch_ms=10888.464 first_real_forward_ms=11910.290 total_end_to_end_ms=18985.000 final_lm_head_calls=33 intermediate_lm_head_calls=0 final_lm_head_ms=456.379 intermediate_lm_head_ms=0.000 early_exit_decisions=0 layers_skipped=0 tokens_saved=0 activation_sum_precompute_calls=0 activation_sum_reuse_count=0 activation_sum_recompute_count=0 activation_sum_mode=precomputed hypervsq2_logical_weight_bytes=0 hypervsq2_logical_flops=0 hypervsq2_kernel_ms=0.000 swiglu_calls=1056 swiglu_elements=14745600 swiglu_ms=17.392 hypervsq2_reductions_per_row=0 hypervsq2_reduction_mode=Unavailable delayed_reduction_invocation_count=0 logical_tensor_visits=8249 logical_repeated_tensor_accesses=8001 logical_tensors_skipped=3072 logical_embedding_bytes=87040 logical_attention_bytes=10294394880 logical_ffn_bytes=79413903360 logical_lm_head_bytes=22289203200 logical_other_weight_bytes=35432939520 logical_kv_bytes=141431808 logical_activation_bytes=46006272 logical_temporary_bytes=8939520 config_backend=cpu context_size=4096 max_tokens=32 seed=0 kv_cache_mode=fp16 kv_cache_mode_actual=fp16 kv_cache_active=1 kv_cache_algorithm=FP16 kv_cache_kernel=Unavailable kv_cache_allocated_bytes=0 kv_cache_kernel_count=0 kv_cache_upload_bytes=0 kv_cache_kernel_ms=0.000 kv_cache_transfer_ms=0.000 quantization=auto kernel_requested=auto temperature=0 top_p=1\n"
+  },
+  {
+    "case": "english_chatml",
+    "prompt": "<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n",
+    "prompt_ids_hf": [
+      248045,
+      846,
+      198,
+      3710,
+      369,
+      279,
+      6511,
+      314,
+      9338,
+      30,
+      248046,
+      198,
+      248045,
+      74455,
+      198
+    ],
+    "rc": 0,
+    "elapsed_s": 19.966,
+    "stdout": "Prompt tokens: 29, generating up to 32 tokens...\n<think>\nThinking Process:\n\n1.  **Analyze the Request:** The user is asking a simple factual question: \"What is the capital of France?\"\n",
+    "stderr_tail": "l=none speculative_status=DISABLED speculative_drafted=0 speculative_accepted=0 speculative_rejected=0 speculative_target_passes=0\nqwnrun result detail: backend=cpu kernel=vnni gpu_matmul_count=0 cpu_fallback_count=0 active_threads=0 dispatch_reason=Unavailable decode_function=qwn_decoder_generate thinking_mode=none prompt_tokens=29 prefill_ms=1359.462 decode_wall_ms=7162.433 sampling_ms=0.830 prefill_tok_per_sec=21.331974 decode_tok_per_sec=4.467755 generation_wall_ms=8532.000 process_create_ms=Unavailable file_open_ms=0.149 mmap_ms=0.089 metadata_parse_ms=0.297 tokenizer_init_ms=179.857 kv_cache_alloc_ms=38.311 advisory_preload_ms=61.458 first_tensor_touch_ms=10918.644 first_real_forward_ms=12342.534 total_end_to_end_ms=19516.000 final_lm_head_calls=33 intermediate_lm_head_calls=0 final_lm_head_ms=459.333 intermediate_lm_head_ms=0.000 early_exit_decisions=0 layers_skipped=0 tokens_saved=0 activation_sum_precompute_calls=0 activation_sum_reuse_count=0 activation_sum_recompute_count=0 activation_sum_mode=precomputed hypervsq2_logical_weight_bytes=0 hypervsq2_logical_flops=0 hypervsq2_kernel_ms=0.000 swiglu_calls=1056 swiglu_elements=17989632 swiglu_ms=19.036 hypervsq2_reductions_per_row=0 hypervsq2_reduction_mode=Unavailable delayed_reduction_invocation_count=0 logical_tensor_visits=8249 logical_repeated_tensor_accesses=8001 logical_tensors_skipped=3072 logical_embedding_bytes=87040 logical_attention_bytes=10294394880 logical_ffn_bytes=79413903360 logical_lm_head_bytes=22289203200 logical_other_weight_bytes=35432939520 logical_kv_bytes=188422144 logical_activation_bytes=46006272 logical_temporary_bytes=8939520 config_backend=cpu context_size=4096 max_tokens=32 seed=0 kv_cache_mode=fp16 kv_cache_mode_actual=fp16 kv_cache_active=1 kv_cache_algorithm=FP16 kv_cache_kernel=Unavailable kv_cache_allocated_bytes=0 kv_cache_kernel_count=0 kv_cache_upload_bytes=0 kv_cache_kernel_ms=0.000 kv_cache_transfer_ms=0.000 quantization=auto kernel_requested=auto temperature=0 top_p=1\n"
+  },
+  {
+    "case": "arabic_chatml",
+    "prompt": "<|im_start|>user\nما هي عاصمة فرنسا؟<|im_end|>\n<|im_start|>assistant\n",
+    "prompt_ids_hf": [
+      248045,
+      846,
+      198,
+      148360,
+      159138,
+      42526,
+      161467,
+      191450,
+      152033,
+      248046,
+      198,
+      248045,
+      74455,
+      198
+    ],
+    "rc": 0,
+    "elapsed_s": 20.531,
+    "stdout": "Prompt tokens: 41, generating up to 32 tokens...\n<|im_end|><|im_end|>\n<|im_start|>user\n<|im_start|>user\n<|im_end|><|im_end|>\n<|im_start|>assistant\n<think>\n\n",
+    "stderr_tail": "l=none speculative_status=DISABLED speculative_drafted=0 speculative_accepted=0 speculative_rejected=0 speculative_target_passes=0\nqwnrun result detail: backend=cpu kernel=vnni gpu_matmul_count=0 cpu_fallback_count=0 active_threads=0 dispatch_reason=Unavailable decode_function=qwn_decoder_generate thinking_mode=none prompt_tokens=41 prefill_ms=1836.367 decode_wall_ms=7246.938 sampling_ms=1.033 prefill_tok_per_sec=22.326695 decode_tok_per_sec=4.415658 generation_wall_ms=9079.000 process_create_ms=Unavailable file_open_ms=0.143 mmap_ms=0.087 metadata_parse_ms=0.138 tokenizer_init_ms=180.830 kv_cache_alloc_ms=39.014 advisory_preload_ms=61.741 first_tensor_touch_ms=10903.552 first_real_forward_ms=12804.662 total_end_to_end_ms=20047.000 final_lm_head_calls=33 intermediate_lm_head_calls=0 final_lm_head_ms=462.364 intermediate_lm_head_ms=0.000 early_exit_decisions=0 layers_skipped=0 tokens_saved=0 activation_sum_precompute_calls=0 activation_sum_reuse_count=0 activation_sum_recompute_count=0 activation_sum_mode=precomputed hypervsq2_logical_weight_bytes=0 hypervsq2_logical_flops=0 hypervsq2_kernel_ms=0.000 swiglu_calls=1056 swiglu_elements=21528576 swiglu_ms=19.275 hypervsq2_reductions_per_row=0 hypervsq2_reduction_mode=Unavailable delayed_reduction_invocation_count=0 logical_tensor_visits=8249 logical_repeated_tensor_accesses=8001 logical_tensors_skipped=3072 logical_embedding_bytes=87040 logical_attention_bytes=10294394880 logical_ffn_bytes=79413903360 logical_lm_head_bytes=22289203200 logical_other_weight_bytes=35432939520 logical_kv_bytes=235086848 logical_activation_bytes=46006272 logical_temporary_bytes=8939520 config_backend=cpu context_size=4096 max_tokens=32 seed=0 kv_cache_mode=fp16 kv_cache_mode_actual=fp16 kv_cache_active=1 kv_cache_algorithm=FP16 kv_cache_kernel=Unavailable kv_cache_allocated_bytes=0 kv_cache_kernel_count=0 kv_cache_upload_bytes=0 kv_cache_kernel_ms=0.000 kv_cache_transfer_ms=0.000 quantization=auto kernel_requested=auto temperature=0 top_p=1\n"
+  }
+]

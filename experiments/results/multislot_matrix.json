@@ -1,0 +1,384 @@
+{
+ "model": "D:\\EcoUni\\qwanto\\experiments\\results\\qwen25_0_5b_q8_0.qwn",
+ "engine": "D:\\EcoUni\\qwanto\\c\\qwnrun.exe",
+ "runs": [
+  {
+   "slots": 1,
+   "clients": 1,
+   "gateway_healthy": true,
+   "gateway_load_s": 1.62,
+   "wall_s": 1.9001,
+   "completion_tokens": 48,
+   "throughput_tokens_per_s": 25.26,
+   "ttft_s": {
+    "min": 0.31,
+    "max": 0.31,
+    "mean": 0.31
+   },
+   "latency_s": [
+    1.8994
+   ],
+   "own_marker_present": 0,
+   "cross_slot_contamination": [],
+   "memory_before": {
+    "worker_count": 1,
+    "workers_rss_bytes": 320315392,
+    "workers_private_bytes": 386625536,
+    "gateway_rss_bytes": 54079488,
+    "worker_pids": [
+     35896
+    ]
+   },
+   "memory_after": {
+    "worker_count": 1,
+    "workers_rss_bytes": 878997504,
+    "workers_private_bytes": 426328064,
+    "gateway_rss_bytes": 54177792,
+    "worker_pids": [
+     35896
+    ]
+   },
+   "memory_after_cancel": {
+    "worker_count": 1,
+    "workers_rss_bytes": 863006720,
+    "workers_private_bytes": 426221568,
+    "gateway_rss_bytes": 54226944,
+    "worker_pids": [
+     9380
+    ]
+   },
+   "responses": [
+    {
+     "marker": "MARK1-0-f919a6f8",
+     "text": "<|endoftext|>#include <iostream>\n#include <string>\n#include <vector>\n#include <algorithm>\n#include <cmath>\n#include <cassert>\nusing\u338f = ))) {\n    return 0;\n}\nusing namespace std;\nint main() {\n    int n",
+     "completion_tokens": 48,
+     "ttft_s": 0.31
+    }
+   ],
+   "cancellation": {
+    "content_seen_before_disconnect": true,
+    "worker_replaced": true,
+    "worker_replaced_after_s": 0.417,
+    "recovery_http_ok": true,
+    "recovery_text": "OK, I will do it.<|",
+    "workers_after": [
+     9380
+    ]
+   }
+  },
+  {
+   "slots": 2,
+   "clients": 2,
+   "gateway_healthy": true,
+   "gateway_load_s": 3.038,
+   "wall_s": 2.4581,
+   "completion_tokens": 96,
+   "throughput_tokens_per_s": 39.05,
+   "ttft_s": {
+    "min": 0.3996,
+    "max": 0.4019,
+    "mean": 0.4007
+   },
+   "latency_s": [
+    2.4574,
+    2.4356
+   ],
+   "own_marker_present": 0,
+   "cross_slot_contamination": [],
+   "memory_before": {
+    "worker_count": 2,
+    "workers_rss_bytes": 640557056,
+    "workers_private_bytes": 773165056,
+    "gateway_rss_bytes": 54366208,
+    "worker_pids": [
+     30904,
+     36064
+    ]
+   },
+   "memory_after": {
+    "worker_count": 2,
+    "workers_rss_bytes": 1758384128,
+    "workers_private_bytes": 852549632,
+    "gateway_rss_bytes": 55513088,
+    "worker_pids": [
+     30904,
+     36064
+    ]
+   },
+   "memory_after_cancel": {
+    "worker_count": 2,
+    "workers_rss_bytes": 885477376,
+    "workers_private_bytes": 428687360,
+    "gateway_rss_bytes": 55566336,
+    "worker_pids": [
+     4236,
+     30904
+    ]
+   },
+   "responses": [
+    {
+     "marker": "MARK2-0-86b9b360",
+     "text": "<|endoftext|>#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <time.h>\n#include <unistd.h>\n#include <sys/types.h>\n#include <sys/wait.h>\n#include <sys/stat.h>\n#include <fcntl",
+     "completion_tokens": 48,
+     "ttft_s": 0.4019
+    },
+    {
+     "marker": "MARK2-1-d0b43a88",
+     "text": "<|endoftext|>#include <iostream>\n#include <string>\n#include <vector>\n#include <algorithm>\n#include <cmath>\n#include <cassert>\nusing\u338f = ))) {\n    return 0;\n}\nusing namespace std;\nint main() {\n    int n",
+     "completion_tokens": 48,
+     "ttft_s": 0.3996
+    }
+   ],
+   "cancellation": {
+    "content_seen_before_disconnect": true,
+    "worker_replaced": true,
+    "worker_replaced_after_s": 0.418,
+    "recovery_http_ok": true,
+    "recovery_text": "OK, I will do it.<|",
+    "workers_after": [
+     30904,
+     4236
+    ]
+   }
+  },
+  {
+   "slots": 4,
+   "clients": 4,
+   "gateway_healthy": true,
+   "gateway_load_s": 5.862,
+   "wall_s": 5.3419,
+   "completion_tokens": 192,
+   "throughput_tokens_per_s": 35.94,
+   "ttft_s": {
+    "min": 1.1535,
+    "max": 1.3757,
+    "mean": 1.2506
+   },
+   "latency_s": [
+    5.3412,
+    5.2892,
+    5.24,
+    5.2425
+   ],
+   "own_marker_present": 0,
+   "cross_slot_contamination": [],
+   "memory_before": {
+    "worker_count": 4,
+    "workers_rss_bytes": 1281282048,
+    "workers_private_bytes": 1546510336,
+    "gateway_rss_bytes": 55992320,
+    "worker_pids": [
+     10844,
+     12220,
+     15032,
+     38632
+    ]
+   },
+   "memory_after": {
+    "worker_count": 4,
+    "workers_rss_bytes": 3516411904,
+    "workers_private_bytes": 1705353216,
+    "gateway_rss_bytes": 56459264,
+    "worker_pids": [
+     10844,
+     12220,
+     15032,
+     38632
+    ]
+   },
+   "memory_after_cancel": {
+    "worker_count": 4,
+    "workers_rss_bytes": 2645364736,
+    "workers_private_bytes": 1281409024,
+    "gateway_rss_bytes": 56516608,
+    "worker_pids": [
+     6248,
+     10844,
+     12220,
+     15032
+    ]
+   },
+   "responses": [
+    {
+     "marker": "MARK4-0-417b1d72",
+     "text": "<|endoftext|>#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <time.h>\n#include <unistd.h>\n#include <sys/types.h>\n#include <sys/wait.h>\n#include <sys/stat.h>\n#include <fcntl",
+     "completion_tokens": 48,
+     "ttft_s": 1.3757
+    },
+    {
+     "marker": "MARK4-1-bdd90ef0",
+     "text": "<|endoftext|>#include <iostream>\n#include <vector>\n#include <algorithm>\n#include <cmath>\nusing\u338f=std::complex<double>;\nusing\u338f=std::vector<\u338f>;\nusing\u338f=std::vector<\u338f>::iterator;\nusing\u338f",
+     "completion_tokens": 48,
+     "ttft_s": 1.162
+    },
+    {
+     "marker": "MARK4-2-9c1f4a2a",
+     "text": "<|endoftext|>#include <iostream>\n#include <string>\n#include <vector>\n#include <algorithm>\n#include <cmath>\n#include <cassert>\nusing\u338f = ))) {\n    return 0;\n}\nusing namespace std;\nint main() {\n    int n",
+     "completion_tokens": 48,
+     "ttft_s": 1.3113
+    },
+    {
+     "marker": "MARK4-3-22392356",
+     "text": "<|endoftext|>#include <iostream>\n#include <string>\n#include <vector>\n#include <algorithm>\n#include <cmath>\n#include <cassert>\nusing\u338f = ))) {\n    int n, m, k, x, y, z;\n    std::",
+     "completion_tokens": 48,
+     "ttft_s": 1.1535
+    }
+   ],
+   "cancellation": {
+    "content_seen_before_disconnect": true,
+    "worker_replaced": true,
+    "worker_replaced_after_s": 0.416,
+    "recovery_http_ok": true,
+    "recovery_text": "OK, I will do it.<|",
+    "workers_after": [
+     15032,
+     12220,
+     10844,
+     6248
+    ]
+   }
+  },
+  {
+   "slots": 8,
+   "clients": 8,
+   "gateway_healthy": true,
+   "gateway_load_s": 11.595,
+   "wall_s": 7.7718,
+   "completion_tokens": 384,
+   "throughput_tokens_per_s": 49.41,
+   "ttft_s": {
+    "min": 1.7345,
+    "max": 2.1192,
+    "mean": 1.9004
+   },
+   "latency_s": [
+    7.671,
+    7.7361,
+    7.6978,
+    7.7099,
+    7.7699,
+    7.7591,
+    7.6951,
+    7.6713
+   ],
+   "own_marker_present": 0,
+   "cross_slot_contamination": [],
+   "memory_before": {
+    "worker_count": 8,
+    "workers_rss_bytes": 2561875968,
+    "workers_private_bytes": 3092676608,
+    "gateway_rss_bytes": 56963072,
+    "worker_pids": [
+     2856,
+     12228,
+     17052,
+     20880,
+     25100,
+     28832,
+     31252,
+     35792
+    ]
+   },
+   "memory_after": {
+    "worker_count": 8,
+    "workers_rss_bytes": 7027884032,
+    "workers_private_bytes": 3410247680,
+    "gateway_rss_bytes": 56451072,
+    "worker_pids": [
+     2856,
+     12228,
+     17052,
+     20880,
+     25100,
+     28832,
+     31252,
+     35792
+    ]
+   },
+   "memory_after_cancel": {
+    "worker_count": 8,
+    "workers_rss_bytes": 6157021184,
+    "workers_private_bytes": 2986397696,
+    "gateway_rss_bytes": 56741888,
+    "worker_pids": [
+     2856,
+     12228,
+     17052,
+     20880,
+     25100,
+     28832,
+     35792,
+     36440
+    ]
+   },
+   "responses": [
+    {
+     "marker": "MARK8-0-a12fd6bf",
+     "text": "<|endoftext|>#include <iostream>\n#include <vector>\n#include <algorithm>\nusing\u338f=std::vector<int>;\nint main() {\n    int n, m;\n    std::cin >> n >> m;\n    std::vector<\u338f>",
+     "completion_tokens": 48,
+     "ttft_s": 1.7345
+    },
+    {
+     "marker": "MARK8-1-6db2b64c",
+     "text": "<|endoftext|>#include <iostream>\n#include <string>\n#include <vector>\n#include <algorithm>\n#include <cmath>\n#include <cassert>\nusing\u338f=std::vector<int>;\nusing\u338f=std::vector<double>;\nusing\u338f=std::vector",
+     "completion_tokens": 48,
+     "ttft_s": 1.837
+    },
+    {
+     "marker": "MARK8-2-89778cb2",
+     "text": "<|endoftext|>#include <iostream>\n#include <string>\n#include <vector>\n#include <algorithm>\n#include <cmath>\n#include <cassert>\nusing\u338f=std::vector<int>;\nusing\u338f=std::vector<double>;\nusing\u338f=std::vector",
+     "completion_tokens": 48,
+     "ttft_s": 1.9189
+    },
+    {
+     "marker": "MARK8-3-43c8faf6",
+     "text": "<|endoftext|>#include <iostream>\n#include <string>\n#include <vector>\n#include <algorithm>\n#include <cmath>\n#include <cassert>\nusing\u338f=std::vector<int>;\nusing\u338f=std::vector<double>;\nusing\u338f=std::vector",
+     "completion_tokens": 48,
+     "ttft_s": 1.8482
+    },
+    {
+     "marker": "MARK8-4-7176f58a",
+     "text": "<|endoftext|>#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <time.h>\n#include <unistd.h>\n#include <sys/types.h>\n#include <sys/wait.h>\n#include <sys/stat.h>\n#include <fcntl",
+     "completion_tokens": 48,
+     "ttft_s": 1.979
+    },
+    {
+     "marker": "MARK8-5-79978635",
+     "text": "<|endoftext|>#include <iostream>\n#include <string>\n#include <vector>\n#include <algorithm>\n#include <cmath>\nusing\u338f=std::vector<int>;\nusing\u338f=std::vector<double>;\nusing\u338f=std::vector<char>;\nusing\u338f",
+     "completion_tokens": 48,
+     "ttft_s": 2.1192
+    },
+    {
+     "marker": "MARK8-6-ee1f88e4",
+     "text": "<|endoftext|>#include <iostream>\n#include <string>\n#include <vector>\n#include <algorithm>\n#include <cmath>\n#include <cassert>\nusing\u338f=std::vector<int>;\nusing\u338f=std::vector<double>;\nusing\u338f=std::vector",
+     "completion_tokens": 48,
+     "ttft_s": 2.0299
+    },
+    {
+     "marker": "MARK8-7-d3cabdf3",
+     "text": "<|endoftext|>#include <iostream>\n#include <string>\n#include <vector>\n#include <algorithm>\n#include <cmath>\nusing\u338f=std::vector<int>;\nusing\u338f=std::vector<double>;\nusing\u338f=std::vector<char>;\nusing\u338f",
+     "completion_tokens": 48,
+     "ttft_s": 1.7369
+    }
+   ],
+   "cancellation": {
+    "content_seen_before_disconnect": true,
+    "worker_replaced": true,
+    "worker_replaced_after_s": 0.417,
+    "recovery_http_ok": true,
+    "recovery_text": "OK, I will do it.<|",
+    "workers_after": [
+     25100,
+     17052,
+     20880,
+     28832,
+     2856,
+     12228,
+     35792,
+     36440
+    ]
+   }
+  }
+ ],
+ "started_at": "2026-11-20T17:38:29"
+}

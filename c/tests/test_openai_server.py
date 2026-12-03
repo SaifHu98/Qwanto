@@ -1,6 +1,7 @@
 import io
 import json
 import math
+import os
 import socket
 import tempfile
 import threading
@@ -12,7 +13,9 @@ from pathlib import Path
 
 from openai_server import (APIError, APIHandler, APIServer, ClientCancelled, END, GenerationScheduler,
                            READY, Engine, generation_options, parse_tool_calls,
-                           read_engine_turn, render_chat, serve, NativeBackend, create_github_issue)
+                           read_engine_turn, render_chat, render_chat_qwen35, serve,
+                           NativeBackend, create_github_issue,
+                           _default_runtime_threads, _qwn_hardware_fit)
 
 
 class FakeEngine:
@@ -20,8 +23,8 @@ class FakeEngine:
         self.calls = []
 
     def generate(self, prompt, maximum, temperature, top_p, on_text, cache_slot=0,
-                 cancelled=None):
-        self.calls.append((prompt, maximum, temperature, top_p, cache_slot))
+                 cancelled=None, thinking_level=None):
+        self.calls.append((prompt, maximum, temperature, top_p, cache_slot, thinking_level))
         on_text("Hé")
         on_text("llo")
         return {"prompt_tokens": 7, "completion_tokens": 2, "length_limited": False}
@@ -34,11 +37,11 @@ class BlockingEngine(FakeEngine):
         self.release = threading.Event()
 
     def generate(self, prompt, maximum, temperature, top_p, on_text, cache_slot=0,
-                 cancelled=None):
+                 cancelled=None, thinking_level=None):
         self.entered.set()
         self.release.wait(2)
         return super().generate(prompt, maximum, temperature, top_p, on_text, cache_slot,
-                                cancelled)
+                                cancelled, thinking_level=thinking_level)
 
 
 class TemplateTest(unittest.TestCase):
@@ -69,6 +72,29 @@ class TemplateTest(unittest.TestCase):
             "[gMASK]<sop><|system|>Reasoning Effort: High<|user|>Hi<|assistant|><think>",
         )
 
+    def test_renders_qwen35_chatml_without_thinking(self):
+        prompt = render_chat_qwen35([
+            {"role": "system", "content": "System"},
+            {"role": "user", "content": "Hello"},
+        ], enable_thinking=False)
+        self.assertEqual(
+            prompt,
+            "<|im_start|>system\nSystem<|im_end|>\n"
+            "<|im_start|>user\nHello<|im_end|>\n"
+            "<|im_start|>assistant\n<think>\n\n</think>\n\n",
+        )
+        self.assertNotIn("<|user|>", prompt)
+
+    def test_renders_qwen35_chatml_with_thinking(self):
+        prompt = render_chat_qwen35([{"role": "user", "content": "Hi"}], True)
+        self.assertTrue(prompt.endswith("<|im_start|>assistant\n<think>\n"))
+        self.assertNotIn("</think>", prompt)
+
+    def test_qwen35_rejects_tools_instead_of_using_glm_markup(self):
+        with self.assertRaisesRegex(APIError, "Tools are not supported"):
+            render_chat_qwen35([{"role": "user", "content": "Hi"}],
+                               tools=[{"type": "function", "function": {"name": "f"}}])
+
     def test_validates_generation_limits(self):
         self.assertEqual(generation_options({"max_tokens": 4, "temperature": 0, "top_p": 1}, 8),
                          (4, 0.0, 1.0))
@@ -96,6 +122,23 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(stats["prompt_tokens"], 7)
         self.assertTrue(stats["length_limited"])
 
+    def test_reports_missing_windows_runtime_instead_of_code_none(self):
+        class FailedProcess:
+            stderr = io.BytesIO()
+
+            @staticmethod
+            def poll():
+                return None
+
+            @staticmethod
+            def wait(timeout=None):
+                return -1073741515  # 0xC0000135: STATUS_DLL_NOT_FOUND
+
+        with patch("openai_server.os.name", "nt"):
+            with self.assertRaisesRegex(RuntimeError, "required runtime DLL not found") as caught:
+                read_engine_turn(io.BytesIO(), READY, lambda _: None, process=FailedProcess())
+        self.assertNotIn("code None", str(caught.exception))
+
     def test_rejects_invalid_kv_pool_before_engine_start(self):
         with self.assertRaisesRegex(ValueError, "kv_slots"):
             serve("/missing", kv_slots=0)
@@ -111,6 +154,38 @@ class ProtocolTest(unittest.TestCase):
             popen.assert_not_called()
         finally:
             listener.close()
+
+
+class HardwareFitTest(unittest.TestCase):
+    def test_default_threads_defer_to_engine_physical_core_detection(self):
+        with patch.dict(os.environ, {"QWANTO_THREADS": ""}):
+            self.assertIsNone(_default_runtime_threads())
+        with patch.dict(os.environ, {"QWANTO_THREADS": "6"}):
+            self.assertEqual(_default_runtime_threads(), 6)
+        with patch.dict(os.environ, {"QWANTO_THREADS": "0"}):
+            self.assertIsNone(_default_runtime_threads())
+        with patch.dict(os.environ, {"QWANTO_THREADS": "not-a-number"}):
+            self.assertIsNone(_default_runtime_threads())
+
+    def test_uses_activation_context_and_mapped_working_set(self):
+        info = {"arch_dims": [5120, 27648, 65, 40, 256, 2, 151936, 131072]}
+        with patch("resource_plan.memory_available", return_value=32 * 1024 ** 3), \
+                patch("shutil.disk_usage") as disk_usage:
+            disk_usage.return_value.free = 1024 ** 3
+            fit = _qwn_hardware_fit(15 * 1024 ** 3, info, context_size=4096)
+        self.assertEqual(fit["status"], "fit")
+        self.assertEqual(fit["evaluated_context_size"], 4096)
+        self.assertEqual(fit["mapped_model_bytes"], 15 * 1024 ** 3)
+        self.assertEqual(fit["estimated_working_set_bytes"], 1024 ** 3)
+
+    def test_rejects_context_above_model_limit(self):
+        info = {"arch_dims": [1536, 8960, 12, 2, 128, 28, 151936, 4096]}
+        with patch("resource_plan.memory_available", return_value=32 * 1024 ** 3), \
+                patch("shutil.disk_usage") as disk_usage:
+            disk_usage.return_value.free = 1024 ** 3
+            fit = _qwn_hardware_fit(1024 ** 3, info, context_size=8192)
+        self.assertEqual(fit["status"], "failed")
+        self.assertIn("exceeds the model limit", fit["reason"])
 
 
 class SchedulerTest(unittest.TestCase):
@@ -685,6 +760,105 @@ class ToolChoiceTest(unittest.TestCase):
     def test_rejects_tool_choice_without_tools(self):
         with self.assertRaises(APIError):
             generation_options({"messages": [], "tool_choice": "required"}, 128)
+
+
+class ThinkingLevelAndChatFormatTest(unittest.TestCase):
+    def test_detect_chat_format_for_verified_models(self):
+        from openai_server import detect_chat_format, render_chat
+        root = Path(__file__).resolve().parents[2]
+        expected = {
+            "q35_4b_hf_q8_0.qwn": "qwen35",
+            "qwen25_0_5b_q8_0.qwn": "chatml",
+            "smollm2_135m_q8_0.qwn": "chatml",
+            "granite_1b_a400m_q8_0.qwn": "granite",
+        }
+        for name, fmt in expected.items():
+            path = root / "experiments" / "results" / name
+            if path.is_file():
+                self.assertEqual(detect_chat_format(str(path)), fmt)
+        p_chatml = render_chat([{"role": "user", "content": "Hi"}], chat_format="chatml")
+        self.assertEqual(p_chatml, "<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n")
+        p_granite = render_chat([{"role": "user", "content": "Hi"}], chat_format="granite")
+        self.assertEqual(p_granite, "<|start_of_role|>user<|end_of_role|>Hi<|end_of_text|>\n<|start_of_role|>assistant<|end_of_role|>")
+
+    def test_per_request_thinking_level_isolation_and_no_env_mutation(self):
+        class ThinkingCaptureEngine:
+            def __init__(self):
+                self.calls = []
+                self.lock = threading.Lock()
+                self.env_snapshots = []
+
+            def generate(self, prompt, maximum, temperature, top_p, on_text, cache_slot=0,
+                         cancelled=None, thinking_level=None):
+                with self.lock:
+                    self.calls.append((thinking_level, cache_slot, os.environ.get("QWN_THINKING_LEVEL")))
+                on_text(f"[{thinking_level}]ok</think><|im_end|>leaked")
+                return {"prompt_tokens": 5, "completion_tokens": 3, "length_limited": False}
+
+        engine = ThinkingCaptureEngine()
+        server = APIServer(("127.0.0.1", 0), engine, "test-model", max_tokens=32, max_queue=8)
+        server.active_backend = NativeBackend("native", server)
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        old_env = os.environ.pop("QWN_THINKING_LEVEL", None)
+        try:
+            def send(payload):
+                req = Request(
+                    base + "/v1/chat/completions",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                )
+                with urlopen(req, timeout=5) as r:
+                    return json.load(r)
+
+            # Invalid and disabled thinking values rejected cleanly (HTTP 400)
+            for bad in ("ultra", "", 99, "low", "fast", "0", 0):
+                with self.assertRaises(HTTPError) as ctx:
+                    send({"model": "test-model", "messages": [{"role": "user", "content": "Hi"}], "thinking_level": bad})
+                self.assertEqual(ctx.exception.code, 400)
+            for bad_effort in ("low", "minimal"):
+                with self.assertRaises(HTTPError) as ctx:
+                    send({"model": "test-model", "messages": [{"role": "user", "content": "Hi"}], "reasoning_effort": bad_effort})
+                self.assertEqual(ctx.exception.code, 400)
+
+            # Concurrent requests with medium vs high vs none must never stomp each other or touch os.environ
+            results = {}
+            def worker(tag, tl):
+                results[tag] = send({
+                    "model": "test-model",
+                    "messages": [{"role": "user", "content": "Same prompt"}],
+                    "thinking_level": tl,
+                    "temperature": 0,
+                })
+            threads = [
+                threading.Thread(target=worker, args=("medium", "medium")),
+                threading.Thread(target=lambda: results.__setitem__("high", send({
+                    "model": "test-model",
+                    "messages": [{"role": "user", "content": "Same prompt"}],
+                    "thinking_level": "high",
+                    "enable_thinking": True,
+                    "temperature": 0,
+                }))),
+                threading.Thread(target=worker, args=("none", "none")),
+                threading.Thread(target=worker, args=("one", 1)),
+            ]
+            for th in threads: th.start()
+            for th in threads: th.join(timeout=5)
+
+            self.assertIsNone(os.environ.get("QWN_THINKING_LEVEL"))
+            self.assertEqual(results["medium"]["choices"][0]["message"]["content"], "[medium]ok")
+            # For high thinking, chat_format=glm opens <think>, so "[high]ok" is inside reasoning before </think>
+            self.assertEqual(results["high"]["choices"][0]["message"].get("reasoning_content"), "[high]ok")
+            self.assertEqual(results["none"]["choices"][0]["message"]["content"], "[none]ok")
+            self.assertEqual(results["one"]["choices"][0]["message"]["content"], "[medium]ok")
+            for tl, _slot, env_seen in engine.calls:
+                self.assertIsNone(env_seen)
+        finally:
+            if old_env is not None:
+                os.environ["QWN_THINKING_LEVEL"] = old_env
+            server.scheduler.close()
+            server.shutdown(); server.server_close(); t.join(timeout=2)
 
 
 if __name__ == "__main__":

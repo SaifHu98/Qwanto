@@ -8,7 +8,19 @@ from pathlib import Path
 
 
 LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
-DOCUMENTS = ("README.md", "RELEASE_READINESS.md", "desktop/README.md", "web/README.md")
+DOCUMENTS = (
+    "README.md",
+    "RELEASE_READINESS.md",
+    "ROADMAP.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "SUPPORT.md",
+    "THIRD_PARTY_NOTICES.md",
+    "CHANGELOG.md",
+    "CODE_OF_CONDUCT.md",
+    "desktop/README.md",
+    "web/README.md",
+)
 
 
 def markdown_files(root: Path) -> list[Path]:

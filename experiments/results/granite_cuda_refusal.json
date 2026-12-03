@@ -1,0 +1,19 @@
+{
+ "command": [
+  "python",
+  "experiments/qwn_generic_logits.py",
+  "experiments/results/granite_1b_a400m_q8_0.qwn",
+  "experiments/results/granite_hf_reference.json",
+  "experiments/results/granite_qwn_logits_cuda.json",
+  "--tokenizer",
+  "models/granite-3.0-1b-a400m",
+  "--threads",
+  "16",
+  "--backend",
+  "cuda"
+ ],
+ "exit_code": 1,
+ "stdout_tail": "",
+ "stderr_tail": "qwnrun closed before READY: qwnrun build: compiler=clang compiler_version=21.1.6 optimization_flags=O3,mavx2,mf16c,mfma,fopenmp openmp_enabled=true openmp_runtime_loaded=true openmp_version=202011 omp_max_threads=16 requested_threads=16 active_threads=Unavailable actual_executed_kernel=Unavailable preferred_kernel_candidate=vnni delayed_reduction_compiled=true delayed_reduction_executed=false compiled_kernels=avx2:true,vnni:true detected_cpu_features=avx2:true,f16c:true,fma:true,vnni:true,avx512f:true binary_sha256=162333b790832fc99efe242616facfb7bb0443a385669b4daa35ec5af8643628 model_dtype=Unavailable backend_requested=cuda backend_actual=Unavailable gpu_kernel_coverage=versioned-qwn-cuda-abi-source-runtime-dll-check-required gpu_matmul_count=0 cpu_fallback_count=0 pid=29804\n[INFO] qwn_cuda.dll ABI 1 loaded: GPU 0 (NVIDIA GeForce RTX 5070 Ti Laptop GPU)\nqwnrun: CUDA backend requested but 24 of 2425 matrix tensors use a dtype CUDA ABI 1 cannot execute (first at tensor index 70, dtype F32); supported projection dtypes are HyperVSQ-2, Q8_0 and Q4_0, so the remaining projections would silently run on the CPU\n\n",
+ "artifact": "experiments/results/granite_1b_a400m_q8_0.qwn"
+}

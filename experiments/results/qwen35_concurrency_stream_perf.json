@@ -1,0 +1,206 @@
+[
+  {
+    "clients": 1,
+    "total_wall_s": 4.045,
+    "requests": [
+      {
+        "i": 0,
+        "queue_wait_ms": "0",
+        "ttft_s": 2.666,
+        "total_s": 4.044,
+        "content": ". The quick brown fox jumps over the",
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      }
+    ]
+  },
+  {
+    "clients": 2,
+    "total_wall_s": 5.214,
+    "requests": [
+      {
+        "i": 0,
+        "queue_wait_ms": "2616",
+        "ttft_s": 3.836,
+        "total_s": 5.213,
+        "content": ". The quick brown fox jumps over the",
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "i": 1,
+        "queue_wait_ms": "0",
+        "ttft_s": 1.191,
+        "total_s": 2.635,
+        "content": ".\n\nThe quick brown fox jumps over",
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      }
+    ]
+  },
+  {
+    "clients": 4,
+    "total_wall_s": 10.716,
+    "requests": [
+      {
+        "i": 0,
+        "queue_wait_ms": "2638",
+        "ttft_s": 3.884,
+        "total_s": 5.324,
+        "content": ". The fox is a brown animal.",
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "i": 1,
+        "queue_wait_ms": "5321",
+        "ttft_s": 6.549,
+        "total_s": 7.958,
+        "content": ".\n\nThe quick brown fox jumps over",
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "i": 2,
+        "queue_wait_ms": "7940",
+        "ttft_s": 9.214,
+        "total_s": 10.715,
+        "content": ".\n\nThe quick brown fox jumps over",
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "i": 3,
+        "queue_wait_ms": "0",
+        "ttft_s": 1.201,
+        "total_s": 2.64,
+        "content": ". The quick brown fox jumps over the",
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      }
+    ]
+  },
+  {
+    "clients": 8,
+    "total_wall_s": 21.701,
+    "requests": [
+      {
+        "i": 0,
+        "queue_wait_ms": "2674",
+        "ttft_s": 3.915,
+        "total_s": 5.349,
+        "content": ". The quick brown fox jumps over the",
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "i": 1,
+        "queue_wait_ms": "8016",
+        "ttft_s": 9.259,
+        "total_s": 10.672,
+        "content": ". The quick brown fox jumps over the",
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "i": 2,
+        "queue_wait_ms": "13493",
+        "ttft_s": 14.76,
+        "total_s": 16.209,
+        "content": ". The quick brown fox jumps over the",
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "i": 3,
+        "queue_wait_ms": "0",
+        "ttft_s": 1.247,
+        "total_s": 2.677,
+        "content": ". The quick brown fox jumps over the",
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "i": 4,
+        "queue_wait_ms": "10668",
+        "ttft_s": 11.948,
+        "total_s": 13.497,
+        "content": ". The quick brown fox jumps over the",
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "i": 5,
+        "queue_wait_ms": "19020",
+        "ttft_s": 20.271,
+        "total_s": 21.698,
+        "content": ". The quick brown fox jumps over the",
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "i": 6,
+        "queue_wait_ms": "16204",
+        "ttft_s": 17.486,
+        "total_s": 19.024,
+        "content": ". The quick brown fox jumps over the",
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "i": 7,
+        "queue_wait_ms": "5346",
+        "ttft_s": 6.589,
+        "total_s": 8.02,
+        "content": ".\n\nThe quick brown fox jumps over",
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      }
+    ]
+  }
+]

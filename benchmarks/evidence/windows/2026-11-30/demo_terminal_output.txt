@@ -1,0 +1,34 @@
+==> 1. Native Engine Capabilities (--build-info)
+
+
+==> 2. Installation & Integrity Check (c/coli doctor)
+qwanto doctor · G:\1\EcoUni\qwanto\experiments\results\smollm2_135m_q8_0.qwn
+[  ok] model.path         model container is readable
+[  ok] model.config       embedded __qwn.config present
+[  ok] model.tokenizer    embedded __qwn.tokenizer present
+[  ok] model.integrity    SHA-256 integrity verified
+[  ok] model.shards       valid QWN container
+[  ok] storage.disk       model backing store is available
+[  ok] memory.ram         host RAM fits container metadata
+[  ok] engine.binary      engine executable is ready
+[  ok] accelerator.cuda   CUDA engine and devices are available
+[  ok] security.isolation unauthenticated local access (set QWANTO_API_KEY for authorization)
+
+result ok
+
+==> 3. Fail-Closed Tamper Test (corrupting a temporary copy)
+Tampered model exit code: 1 (refused fail-closed)
+  qwnrun build: compiler=clang compiler_version=21.1.6 optimization_flags=O3,mavx2,mf16c,mfma,fopenmp openmp_enabled=true openmp_runtime_loaded=true openmp_version=202011 omp_max_threads=16 requested_threads=16 active_threads=Unavailable actual_executed_kernel=Unavailable preferred_kernel_candidate=vnni delayed_reduction_compiled=true delayed_reduction_executed=false compiled_kernels=avx2:true,vnni:true detected_cpu_features=avx2:true,f16c:true,fma:true,vnni:true,avx512f:true binary_sha256=94df53ce400cbf7b23dca79371836c8d13ded0012df62018bdd1901337d4526e model_dtype=Unavailable backend_requested=cpu backend_actual=Unavailable gpu_kernel_coverage=versioned-qwn-cuda-abi-source-runtime-dll-check-required gpu_matmul_count=0 cpu_fallback_count=0 pid=30600
+  qwnrun open error: unsupported or inconsistent tensor dtype
+
+==> 4. Direct Native Inference (qwnrun)
+Output: Prompt tokens: 16, generating up to 48 tokens...
+
+
+The current generation of VRAM is designed to be more efficient and cost-effective than previous generations. However, the current generation of VRAM is not optimized for high-performance applications such as gaming and high-end applications. To
+Telemetry: [INFO] qwn_cuda.dll ABI 1 loaded: GPU 0 (NVIDIA GeForce RTX 5070 Ti Laptop GPU)
+Telemetry: qwnrun result: status=ok tokens=48 wall_seconds=0.188000 ttft_ms=6.321 tok_per_sec=255.319149 thinking_level=none speculative_status=DISABLED speculative_drafted=0 speculative_accepted=0 speculative_rejected=0 speculative_target_passes=0
+Telemetry: qwnrun result detail: backend=cuda kernel=q8-0-34-warp-f32 gpu_matmul_count=10339 cpu_fallback_count=0 cuda_f32_gemv_count=0 cuda_f32_router_gemv_count=0 active_threads=0 dispatch_reason=Unavailable decode_function=qwn_decoder_generate thinking_mode=none prompt_tokens=16 prefill_ms=6.320 decode_wall_ms=172.066 sampling_ms=0.000 prefill_tok_per_sec=2531.485330 decode_tok_per_sec=278.962561 generation_wall_ms=188.000 process_create_ms=Unavailable file_open_ms=0.055 mmap_ms=0.023 metadata_parse_ms=0.051 tokenizer_init_ms=37.529 kv_cache_alloc_ms=1.152 advisory_preload_ms=8.186 first_tensor_touch_ms=1285.585 first_real_forward_ms=1519.075 total_end_to_end_ms=1532.000 final_lm_head_calls=49 intermediate_lm_head_calls=0 final_lm_head_ms=0.000 intermediate_lm_head_ms=0.000 early_exit_decisions=0 layers_skipped=0 tokens_saved=0 activation_sum_precompute_calls=0 activation_sum_reuse_count=0 activation_sum_recompute_count=0 activation_sum_mode=precomputed hypervsq2_logical_weight_bytes=0 hypervsq2_logical_flops=0 hypervsq2_kernel_ms=0.000 swiglu_calls=0 swiglu_elements=0 swiglu_ms=0.000 hypervsq2_reductions_per_row=0 hypervsq2_reduction_mode=Unavailable delayed_reduction_invocation_count=0 logical_tensor_visits=0 logical_repeated_tensor_accesses=0 logical_tensors_skipped=0 logical_embedding_bytes=0 logical_attention_bytes=0 logical_ffn_bytes=0 logical_lm_head_bytes=0 logical_other_weight_bytes=0 logical_kv_bytes=0 logical_activation_bytes=0 logical_temporary_bytes=0 config_backend=cuda context_size=512 max_tokens=48 seed=0 kv_cache_mode=fp16 kv_cache_mode_actual=fp16 kv_cache_active=1 kv_cache_algorithm=FP16 kv_cache_kernel=fp16-cuda-resident kv_cache_allocated_bytes=11796480 kv_cache_kernel_count=3840 kv_cache_upload_bytes=0 kv_cache_kernel_ms=0.000 kv_cache_transfer_ms=0.000 quantization=auto kernel_requested=auto temperature=0 top_p=1
+
+==> 5. OpenAI-Compatible Gateway SSE Streaming (/v1/chat/completions)
+Streaming SSE reply: NVMe-to-VRAM tiering accelerates data-intensive workloads by automatically moving frequently accessed data from high-speed NVMe storage into the GPU's video memory. This dynamic migration reduces latency and increases throughput, allowing the GPU to process large datasets without being bottlenecked by slower system RAM.

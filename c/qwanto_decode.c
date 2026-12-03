@@ -10,18 +10,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #ifdef _WIN32
+#include <direct.h>
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <errno.h>
 #include <limits.h>
+#include <unistd.h>
 #endif
 
 #if defined(_OPENMP)
 #include <omp.h>
 #endif
+
+static void qwn_debug_dump(const struct QwnDecoder *, const char *, int, int,
+                           const float *, int);
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -29,7 +36,7 @@
 
 static void vec_add(float *dst, const float *src, int n);
 
-static double qwn_decode_wall_seconds(void) {
+double qwn_decode_wall_seconds(void) {
 #ifdef _WIN32
     static LARGE_INTEGER frequency;
     static int initialized = 0;
@@ -201,6 +208,29 @@ static uint64_t env_gib_bytes(const char *name) {
     return (uint64_t)(gib * (double)(1u << 30));
 }
 
+/* Host physical memory used to size the default RAM tier. This is only a
+ * placement hint: an explicit RAM_GB always wins, and the tier remains a
+ * budget the planner must respect. */
+static uint64_t host_available_ram_bytes(void) {
+#ifdef _WIN32
+    MEMORYSTATUSEX status;
+    memset(&status, 0, sizeof(status));
+    status.dwLength = sizeof(status);
+    if (GlobalMemoryStatusEx(&status))
+        return (uint64_t)((double)status.ullAvailPhys * 0.75);
+#elif defined(_SC_AVPHYS_PAGES) && defined(_SC_PAGESIZE)
+    long pages = sysconf(_SC_AVPHYS_PAGES);
+    long page_size = sysconf(_SC_PAGESIZE);
+    if (pages > 0 && page_size > 0)
+        return (uint64_t)((double)pages * (double)page_size * 0.75);
+#endif
+    return 0;
+}
+
+/* Up-front prefetch is a latency hint, not a residency policy: a large model
+ * must not stall model open by streaming its entire RAM tier from disk. */
+#define QWN_INITIAL_PREFETCH_CAP ((uint64_t)1u << 30)
+
 static void init_residency(QwnDecoder *d) {
     d->residency_items = (QwnPlacement *)calloc(d->model.hdr.n_tensors,
                                                   sizeof(QwnPlacement));
@@ -221,21 +251,33 @@ static void init_residency(QwnDecoder *d) {
     }
 #endif
     uint64_t ram_budget = env_gib_bytes("RAM_GB");
+    if (ram_budget == 0) ram_budget = host_available_ram_bytes();
     d->residency.items = d->residency_items;
     d->residency.capacity = d->model.hdr.n_tensors;
     if (qwn_plan_residency(&d->model, gpu_budget, ram_budget, &d->residency) != 0)
         return;
+    uint64_t prefetched = 0;
     for (uint32_t i = 0; i < d->residency.count; i++) {
         const QwnPlacement *placement = &d->residency.items[i];
         if (placement->tier != QWN_TIER_RAM) continue;
+        if (prefetched >= QWN_INITIAL_PREFETCH_CAP) break;
         const QwnTensorDesc *tensor = qwn_tensor_at(&d->model, placement->tensor_index);
-        if (tensor && qwn_prefetch(&d->model, tensor) == 0) d->prefetch_calls++;
+        if (tensor && qwn_prefetch(&d->model, tensor) == 0) {
+            d->prefetch_calls++;
+            prefetched += tensor->byte_size;
+        }
     }
 }
 
 static void qwn_cuda_unload(QwnDecoder *d) {
     if (!d || !d->qwn_cuda.handle) return;
     if (d->qwn_cuda.context.opaque) {
+        if (d->qwn_cuda.resident_active && d->qwn_cuda.resident.opaque &&
+            d->qwn_cuda.resident_destroy) {
+            d->qwn_cuda.resident_destroy(&d->qwn_cuda.context,
+                                         &d->qwn_cuda.resident);
+            d->qwn_cuda.resident_active = 0;
+        }
         for (uint32_t i = 0; i < d->qwn_cuda.kv_cache_count; i++) {
             if (d->qwn_cuda.kv_caches[i].opaque && d->qwn_cuda.kv_cache_destroy)
                 d->qwn_cuda.kv_cache_destroy(&d->qwn_cuda.context,
@@ -264,6 +306,203 @@ static void *qwn_cuda_symbol(void *handle, const char *name) {
 #else
     return dlsym(handle, name);
 #endif
+}
+
+static int decoder_has_moe(const QwnDecoder *d);
+
+static void qwn_cuda_sync_telemetry(QwnDecoder *d, const QwnCudaTelemetry *telemetry) {
+    if (!d || !telemetry) return;
+    d->runtime_metrics.cuda_matmul_count = telemetry->gpu_matmul_count;
+    d->runtime_metrics.cuda_upload_bytes = telemetry->gpu_upload_bytes;
+    d->runtime_metrics.cuda_resident_bytes = (size_t)telemetry->gpu_resident_bytes;
+    d->runtime_metrics.cuda_device = telemetry->device_id;
+    d->runtime_metrics.gpu_kernel_launch_count = telemetry->gpu_kernel_launch_count;
+    d->runtime_metrics.gpu_projection_count = telemetry->gpu_projection_count;
+    d->runtime_metrics.gpu_upload_count = telemetry->gpu_upload_count;
+    d->runtime_metrics.unsupported_projection_count = telemetry->unsupported_projection_count;
+    d->runtime_metrics.gpu_kernel_ms = telemetry->gpu_kernel_ms;
+    d->runtime_metrics.gpu_transfer_ms = telemetry->gpu_transfer_ms;
+    d->runtime_metrics.gpu_sync_ms = telemetry->gpu_sync_ms;
+    d->runtime_metrics.kv_cache_allocated_bytes = telemetry->kv_cache_resident_bytes;
+    d->runtime_metrics.kv_cache_kernel_count = telemetry->kv_cache_kernel_count;
+    d->runtime_metrics.kv_cache_active = 1;
+    snprintf(d->runtime_metrics.kv_cache_mode_actual,
+             sizeof(d->runtime_metrics.kv_cache_mode_actual), "fp16");
+    snprintf(d->runtime_metrics.kv_cache_kernel,
+             sizeof(d->runtime_metrics.kv_cache_kernel), "%s",
+             telemetry->kv_cache_kernel_type[0] ? telemetry->kv_cache_kernel_type : "fp16-cuda-resident");
+    snprintf(d->runtime_metrics.cuda_kernel_type,
+             sizeof(d->runtime_metrics.cuda_kernel_type), "%s",
+             telemetry->kernel_type);
+    snprintf(d->runtime_metrics.backend, sizeof(d->runtime_metrics.backend), "cuda");
+    snprintf(d->runtime_metrics.kernel, sizeof(d->runtime_metrics.kernel), "%s",
+             telemetry->kernel_type);
+}
+
+static int qwn_cuda_fill_upload(const QwnModel *m, const QwnTensorDesc *t,
+                                int allow_fp16, QwnCudaTensorUpload *u) {
+    if (!m || !t || !u || t->n_dims != 2) return -1;
+    memset(u, 0, sizeof(*u));
+    qwn_cuda_abi_header_init(&u->header, (uint32_t)sizeof(*u));
+    u->host_data = qwn_data(m, t);
+    u->data_bytes = t->byte_size;
+    u->cols = (uint32_t)t->shape[0];
+    u->rows = (uint32_t)t->shape[1];
+    if (!u->host_data || u->cols == 0 || u->rows == 0) return -1;
+    if (t->dtype == QWN_DT_HYPER_VSQ2) {
+        u->dtype = QWN_CUDA_TENSOR_HYPERVSQ2_74;
+        u->block_bytes = QWN_CUDA_HYPERVSQ2_BLOCK_BYTES;
+        return 0;
+    }
+    if (t->dtype == QWN_DT_Q8_0) {
+        u->dtype = QWN_CUDA_TENSOR_Q8_0_34;
+        u->block_bytes = 34;
+        return 0;
+    }
+    if (t->dtype == QWN_DT_Q4_0) {
+        u->dtype = QWN_CUDA_TENSOR_Q4_0_18;
+        u->block_bytes = 18;
+        return 0;
+    }
+    if (t->dtype == QWN_DT_F32) {
+        u->dtype = QWN_CUDA_TENSOR_F32_4;
+        u->block_bytes = 4;
+        return 0;
+    }
+    if (allow_fp16 && t->dtype == QWN_DT_F16) {
+        u->dtype = QWN_CUDA_TENSOR_F16_2;
+        u->block_bytes = 2;
+        return 0;
+    }
+    if (allow_fp16 && t->dtype == QWN_DT_BF16) {
+        u->dtype = QWN_CUDA_TENSOR_BF16_2;
+        u->block_bytes = 2;
+        return 0;
+    }
+    return -1;
+}
+
+static void init_cuda_resident(QwnDecoder *d) {
+    if (!d || !d->qwn_cuda.available || !d->qwn_cuda.resident_create ||
+        !d->qwn_cuda.resident_forward || d->use_q8_kv || d->use_turboquant ||
+        d->use_turboquant_paper || decoder_has_moe(d) ||
+        qwn_decoder_has_native_mtp(d) || getenv("QWN_DUMP_DIR") ||
+        d->runtime_config.backend == QWN_RUNTIME_BACKEND_CPU)
+        return;
+    const char *disable_res = getenv("QWN_DISABLE_CUDA_RESIDENT");
+    if (disable_res && (strcmp(disable_res, "1") == 0 || strcmp(disable_res, "true") == 0))
+        return;
+
+    const QwnConfig *c = &d->cfg;
+    const int D = c->hidden;
+    QwnCudaResidentLayerDesc *ldescs = (QwnCudaResidentLayerDesc *)calloc(
+        (size_t)c->layers, sizeof(QwnCudaResidentLayerDesc));
+    if (!ldescs) return;
+
+    QwnCudaResidentModelDesc mdesc;
+    memset(&mdesc, 0, sizeof(mdesc));
+    qwn_cuda_abi_header_init(&mdesc.header, (uint32_t)sizeof(mdesc));
+    mdesc.hidden = (uint32_t)D;
+    mdesc.intermediate = (uint32_t)c->intermediate;
+    mdesc.layers = (uint32_t)c->layers;
+    mdesc.heads = (uint32_t)c->heads;
+    mdesc.kv_heads = (uint32_t)c->kv_heads;
+    mdesc.head_dim = (uint32_t)c->head_dim;
+    mdesc.vocab = (uint32_t)c->vocab;
+    mdesc.max_ctx = (uint32_t)c->max_ctx;
+    mdesc.max_prefill_batch = (uint32_t)(d->prefill_batch > 1 ? d->prefill_batch : 64);
+    mdesc.rope_half = (uint32_t)d->rope_cache_half;
+    mdesc.ssm_inner = (uint32_t)c->ssm_inner;
+    mdesc.ssm_state = (uint32_t)c->ssm_state;
+    mdesc.ssm_groups = (uint32_t)c->ssm_groups;
+    mdesc.ssm_conv_kernel = (uint32_t)c->ssm_conv_kernel;
+    mdesc.rms_eps = c->rms_eps;
+    mdesc.rope_theta = c->rope_theta;
+    mdesc.lm_head_tied = (d->lm_head_weight == d->embed_weight) ? 1u : 0u;
+    mdesc.layer_count = (uint32_t)c->layers;
+    mdesc.layer_descs = ldescs;
+    mdesc.final_norm_f32 = d->final_norm_f32 ? d->final_norm_f32
+                         : (d->norm_weights + (size_t)(2 * c->layers) * D);
+    mdesc.rope_cos_table = d->rope_cos_cache;
+    mdesc.rope_sin_table = d->rope_sin_cache;
+
+    int ok = (qwn_cuda_fill_upload(&d->model, d->embed_weight, 1, &mdesc.embed) == 0);
+    if (ok && !mdesc.lm_head_tied)
+        ok = (qwn_cuda_fill_upload(&d->model, d->lm_head_weight, 0, &mdesc.lm_head) == 0);
+    else if (ok)
+        mdesc.lm_head = mdesc.embed;
+
+    for (int l = 0; l < c->layers && ok; l++) {
+        const QwnLayerTensors *lt = &d->layer_cache[l];
+        QwnCudaResidentLayerDesc *ld = &ldescs[l];
+        qwn_cuda_abi_header_init(&ld->header, (uint32_t)sizeof(*ld));
+        ld->is_ssm = (uint32_t)lt->is_ssm;
+        ld->q_out = (uint32_t)lt->q_out;
+        ld->q_proj_out = (uint32_t)(lt->q_proj_out ? lt->q_proj_out : lt->q_out);
+        ld->q_gate_out = (uint32_t)lt->q_gate_out;
+        ld->k_out = (uint32_t)lt->k_out;
+        ld->v_out = (uint32_t)lt->v_out;
+        ld->o_in = (uint32_t)((lt->o_proj && lt->o_proj->n_dims == 2) ? lt->o_proj->shape[0] : lt->q_out);
+        ld->ffn_out = (uint32_t)(lt->ffn_out ? lt->ffn_out : c->intermediate);
+        int hd_this = (lt->q_out && c->heads) ? (lt->q_out / c->heads) : c->head_dim;
+        ld->rope_dim = (uint32_t)((c->rope_dim > 0 && c->rope_dim <= hd_this) ? c->rope_dim : hd_this);
+        ld->input_norm_f32 = lt->input_norm_f32 ? lt->input_norm_f32 : (d->norm_weights + (size_t)(2 * l) * D);
+        ld->post_norm_f32 = lt->post_norm_f32 ? lt->post_norm_f32 : (d->norm_weights + (size_t)(2 * l + 1) * D);
+        ld->o_bias_f32 = lt->o_bias_f32;
+        if (qwn_cuda_fill_upload(&d->model, lt->gate_proj, 0, &ld->gate_proj) != 0 ||
+            qwn_cuda_fill_upload(&d->model, lt->up_proj, 0, &ld->up_proj) != 0 ||
+            qwn_cuda_fill_upload(&d->model, lt->down_proj, 0, &ld->down_proj) != 0) {
+            ok = 0; break;
+        }
+        if (lt->is_ssm) {
+            if (!lt->ssm_a_f32 || !lt->ssm_dt_f32 || !lt->ssm_norm_f32 || !lt->ssm_conv_f32 ||
+                qwn_cuda_fill_upload(&d->model, lt->ssm_qkv, 0, &ld->ssm_qkv) != 0 ||
+                qwn_cuda_fill_upload(&d->model, lt->ssm_gate, 0, &ld->ssm_gate) != 0 ||
+                qwn_cuda_fill_upload(&d->model, lt->ssm_alpha, 0, &ld->ssm_alpha) != 0 ||
+                qwn_cuda_fill_upload(&d->model, lt->ssm_beta, 0, &ld->ssm_beta) != 0 ||
+                qwn_cuda_fill_upload(&d->model, lt->ssm_out, 0, &ld->ssm_out) != 0) {
+                ok = 0; break;
+            }
+            ld->ssm_a_f32 = lt->ssm_a_f32;
+            ld->ssm_dt_f32 = lt->ssm_dt_f32;
+            ld->ssm_norm_f32 = lt->ssm_norm_f32;
+            ld->ssm_conv_f32 = lt->ssm_conv_f32;
+        } else {
+            if (!lt->q_proj || !lt->k_proj || !lt->v_proj || !lt->o_proj ||
+                qwn_cuda_fill_upload(&d->model, lt->q_proj, 0, &ld->q_proj) != 0 ||
+                qwn_cuda_fill_upload(&d->model, lt->k_proj, 0, &ld->k_proj) != 0 ||
+                qwn_cuda_fill_upload(&d->model, lt->v_proj, 0, &ld->v_proj) != 0 ||
+                qwn_cuda_fill_upload(&d->model, lt->o_proj, 0, &ld->o_proj) != 0) {
+                ok = 0; break;
+            }
+            if ((lt->o_proj && lt->o_proj->shape[0] != (uint64_t)lt->q_out) ||
+                (lt->q_bias && !lt->q_bias_f32) || (lt->k_bias && !lt->k_bias_f32) ||
+                (lt->v_bias && !lt->v_bias_f32) || (lt->o_bias && !lt->o_bias_f32) ||
+                (lt->q_norm && !lt->q_norm_f32) || (lt->k_norm && !lt->k_norm_f32)) {
+                ok = 0; break;
+            }
+            ld->q_norm_f32 = lt->q_norm_f32;
+            ld->k_norm_f32 = lt->k_norm_f32;
+            ld->q_bias_f32 = lt->q_bias_f32;
+            ld->k_bias_f32 = lt->k_bias_f32;
+            ld->v_bias_f32 = lt->v_bias_f32;
+        }
+    }
+
+    if (ok) {
+        qwn_cuda_abi_header_init(&d->qwn_cuda.resident.header,
+                                 (uint32_t)sizeof(d->qwn_cuda.resident));
+        if (d->qwn_cuda.resident_create(&d->qwn_cuda.context, &mdesc,
+                                        &d->qwn_cuda.resident) == QWN_CUDA_STATUS_OK) {
+            d->qwn_cuda.resident_active = 1;
+            QwnCudaTelemetry telemetry;
+            memset(&telemetry, 0, sizeof(telemetry));
+            qwn_cuda_abi_header_init(&telemetry.header, (uint32_t)sizeof(telemetry));
+            if (d->qwn_cuda.get_telemetry(&d->qwn_cuda.context, &telemetry) == QWN_CUDA_STATUS_OK)
+                qwn_cuda_sync_telemetry(d, &telemetry);
+        }
+    }
+    free(ldescs);
 }
 
 static int qwn_cuda_load(QwnDecoder *d, int gpu_id, int required) {
@@ -345,9 +584,21 @@ static int qwn_cuda_load(QwnDecoder *d, int gpu_id, int required) {
     d->qwn_cuda.kv_cache_reset = (QwnCudaKvResetFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_kv_cache_reset");
     d->qwn_cuda.gemv_hypervsq2 = (QwnCudaGemvFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_hypervsq2_gemv");
     d->qwn_cuda.gemm_hypervsq2 = (QwnCudaGemmFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_hypervsq2_gemm");
+    /* Q8_0/Q4_0 GEMV entry points are optional so an older DLL still serves
+     * HyperVSQ-2 models; the explicit-CUDA gate below rejects a Q8_0/Q4_0
+     * model when the loaded DLL does not advertise and export them. */
+    d->qwn_cuda.gemv_q8_0 = (QwnCudaGemvFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_q8_0_gemv");
+    d->qwn_cuda.gemv_q4_0 = (QwnCudaGemvFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_q4_0_gemv");
+    d->qwn_cuda.gemv_f32 = (QwnCudaGemvFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_f32_gemv");
     d->qwn_cuda.synchronize = (QwnCudaSynchronizeFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_synchronize");
     d->qwn_cuda.get_telemetry = (QwnCudaTelemetryFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_get_telemetry");
     d->qwn_cuda.last_error = (QwnCudaLastErrorFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_last_error");
+    d->qwn_cuda.resident_create = (QwnCudaResidentCreateFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_resident_create");
+    d->qwn_cuda.resident_destroy = (QwnCudaResidentDestroyFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_resident_destroy");
+    d->qwn_cuda.resident_reset = (QwnCudaResidentResetFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_resident_reset");
+    d->qwn_cuda.resident_prefill = (QwnCudaResidentPrefillFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_resident_prefill");
+    d->qwn_cuda.resident_forward = (QwnCudaResidentForwardFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_resident_forward");
+    d->qwn_cuda.resident_forward_greedy = (QwnCudaResidentForwardGreedyFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_resident_forward_greedy");
     if (!d->qwn_cuda.query || !d->qwn_cuda.get_capabilities ||
         !d->qwn_cuda.enumerate_devices || !d->qwn_cuda.context_create ||
         !d->qwn_cuda.context_destroy || !d->qwn_cuda.upload_tensor ||
@@ -535,6 +786,9 @@ static int load_config(QwnDecoder *d) {
                 c->eos_id=cfg_int(root,"eos_token_id",c->eos_id);
                 c->rms_eps=cfg_float(root,"rms_norm_eps",c->rms_eps);
                 c->rope_theta=cfg_float(root,"rope_theta",c->rope_theta);
+                if (c->rope_theta == 10000.0f && (c->vocab > 100000 || c->max_ctx > 32768)) {
+                    c->rope_theta = 10000000.0f; /* Qwen 2/3/4/Flash-Next standard base theta */
+                }
                 c->tie_embeddings=cfg_int(root,"tie_word_embeddings",0);
                 c->is_qwen35=cfg_int(root,"is_qwen35",0);
                 c->total_layers=cfg_int(root,"total_layers",c->layers);
@@ -548,6 +802,7 @@ static int load_config(QwnDecoder *d) {
                 c->ssm_groups=cfg_int(root,"ssm_groups",0);
                 c->ssm_dt_rank=cfg_int(root,"ssm_dt_rank",0);
                 c->ssm_conv_kernel=cfg_int(root,"ssm_conv_kernel",0);
+                c->rope_dim=cfg_int(root,"rope_dim",0);
             }
             free(json);
         }
@@ -555,9 +810,18 @@ static int load_config(QwnDecoder *d) {
     if (c->q_head_dim <= 0) c->q_head_dim = c->head_dim;
     if (c->k_head_dim <= 0) c->k_head_dim = c->head_dim;
     if (c->v_head_dim <= 0) c->v_head_dim = c->k_head_dim;
+    if (c->rope_dim <= 0 || c->rope_dim > c->head_dim) c->rope_dim = c->head_dim;
     return c->hidden>0&&c->intermediate>0&&c->layers>0&&c->heads>0&&
            c->kv_heads>0&&c->head_dim>0&&c->q_head_dim>0&&
            c->k_head_dim>0&&c->v_head_dim>0&&c->vocab>0 ? 0:-1;
+}
+
+static void qwn_register_stop_token(QwnConfig *c, int id) {
+    if (!c || id < 0 || id == c->eos_id) return;
+    for (int i = 0; i < c->n_stop_ids; i++) {
+        if (c->stop_ids[i] == id) return;
+    }
+    if (c->n_stop_ids < 16) c->stop_ids[c->n_stop_ids++] = id;
 }
 
 static int load_tokenizer(QwnDecoder *d) {
@@ -566,6 +830,23 @@ static int load_tokenizer(QwnDecoder *d) {
     char *json=(char*)malloc((size_t)t->numel+1); if(!json)return -1;
     memcpy(json,qwn_data(&d->model,t),(size_t)t->numel);json[t->numel]=0;
     tok_load_memory(&d->tokenizer,json);
+    d->cfg.n_stop_ids = 0;
+    static const char *const stop_strs[] = {
+        "<|im_end|>", "<|im_start|>", "<|endoftext|>", "<|end_of_text|>",
+        "<|eot_id|>", "<|user|>", "<|assistant|>", "<|system|>",
+        "<|observation|>", "<|start_of_role|>", "<|end_of_role|>",
+        "</sop>", "<|student|>", NULL
+    };
+    for (int id = 0; id < d->tokenizer.n_ids; id++) {
+        const char *s = d->tokenizer.id2str[id];
+        if (!s || s[0] != '<') continue;
+        for (int k = 0; stop_strs[k]; k++) {
+            if (strcmp(s, stop_strs[k]) == 0) {
+                qwn_register_stop_token(&d->cfg, id);
+                break;
+            }
+        }
+    }
     return 0;
 }
 
@@ -590,6 +871,67 @@ static const QwnTensorDesc *layer_tensor(const QwnDecoder *d,int layer,const cha
     snprintf(name,sizeof(name),"blk.%d.%s",layer,suffix);
     t = qwn_find(&d->model,name);
     if(t) return t;
+    /* GGUF naming aliases */
+    if(strstr(suffix, "self_attn.gdn_qkv.weight")) {
+        snprintf(name,sizeof(name),"blk.%d.attn_qkv.weight",layer);
+        t = qwn_find(&d->model,name); if(t) return t;
+    }
+    if(strstr(suffix, "self_attn.gdn_gate.weight")) {
+        snprintf(name,sizeof(name),"blk.%d.attn_gate.weight",layer);
+        t = qwn_find(&d->model,name); if(t) return t;
+    }
+    if(strstr(suffix, "self_attn.gdn_alpha.weight")) {
+        snprintf(name,sizeof(name),"blk.%d.ssm_alpha.weight",layer);
+        t = qwn_find(&d->model,name); if(t) return t;
+    }
+    if(strstr(suffix, "self_attn.gdn_beta.weight")) {
+        snprintf(name,sizeof(name),"blk.%d.ssm_beta.weight",layer);
+        t = qwn_find(&d->model,name); if(t) return t;
+    }
+    if(strstr(suffix, "self_attn.gdn_a")) {
+        snprintf(name,sizeof(name),"blk.%d.ssm_a",layer);
+        t = qwn_find(&d->model,name); if(t) return t;
+    }
+    if(strstr(suffix, "self_attn.gdn_dt.bias")) {
+        snprintf(name,sizeof(name),"blk.%d.ssm_dt.bias",layer);
+        t = qwn_find(&d->model,name); if(t) return t;
+    }
+    if(strstr(suffix, "self_attn.gdn_conv1d.weight")) {
+        snprintf(name,sizeof(name),"blk.%d.ssm_conv1d.weight",layer);
+        t = qwn_find(&d->model,name); if(t) return t;
+    }
+    if(strstr(suffix, "self_attn.gdn_norm.weight")) {
+        snprintf(name,sizeof(name),"blk.%d.ssm_norm.weight",layer);
+        t = qwn_find(&d->model,name); if(t) return t;
+    }
+    if(strstr(suffix, "self_attn.gdn_out.weight")) {
+        snprintf(name,sizeof(name),"blk.%d.ssm_out.weight",layer);
+        t = qwn_find(&d->model,name); if(t) return t;
+    }
+    if(strstr(suffix, "self_attn.q_proj.weight")) {
+        snprintf(name,sizeof(name),"blk.%d.attn_q.weight",layer);
+        t = qwn_find(&d->model,name); if(t) return t;
+    }
+    if(strstr(suffix, "self_attn.k_proj.weight")) {
+        snprintf(name,sizeof(name),"blk.%d.attn_k.weight",layer);
+        t = qwn_find(&d->model,name); if(t) return t;
+    }
+    if(strstr(suffix, "self_attn.v_proj.weight")) {
+        snprintf(name,sizeof(name),"blk.%d.attn_v.weight",layer);
+        t = qwn_find(&d->model,name); if(t) return t;
+    }
+    if(strstr(suffix, "self_attn.o_proj.weight")) {
+        snprintf(name,sizeof(name),"blk.%d.attn_output.weight",layer);
+        t = qwn_find(&d->model,name); if(t) return t;
+    }
+    if(strstr(suffix, "self_attn.q_norm.weight")) {
+        snprintf(name,sizeof(name),"blk.%d.attn_q_norm.weight",layer);
+        t = qwn_find(&d->model,name); if(t) return t;
+    }
+    if(strstr(suffix, "self_attn.k_norm.weight")) {
+        snprintf(name,sizeof(name),"blk.%d.attn_k_norm.weight",layer);
+        t = qwn_find(&d->model,name); if(t) return t;
+    }
     if(strstr(suffix, "post_attention_layernorm.weight")) {
         snprintf(name,sizeof(name),"blk.%d.post_attention_norm.weight",layer);
         t = qwn_find(&d->model,name);
@@ -698,8 +1040,16 @@ static void head_rmsnorm(float *x,int heads,int dim,const float *w,float eps){
     }
 }
 
-static void rope(const QwnDecoder *d, float *v, int heads, int dim, int pos, float theta) {
-    int half = dim / 2;
+/* Rotary embedding over the first ``rotary_dim`` lanes of each head.
+ * ``stride`` is the full head width; partial-rotary models (Qwen3.5 uses
+ * rotary_dim=head_dim*partial_rotary_factor) leave the remaining lanes
+ * untouched instead of rotating the whole head. */
+static void rope(const QwnDecoder *d, float *v, int heads, int stride,
+                 int rotary_dim, int pos, float theta) {
+    if (rotary_dim <= 0 || rotary_dim > stride) rotary_dim = stride;
+    if (rotary_dim & 1) rotary_dim--;
+    int half = rotary_dim / 2;
+    if (half <= 0) return;
     /* Use precomputed table if available */
     if (d->rope_cos_cache && pos < d->rope_cache_ctx && half <= d->rope_cache_half) {
         const float *ct = d->rope_cos_cache + (size_t)pos * d->rope_cache_half;
@@ -708,7 +1058,7 @@ static void rope(const QwnDecoder *d, float *v, int heads, int dim, int pos, flo
         #pragma omp parallel for schedule(static) if(heads > 1)
 #endif
         for (int h = 0; h < heads; h++) {
-            float *row = v + h * dim;
+            float *row = v + (size_t)h * stride;
 #if defined(__AVX2__)
             int i = 0;
             for (; i <= half - 8; i += 8) {
@@ -736,10 +1086,11 @@ static void rope(const QwnDecoder *d, float *v, int heads, int dim, int pos, flo
     }
     /* Fallback for uncached positions */
     for (int h = 0; h < heads; h++) for (int i = 0; i < half; i++) {
-        float angle = (float)pos * powf(theta, -2.0f * i / dim);
+        float angle = (float)pos * powf(theta, -2.0f * i / (float)rotary_dim);
         float c = cosf(angle), s = sinf(angle);
-        float a = v[h * dim + i], b = v[h * dim + i + half];
-        v[h * dim + i] = a * c - b * s; v[h * dim + i + half] = a * s + b * c;
+        float *row = v + (size_t)h * stride;
+        float a = row[i], b = row[i + half];
+        row[i] = a * c - b * s; row[i + half] = a * s + b * c;
     }
 }
 
@@ -788,6 +1139,111 @@ static int logical_tensor_category(const QwnDecoder *d, const QwnTensorDesc *w) 
     return QWN_LOGICAL_OTHER;
 }
 
+/* Batched Q8_0 projection on the resident CUDA tensor.  The CUDA ABI's
+ * q8_0_gemv_f32 kernel already has a batch grid dimension; the per-token
+ * matmul path only ever passes batch=1.  This helper reuses the exact same
+ * kernel and arithmetic, uploading the whole fp32 activation tile once and
+ * downloading one row-major output tile, instead of one host round trip per
+ * token.  Returns 0 on success, 1 when the caller should use its CPU/fallback
+ * path, and -1 for a hard error in explicit-CUDA mode. */
+static int cuda_matmul_q8_batch(QwnDecoder *d, const QwnTensorDesc *w,
+                                const float *x, int batch, int in, int out,
+                                float *y) {
+    if (!d || !w || !x || !y || batch <= 1 ||
+        !d->qwn_cuda.available || w->dtype != QWN_DT_Q8_0 ||
+        !d->qwn_cuda.gemv_q8_0)
+        return 1;
+    uint32_t slot = d->qwn_cuda.weight_count;
+    for (uint32_t i = 0; i < d->qwn_cuda.weight_count; i++) {
+        if (d->qwn_cuda.weights[i].desc == w) { slot = i; break; }
+    }
+    if (slot == d->qwn_cuda.weight_count &&
+        slot < QWN_CUDA_MAX_RESIDENT_TENSORS) {
+        QwnCudaTensorUpload upload;
+        memset(&upload, 0, sizeof(upload));
+        qwn_cuda_abi_header_init(&upload.header, (uint32_t)sizeof(upload));
+        upload.host_data = qwn_data(&d->model, w);
+        upload.data_bytes = w->byte_size;
+        upload.dtype = QWN_CUDA_TENSOR_Q8_0_34;
+        upload.rows = (uint32_t)out;
+        upload.cols = (uint32_t)in;
+        upload.block_bytes = 34;
+        QwnCudaTensorHandle tensor;
+        memset(&tensor, 0, sizeof(tensor));
+        qwn_cuda_abi_header_init(&tensor.header, (uint32_t)sizeof(tensor));
+        if (d->qwn_cuda.upload_tensor(&d->qwn_cuda.context, &upload, &tensor) ==
+            QWN_CUDA_STATUS_OK) {
+            d->qwn_cuda.weights[slot].desc = w;
+            d->qwn_cuda.weights[slot].tensor = tensor;
+            d->qwn_cuda.weight_count++;
+        }
+    }
+    if (slot >= d->qwn_cuda.weight_count) {
+        if (d->runtime_config.backend == QWN_RUNTIME_BACKEND_CUDA) {
+            fprintf(stderr, "[ERROR] CUDA batched projection could not upload %s tensor.\n",
+                    qwn_dtype_name(w->dtype));
+            return -1;
+        }
+        return 1;
+    }
+    QwnCudaGemmRequest request;
+    memset(&request, 0, sizeof(request));
+    qwn_cuda_abi_header_init(&request.header, (uint32_t)sizeof(request));
+    request.tensor = d->qwn_cuda.weights[slot].tensor;
+    request.input_q8 = (const int8_t *)x;
+    request.input_scale = 1.0f;
+    request.output = y;
+    request.batch = (uint32_t)batch;
+    request.rows = (uint32_t)out;
+    request.cols = (uint32_t)in;
+    request.input_stride = (uint32_t)in;
+    request.output_stride = (uint32_t)out;
+    request.input_mode = QWN_CUDA_INPUT_F32;
+    QwnCudaTelemetry telemetry;
+    memset(&telemetry, 0, sizeof(telemetry));
+    qwn_cuda_abi_header_init(&telemetry.header, (uint32_t)sizeof(telemetry));
+    int cuda_result = d->qwn_cuda.gemv_q8_0(
+        &d->qwn_cuda.context, &request, &telemetry);
+    if (cuda_result == QWN_CUDA_STATUS_OK && telemetry.gpu_matmul_count > 0) {
+        d->runtime_metrics.cuda_matmul_count = telemetry.gpu_matmul_count;
+        d->runtime_metrics.cuda_upload_bytes = telemetry.gpu_upload_bytes;
+        d->runtime_metrics.cuda_resident_bytes =
+            (size_t)telemetry.gpu_resident_bytes;
+        d->runtime_metrics.cuda_device = telemetry.device_id;
+        d->runtime_metrics.gpu_kernel_launch_count =
+            telemetry.gpu_kernel_launch_count;
+        d->runtime_metrics.gpu_projection_count =
+            telemetry.gpu_projection_count;
+        d->runtime_metrics.gpu_upload_count = telemetry.gpu_upload_count;
+        d->runtime_metrics.unsupported_projection_count =
+            telemetry.unsupported_projection_count;
+        d->runtime_metrics.gpu_kernel_ms = telemetry.gpu_kernel_ms;
+        d->runtime_metrics.gpu_transfer_ms = telemetry.gpu_transfer_ms;
+        d->runtime_metrics.gpu_sync_ms = telemetry.gpu_sync_ms;
+        snprintf(d->runtime_metrics.cuda_kernel_type,
+                 sizeof(d->runtime_metrics.cuda_kernel_type), "%s",
+                 telemetry.kernel_type);
+        snprintf(d->runtime_metrics.backend,
+                 sizeof(d->runtime_metrics.backend), "cuda");
+        snprintf(d->runtime_metrics.kernel,
+                 sizeof(d->runtime_metrics.kernel), "%s",
+                 telemetry.kernel_type);
+        return 0;
+    }
+    char cuda_detail[256] = {0};
+    if (d->qwn_cuda.last_error)
+        d->qwn_cuda.last_error(cuda_detail, (uint32_t)sizeof(cuda_detail));
+    if (d->runtime_config.backend == QWN_RUNTIME_BACKEND_CUDA) {
+        fprintf(stderr, "[ERROR] CUDA batched projection failed (%s).\n",
+                cuda_detail[0] ? cuda_detail : "no GPU matmul reported");
+        return -1;
+    }
+    fprintf(stderr, "[WARN] qwn CUDA batched projection failed; auto backend returns to CPU.\n");
+    qwn_cuda_unload(d);
+    d->runtime_metrics.cpu_fallback_count++;
+    return 1;
+}
+
 static int matmul(QwnDecoder *d,const QwnTensorDesc *w,const float *x,
                   int in,int out,float *y){
     if (!d || !w) return -1;
@@ -795,7 +1251,39 @@ static int matmul(QwnDecoder *d,const QwnTensorDesc *w,const float *x,
                                      w->byte_size, d->position > 0);
     if (d->qwn_cuda.available && w) {
         int cuda_result = QWN_CUDA_STATUS_UNSUPPORTED;
-        if (w->dtype == QWN_DT_HYPER_VSQ2 && d->qwn_cuda.gemv_hypervsq2) {
+        QwnCudaGemvFn cuda_gemv = NULL;
+        uint32_t cuda_dtype = 0;
+        uint32_t cuda_block_bytes = 0;
+        uint32_t cuda_input_mode = QWN_CUDA_INPUT_Q8;
+        if (w->dtype == QWN_DT_HYPER_VSQ2) {
+            cuda_gemv = d->qwn_cuda.gemv_hypervsq2;
+            cuda_dtype = QWN_CUDA_TENSOR_HYPERVSQ2_74;
+            cuda_block_bytes = QWN_CUDA_HYPERVSQ2_BLOCK_BYTES;
+            cuda_input_mode = QWN_CUDA_INPUT_Q8;
+        } else if (w->dtype == QWN_DT_Q8_0) {
+            cuda_gemv = d->qwn_cuda.gemv_q8_0;
+            cuda_dtype = QWN_CUDA_TENSOR_Q8_0_34;
+            cuda_block_bytes = 34;
+            cuda_input_mode = QWN_CUDA_INPUT_F32;
+        } else if (w->dtype == QWN_DT_Q4_0) {
+            cuda_gemv = d->qwn_cuda.gemv_q4_0;
+            cuda_dtype = QWN_CUDA_TENSOR_Q4_0_18;
+            cuda_block_bytes = 18;
+            cuda_input_mode = QWN_CUDA_INPUT_Q8;
+        } else if (w->dtype == QWN_DT_F32) {
+            cuda_gemv = d->qwn_cuda.gemv_f32;
+            cuda_dtype = QWN_CUDA_TENSOR_F32_4;
+            cuda_block_bytes = 4;
+            cuda_input_mode = QWN_CUDA_INPUT_F32;
+            if (!cuda_gemv &&
+                d->runtime_config.backend == QWN_RUNTIME_BACKEND_CUDA) {
+                fprintf(stderr, "[ERROR] CUDA backend requested but the loaded "
+                                "qwn_cuda.dll has no fp32 GEMV kernel for an "
+                                "fp32 projection.\n");
+                return -1;
+            }
+        }
+        if (cuda_gemv) {
             uint32_t slot = d->qwn_cuda.weight_count;
             for (uint32_t i = 0; i < d->qwn_cuda.weight_count; i++) {
                 if (d->qwn_cuda.weights[i].desc == w) {
@@ -809,10 +1297,10 @@ static int matmul(QwnDecoder *d,const QwnTensorDesc *w,const float *x,
                 qwn_cuda_abi_header_init(&upload.header, (uint32_t)sizeof(upload));
                 upload.host_data = qwn_data(&d->model, w);
                 upload.data_bytes = w->byte_size;
-                upload.dtype = QWN_CUDA_TENSOR_HYPERVSQ2_74;
+                upload.dtype = cuda_dtype;
                 upload.rows = (uint32_t)out;
                 upload.cols = (uint32_t)in;
-                upload.block_bytes = QWN_CUDA_HYPERVSQ2_BLOCK_BYTES;
+                upload.block_bytes = cuda_block_bytes;
                 QwnCudaTensorHandle tensor;
                 memset(&tensor, 0, sizeof(tensor));
                 qwn_cuda_abi_header_init(&tensor.header, (uint32_t)sizeof(tensor));
@@ -826,7 +1314,16 @@ static int matmul(QwnDecoder *d,const QwnTensorDesc *w,const float *x,
             if (slot < d->qwn_cuda.weight_count) {
                 const int8_t *q8 = NULL;
                 float x_scale = 1.0f;
-                if (qwn_prepare_cuda_activation(x, in, &d->scratch, &q8, &x_scale) == 0) {
+                int input_ready = 0;
+                if (cuda_input_mode == QWN_CUDA_INPUT_F32) {
+                    /* Q8_0 keeps fp32 activations, matching the CPU kernel. */
+                    q8 = (const int8_t *)x;
+                    input_ready = 1;
+                } else if (qwn_prepare_cuda_activation(x, in, &d->scratch, &q8,
+                                                       &x_scale) == 0) {
+                    input_ready = 1;
+                }
+                if (input_ready) {
                     QwnCudaGemmRequest request;
                     memset(&request, 0, sizeof(request));
                     qwn_cuda_abi_header_init(&request.header, (uint32_t)sizeof(request));
@@ -839,11 +1336,11 @@ static int matmul(QwnDecoder *d,const QwnTensorDesc *w,const float *x,
                     request.cols = (uint32_t)in;
                     request.input_stride = (uint32_t)in;
                     request.output_stride = (uint32_t)out;
-                    request.input_mode = QWN_CUDA_INPUT_Q8;
+                    request.input_mode = cuda_input_mode;
                     QwnCudaTelemetry telemetry;
                     memset(&telemetry, 0, sizeof(telemetry));
                     qwn_cuda_abi_header_init(&telemetry.header, (uint32_t)sizeof(telemetry));
-                    cuda_result = d->qwn_cuda.gemv_hypervsq2(
+                    cuda_result = cuda_gemv(
                         &d->qwn_cuda.context, &request, &telemetry);
                     if (cuda_result == QWN_CUDA_STATUS_OK &&
                         telemetry.gpu_matmul_count > 0) {
@@ -870,20 +1367,30 @@ static int matmul(QwnDecoder *d,const QwnTensorDesc *w,const float *x,
                         snprintf(d->runtime_metrics.kernel,
                                  sizeof(d->runtime_metrics.kernel), "%s",
                                  telemetry.kernel_type);
+                        if (w->dtype == QWN_DT_F32)
+                            d->runtime_metrics.cuda_f32_gemv_count++;
                         return 0;
                     }
                 }
             }
+        }
+        if (cuda_gemv) {
+            char cuda_detail[256] = {0};
+            if (d->qwn_cuda.last_error)
+                d->qwn_cuda.last_error(cuda_detail, (uint32_t)sizeof(cuda_detail));
+            if (d->runtime_config.backend == QWN_RUNTIME_BACKEND_CUDA) {
+                fprintf(stderr, "[ERROR] CUDA projection failed for %s tensor (%s).\n",
+                        qwn_dtype_name(w->dtype),
+                        cuda_detail[0] ? cuda_detail : "no GPU matmul reported");
+                return -1;
+            }
+            fprintf(stderr, "[WARN] qwn CUDA projection failed; auto backend returns to CPU.\n");
+            qwn_cuda_unload(d);
+            d->runtime_metrics.cpu_fallback_count++;
         } else {
             d->runtime_metrics.unsupported_projection_count++;
+            d->runtime_metrics.cpu_fallback_count++;
         }
-        if (d->runtime_config.backend == QWN_RUNTIME_BACKEND_CUDA) {
-            fprintf(stderr, "[ERROR] CUDA projection failed or returned no GPU matmul.\n");
-            return -1;
-        }
-        fprintf(stderr, "[WARN] qwn CUDA projection failed; auto backend returns to CPU.\n");
-        qwn_cuda_unload(d);
-        d->runtime_metrics.cpu_fallback_count++;
     }
 #ifdef COLI_CUDA
     if(d->cuda_enabled && w && w->dtype==QWN_DT_Q4_0){
@@ -935,9 +1442,29 @@ static int matmul(QwnDecoder *d,const QwnTensorDesc *w,const float *x,
     return qwn_matmul_f32(&d->model,w,x,1,in,out,&d->scratch,y);
 }
 
+static void add_bias_f32(const float *b, float *x, int n) {
+    if (!b || !x || n <= 0) return;
+#if defined(__AVX2__)
+    int i = 0;
+    for (; i <= n - 8; i += 8) {
+        _mm256_storeu_ps(x + i, _mm256_add_ps(_mm256_loadu_ps(x + i),
+                                              _mm256_loadu_ps(b + i)));
+    }
+    for (; i < n; i++) x[i] += b[i];
+#else
+    for (int i = 0; i < n; i++) x[i] += b[i];
+#endif
+}
+
 static void add_bias(const QwnDecoder *d,const QwnTensorDesc *b,float *x,int n){
     if(!b)return;float *tmp=d->scratch.row_f32;
-    if(vector_f32(&d->model,b,tmp,n)==0)for(int i=0;i<n;i++)x[i]+=tmp[i];
+    if(vector_f32(&d->model,b,tmp,n)==0)add_bias_f32(tmp,x,n);
+}
+
+static inline void add_bias_cached(const QwnDecoder *d,const float *cached,
+                                   const QwnTensorDesc *b,float *x,int n){
+    if(cached){add_bias_f32(cached,x,n);return;}
+    add_bias(d,b,x,n);
 }
 
 static float qwn_sigmoid(float x) {
@@ -949,18 +1476,11 @@ static float qwn_sigmoid(float x) {
     return e / (1.0f + e);
 }
 
-static int forward_moe(QwnDecoder *d, const QwnLayerTensors *lt, int hidden) {
-    int selected[QWN_MOE_MAX_TOPK];
-    float weights[QWN_MOE_MAX_TOPK];
-    int count = lt->moe_expert_count;
-    int topk = lt->moe_topk;
-    if (!lt->moe_router || count < 1 || count > QWN_MOE_MAX_EXPERTS ||
-        topk < 1 || topk > QWN_MOE_MAX_TOPK) return -1;
-    if (matmul(d, lt->moe_router, d->xb, hidden, count, d->moe_router) != 0) return -1;
-
+static int moe_select_scores(const QwnLayerTensors *lt, const float *scores,
+                             int count, int topk, int *selected, float *weights) {
     for (int k = 0; k < topk; k++) { selected[k] = -1; weights[k] = -INFINITY; }
     for (int expert = 0; expert < count; expert++) {
-        float score = d->moe_router[expert];
+        float score = scores[expert];
         for (int k = 0; k < topk; k++) {
             if (score > weights[k]) {
                 for (int move = topk - 1; move > k; move--) {
@@ -975,24 +1495,66 @@ static int forward_moe(QwnDecoder *d, const QwnLayerTensors *lt, int hidden) {
     if (lt->moe_norm_topk) {
         for (int k = 0; k < topk; k++) { weights[k] = expf(weights[k] - peak); denom += weights[k]; }
     } else {
-        float all_peak = d->moe_router[0];
-        for (int expert = 1; expert < count; expert++) if (d->moe_router[expert] > all_peak) all_peak = d->moe_router[expert];
-        for (int expert = 0; expert < count; expert++) denom += expf(d->moe_router[expert] - all_peak);
+        float all_peak = scores[0];
+        for (int expert = 1; expert < count; expert++) if (scores[expert] > all_peak) all_peak = scores[expert];
+        for (int expert = 0; expert < count; expert++) denom += expf(scores[expert] - all_peak);
         for (int k = 0; k < topk; k++) weights[k] = expf(weights[k] - all_peak);
     }
     if (denom <= 0.0f || !isfinite(denom)) return -1;
     for (int k = 0; k < topk; k++) weights[k] /= denom;
+    return 0;
+}
+
+static int forward_moe(QwnDecoder *d, const QwnLayerTensors *lt, int hidden) {
+    int selected[QWN_MOE_MAX_TOPK];
+    float weights[QWN_MOE_MAX_TOPK];
+    int count = lt->moe_expert_count;
+    int topk = lt->moe_topk;
+    if (!lt->moe_router || count < 1 || count > QWN_MOE_MAX_EXPERTS ||
+        topk < 1 || topk > QWN_MOE_MAX_TOPK) return -1;
+    uint64_t f32_gemv_before = d->runtime_metrics.cuda_f32_gemv_count;
+    if (matmul(d, lt->moe_router, d->xb, hidden, count, d->moe_router) != 0) return -1;
+    if (lt->moe_router->dtype == QWN_DT_F32)
+        d->runtime_metrics.cuda_f32_router_gemv_count +=
+            d->runtime_metrics.cuda_f32_gemv_count - f32_gemv_before;
+    if (moe_select_scores(lt, d->moe_router, count, topk, selected, weights) != 0) return -1;
+#ifdef QWN_MOE_TRACE
+    {
+        int layer = (int)(lt - d->layer_cache);
+        int pos = d->position;
+        float ids[QWN_MOE_MAX_TOPK], ws[QWN_MOE_MAX_TOPK];
+        qwn_debug_dump(d,"moe_router",layer,pos,d->moe_router,count);
+        for (int k = 0; k < topk; k++) { ids[k] = (float)selected[k]; ws[k] = weights[k]; }
+        qwn_debug_dump(d,"moe_topk",layer,pos,ids,topk);
+        qwn_debug_dump(d,"moe_weights",layer,pos,ws,topk);
+        qwn_debug_dump(d,"moe_input",layer,pos,d->moe_input,hidden);
+    }
+#endif
+    /* The down projection writes into d->xb; keep the normalized input intact
+     * so every top-k expert sees the same token, not the previous expert's
+     * output. */
+    memcpy(d->moe_input, d->xb, (size_t)hidden * sizeof(float));
     memset(d->moe_out, 0, (size_t)hidden * sizeof(float));
     for (int k = 0; k < topk; k++) {
         const QwnMoeExpert *expert = &lt->moe_experts[selected[k]];
         int intermediate = (int)expert->gate_proj->shape[1];
-        if (matmul(d, expert->gate_proj, d->xb, hidden, intermediate, d->gate) ||
-            matmul(d, expert->up_proj, d->xb, hidden, intermediate, d->up)) return -1;
+        if (matmul(d, expert->gate_proj, d->moe_input, hidden, intermediate, d->gate) ||
+            matmul(d, expert->up_proj, d->moe_input, hidden, intermediate, d->up)) return -1;
         for (int i = 0; i < intermediate; i++)
             d->hidden[i] = (d->gate[i] / (1.0f + expf(-d->gate[i]))) * d->up[i];
         if (matmul(d, expert->down_proj, d->hidden, intermediate, hidden, d->xb)) return -1;
+#ifdef QWN_MOE_TRACE
+        {
+            char kind[32];
+            snprintf(kind,sizeof(kind),"moe_k%d_expert",k);
+            qwn_debug_dump(d,kind,(int)(lt - d->layer_cache),d->position,d->xb,hidden);
+        }
+#endif
         for (int i = 0; i < hidden; i++) d->moe_out[i] += weights[k] * d->xb[i];
     }
+#ifdef QWN_MOE_TRACE
+    qwn_debug_dump(d,"moe_combine",(int)(lt - d->layer_cache),d->position,d->moe_out,hidden);
+#endif
     vec_add(d->x, d->moe_out, hidden);
     return 0;
 }
@@ -1013,48 +1575,93 @@ static int forward_deltanet(QwnDecoder *d, const QwnLayerTensors *lt) {
     const int groups = d->cfg.ssm_groups;
     const int conv_kernel = d->cfg.ssm_conv_kernel;
     if (!lt || !lt->ssm_qkv || !lt->ssm_gate || !d->ssm_states ||
-        !d->ssm_conv_states || state_dim <= 0 || groups <= 0)
+        !d->ssm_conv_states || state_dim <= 0 || groups <= 0) {
+        fprintf(stderr, "[gdn] guard1 lt=%p qkv=%p gate=%p states=%p conv=%p state=%d groups=%d\n",
+                (void*)lt, (void*)(lt?lt->ssm_qkv:0), (void*)(lt?lt->ssm_gate:0),
+                (void*)d->ssm_states, (void*)d->ssm_conv_states, state_dim, groups);
         return -1;
-    if (matmul(d, lt->ssm_qkv, d->xb, D, inner, d->hidden) != 0)
+    }
+    if (matmul(d, lt->ssm_qkv, d->xb, D, inner, d->hidden) != 0) {
+        fprintf(stderr, "[gdn] matmul qkv fail\n");
         return -1;
+    }
+    qwn_debug_dump(d, "qkv", (int)(lt - d->layer_cache), d->position,
+                   d->hidden, inner);
     /* Qwen3.8 has q/k=16*128 and v/z=48*128.  Their concrete widths are
      * read from the model, not guessed by the recurrence below. */
     const int qk = (inner - groups * state_dim) / 2;
     const int vdim = groups * state_dim;
     if (qk <= 0 || qk * 2 + vdim != inner ||
         lt->ssm_qkv->shape[1] != (uint64_t)inner ||
-        lt->ssm_gate->shape[1] != (uint64_t)vdim)
+        lt->ssm_gate->shape[1] != (uint64_t)vdim) {
+        fprintf(stderr, "[gdn] split fail qk=%d vdim=%d inner=%d qkv_out=%llu gate_out=%llu\n",
+                qk, vdim, inner, (unsigned long long)lt->ssm_qkv->shape[1],
+                (unsigned long long)lt->ssm_gate->shape[1]);
         return -1;
+    }
     if (matmul(d, lt->ssm_gate, d->xb, D, vdim, d->gate) != 0 ||
         matmul(d, lt->ssm_alpha, d->xb, D, groups, d->k) != 0 ||
-        matmul(d, lt->ssm_beta, d->xb, D, groups, d->v) != 0)
+        matmul(d, lt->ssm_beta, d->xb, D, groups, d->v) != 0) {
+        fprintf(stderr, "[gdn] matmul gate/alpha/beta fail\n");
         return -1;
-    if (vector_f32(&d->model, lt->ssm_a, d->q, groups) != 0 ||
-        vector_f32(&d->model, lt->ssm_dt, d->q + groups, groups) != 0 ||
-        vector_f32(&d->model, lt->ssm_norm, d->scratch.row_f32, state_dim) != 0)
+    }
+    const float *a = lt->ssm_a_f32 ? lt->ssm_a_f32 : d->q;
+    const float *dt = lt->ssm_dt_f32 ? lt->ssm_dt_f32 : (d->q + groups);
+    const float *norm_w = lt->ssm_norm_f32 ? lt->ssm_norm_f32 : d->scratch.row_f32;
+    if (!lt->ssm_a_f32 && vector_f32(&d->model, lt->ssm_a, d->q, groups) != 0) {
+        fprintf(stderr, "[gdn] vector a fail\n");
         return -1;
+    }
+    if (!lt->ssm_dt_f32 && vector_f32(&d->model, lt->ssm_dt, d->q + groups, groups) != 0) {
+        fprintf(stderr, "[gdn] vector dt fail\n");
+        return -1;
+    }
+    if (!lt->ssm_norm_f32 && vector_f32(&d->model, lt->ssm_norm, d->scratch.row_f32, state_dim) != 0) {
+        fprintf(stderr, "[gdn] vector norm fail\n");
+        return -1;
+    }
 
     const size_t conv_stride = d->ssm_conv_layer_stride;
     float *conv_state = d->ssm_conv_states +
                         (size_t)(lt - d->layer_cache) * conv_stride;
-    for (int channel = 0; channel < inner; channel++) {
-        float weights[4] = {0, 0, 0, 0};
-        if (conv_kernel > 4 || qwn_row_f32(&d->model, lt->ssm_conv1d,
-                                           channel, weights, conv_kernel) != 0)
-            return -1;
-        float *history = conv_state + (size_t)channel * (conv_kernel - 1);
-        float sum = d->hidden[channel] * weights[conv_kernel - 1];
-        for (int i = 0; i < conv_kernel - 1; i++) sum += history[i] * weights[i];
-        for (int i = 0; i + 1 < conv_kernel - 1; i++) history[i] = history[i + 1];
-        history[conv_kernel - 2] = d->hidden[channel];
-        d->hidden[channel] = sum / (1.0f + expf(-sum));
+    if (conv_kernel > 4) return -1;
+    if (lt->ssm_conv_f32) {
+        const float *conv_base = lt->ssm_conv_f32;
+        for (int channel = 0; channel < inner; channel++) {
+            const float *weights = conv_base + (size_t)channel * conv_kernel;
+            float *history = conv_state + (size_t)channel * (conv_kernel - 1);
+            float sum = d->hidden[channel] * weights[conv_kernel - 1];
+            for (int i = 0; i < conv_kernel - 1; i++) sum += history[i] * weights[i];
+            for (int i = 0; i + 1 < conv_kernel - 1; i++) history[i] = history[i + 1];
+            history[conv_kernel - 2] = d->hidden[channel];
+            d->hidden[channel] = sum / (1.0f + expf(-sum));
+        }
+    } else {
+        for (int channel = 0; channel < inner; channel++) {
+            float weights[4] = {0, 0, 0, 0};
+            if (qwn_row_f32(&d->model, lt->ssm_conv1d,
+                            channel, weights, conv_kernel) != 0)
+                return -1;
+            float *history = conv_state + (size_t)channel * (conv_kernel - 1);
+            float sum = d->hidden[channel] * weights[conv_kernel - 1];
+            for (int i = 0; i < conv_kernel - 1; i++) sum += history[i] * weights[i];
+            for (int i = 0; i + 1 < conv_kernel - 1; i++) history[i] = history[i + 1];
+            history[conv_kernel - 2] = d->hidden[channel];
+            d->hidden[channel] = sum / (1.0f + expf(-sum));
+        }
     }
+    qwn_debug_dump(d, "conv", (int)(lt - d->layer_cache), d->position,
+                   d->hidden, inner);
 
     float *q = d->hidden;
     float *k = d->hidden + qk;
     float *v = d->hidden + 2 * qk;
     const int q_heads = qk / state_dim;
     if (q_heads <= 0 || groups % q_heads != 0) return -1;
+    /* HF expands k/q heads with repeat_interleave, so value head h reads
+     * k/q head h / (num_v_heads / num_k_heads) -- not h % q_heads, which
+     * tiles the heads and scrambles the recurrent state. */
+    const int k_head_repeat = groups / q_heads;
     for (int h = 0; h < q_heads; h++) {
         float *qr = q + h * state_dim;
         float *kr = k + h * state_dim;
@@ -1068,37 +1675,81 @@ static int forward_deltanet(QwnDecoder *d, const QwnLayerTensors *lt) {
     float *out = d->ctx;
     float *state_base = d->ssm_states +
                         (size_t)(lt - d->layer_cache) * d->ssm_state_layer_stride;
-    const float *a = d->q;
-    const float *dt = d->q + groups;
+    if (getenv("QWN_DEBUG_GDN") && (lt - d->layer_cache) == 0 && d->position == 0) {
+        fprintf(stderr, "[gdn] A=%g,%g dt=%g,%g alpha=%g,%g beta=%g,%g\n",
+                a[0], a[1], dt[0], dt[1], d->k[0], d->k[1], d->v[0], d->v[1]);
+    }
+    const float inv_sqrt_dim = 1.0f / sqrtf((float)state_dim);
+#if defined(_OPENMP)
+    #pragma omp parallel for schedule(static) if(groups > 1)
+#endif
     for (int h = 0; h < groups; h++) {
-        const float *qr = q + (h % q_heads) * state_dim;
-        const float *kr = k + (h % q_heads) * state_dim;
+        const int kh = k_head_repeat > 0 ? h / k_head_repeat : (h % q_heads);
+        const float *qr = q + kh * state_dim;
+        const float *kr = k + kh * state_dim;
         const float *vr = v + h * state_dim;
         float *orow = out + h * state_dim;
         float *s = state_base + (size_t)h * state_dim * state_dim;
         float decay_arg = d->k[h] + dt[h];
+        /* Both containers store -A in ssm_a (HF: -exp(A_log), GGUF: -A),
+         * so g = ssm_a * softplus(a + dt_bias) is already negative and
+         * decay = exp(g) shrinks the state. */
         float decay = expf(fmaxf(-60.0f, fminf(20.0f,
                          a[h] * qwn_softplus(decay_arg))));
         float beta = qwn_sigmoid(d->v[h]);
         for (int j = 0; j < state_dim; j++) {
             float *row = s + (size_t)j * state_dim;
             float dot = 0.0f;
-            for (int i = 0; i < state_dim; i++) { row[i] *= decay; dot += row[i] * kr[i]; }
-            float delta = (vr[j] - dot) * beta;
-            for (int i = 0; i < state_dim; i++) row[i] += delta * kr[i];
             float qdot = 0.0f;
-            for (int i = 0; i < state_dim; i++) qdot += row[i] * qr[i];
-            orow[j] = qdot * (1.0f / sqrtf((float)state_dim));
+#if defined(__AVX2__)
+            if ((state_dim & 7) == 0) {
+                const __m256 vdecay = _mm256_set1_ps(decay);
+                __m256 vdot = _mm256_setzero_ps();
+                for (int i = 0; i < state_dim; i += 8) {
+                    __m256 r = _mm256_mul_ps(_mm256_loadu_ps(row + i), vdecay);
+                    _mm256_storeu_ps(row + i, r);
+                    vdot = _mm256_fmadd_ps(r, _mm256_loadu_ps(kr + i), vdot);
+                }
+                __m128 d128 = _mm_add_ps(_mm256_castps256_ps128(vdot), _mm256_extractf128_ps(vdot, 1));
+                d128 = _mm_add_ps(d128, _mm_movehl_ps(d128, d128));
+                d128 = _mm_add_ss(d128, _mm_shuffle_ps(d128, d128, 1));
+                dot = _mm_cvtss_f32(d128);
+                const __m256 vdelta = _mm256_set1_ps((vr[j] - dot) * beta);
+                __m256 vqdot = _mm256_setzero_ps();
+                for (int i = 0; i < state_dim; i += 8) {
+                    __m256 r = _mm256_fmadd_ps(vdelta, _mm256_loadu_ps(kr + i), _mm256_loadu_ps(row + i));
+                    _mm256_storeu_ps(row + i, r);
+                    vqdot = _mm256_fmadd_ps(r, _mm256_loadu_ps(qr + i), vqdot);
+                }
+                __m128 q128 = _mm_add_ps(_mm256_castps256_ps128(vqdot), _mm256_extractf128_ps(vqdot, 1));
+                q128 = _mm_add_ps(q128, _mm_movehl_ps(q128, q128));
+                q128 = _mm_add_ss(q128, _mm_shuffle_ps(q128, q128, 1));
+                qdot = _mm_cvtss_f32(q128);
+            } else
+#endif
+            {
+                for (int i = 0; i < state_dim; i++) { row[i] *= decay; dot += row[i] * kr[i]; }
+                float delta = (vr[j] - dot) * beta;
+                for (int i = 0; i < state_dim; i++) row[i] += delta * kr[i];
+                for (int i = 0; i < state_dim; i++) qdot += row[i] * qr[i];
+            }
+            orow[j] = qdot * inv_sqrt_dim;
         }
     }
-    head_rmsnorm(out, groups, state_dim, d->scratch.row_f32, d->cfg.rms_eps);
+    qwn_debug_dump(d, "gdnraw", (int)(lt - d->layer_cache), d->position,
+                   out, vdim);
+    head_rmsnorm(out, groups, state_dim, norm_w, d->cfg.rms_eps);
     for (int i = 0; i < vdim; i++) {
         float z = d->gate[i];
         out[i] *= z / (1.0f + expf(-z));
     }
+    qwn_debug_dump(d, "gdnout", (int)(lt - d->layer_cache), d->position,
+                   out, vdim);
     if (matmul(d, lt->ssm_out, out, vdim, D, d->xb) != 0) return -1;
-    add_bias(d, lt->o_bias, d->xb, D);
+    add_bias_cached(d, lt->o_bias_f32, lt->o_bias, d->xb, D);
     vec_add(d->x, d->xb, D);
+    qwn_debug_dump(d, "mixer", (int)(lt - d->layer_cache), d->position,
+                   d->x, D);
     return 0;
 }
 
@@ -1214,6 +1865,11 @@ static int build_layer_cache(QwnDecoder *d) {
         } else if (d->cfg.kv_heads && d->cfg.v_head_dim) {
             lt->v_out = d->cfg.kv_heads * d->cfg.v_head_dim;
         }
+        if (getenv("QWN_DEBUG_ATTN") && l == 3) {
+            fprintf(stderr, "[dbg] build l3 q_proj_out=%d q_out=%d q_gate=%d heads=%d qhd=%d is35=%d\n",
+                    lt->q_proj_out, lt->q_out, lt->q_gate_out,
+                    d->cfg.heads, d->cfg.q_head_dim, d->cfg.is_qwen35);
+        }
         if (lt->q_out && d->cfg.heads) lt->q_head_dim = lt->q_out / d->cfg.heads;
         if (lt->k_out && d->cfg.kv_heads) lt->k_head_dim = lt->k_out / d->cfg.kv_heads;
         if (lt->v_out && d->cfg.kv_heads) lt->v_head_dim = lt->v_out / d->cfg.kv_heads;
@@ -1239,8 +1895,17 @@ static int build_layer_cache(QwnDecoder *d) {
          * FFN-only compatibility path. */
         if (lt->ssm_qkv && lt->ssm_gate && lt->ssm_alpha && lt->ssm_beta &&
             lt->ssm_a && lt->ssm_dt && lt->ssm_conv1d && lt->ssm_norm &&
-            lt->ssm_out)
+            lt->ssm_out) {
             lt->is_ssm = 1;
+            d->cfg.is_qwen35 = 1;
+            if (d->cfg.ssm_inner <= 0) {
+                d->cfg.ssm_inner = (int)lt->ssm_qkv->shape[1];
+                d->cfg.ssm_state = (int)lt->ssm_norm->shape[0];
+                d->cfg.ssm_groups = (int)lt->ssm_a->shape[0];
+                d->cfg.ssm_conv_kernel = (int)lt->ssm_conv1d->shape[0];
+                d->cfg.ssm_dt_rank = d->cfg.ssm_groups;
+            }
+        }
         /* Resolve routed-expert descriptors once. The forward path only
          * walks these pointers; it never formats names or searches tensors. */
         lt->moe_router = layer_tensor(d, l, "mlp.gate.weight");
@@ -1354,6 +2019,790 @@ if (!lt->is_ssm && !lt->is_moe && lt->q_proj && lt->k_proj && lt->v_proj && lt->
     d->final_norm_weight = qwn_find(&d->model, "model.norm.weight");
     if (!d->final_norm_weight) d->final_norm_weight = qwn_find(&d->model, "output_norm.weight");
     if (!d->final_norm_weight) d->final_norm_weight = qwn_find(&d->model, "norm.weight");
+    if (d->final_norm_weight) {
+        d->final_norm_f32 = (float *)alloc64((size_t)d->cfg.hidden * sizeof(float));
+        if (d->final_norm_f32 &&
+            vector_f32(&d->model, d->final_norm_weight, d->final_norm_f32,
+                       d->cfg.hidden) != 0) {
+            free64(d->final_norm_f32);
+            d->final_norm_f32 = NULL;
+        }
+    }
+    for (int l = 0; l < cache_layers; l++) {
+        QwnLayerTensors *lt = &d->layer_cache[l];
+        int D = d->cfg.hidden;
+        int hd = lt->q_head_dim > 0 ? lt->q_head_dim : d->cfg.head_dim;
+        int qpw = lt->q_proj_out ? lt->q_proj_out : lt->q_out;
+        if (lt->input_norm && D > 0) {
+            lt->input_norm_f32 = (float *)alloc64((size_t)D * sizeof(float));
+            if (lt->input_norm_f32 && vector_f32(&d->model, lt->input_norm, lt->input_norm_f32, D) != 0) {
+                free64(lt->input_norm_f32); lt->input_norm_f32 = NULL;
+            }
+        }
+        if (lt->post_norm && D > 0) {
+            lt->post_norm_f32 = (float *)alloc64((size_t)D * sizeof(float));
+            if (lt->post_norm_f32 && vector_f32(&d->model, lt->post_norm, lt->post_norm_f32, D) != 0) {
+                free64(lt->post_norm_f32); lt->post_norm_f32 = NULL;
+            }
+        }
+        if (lt->q_norm && hd > 0) {
+            lt->q_norm_f32 = (float *)alloc64((size_t)hd * sizeof(float));
+            if (lt->q_norm_f32 && vector_f32(&d->model, lt->q_norm, lt->q_norm_f32, hd) != 0) {
+                free64(lt->q_norm_f32); lt->q_norm_f32 = NULL;
+            }
+        }
+        if (lt->k_norm && hd > 0) {
+            lt->k_norm_f32 = (float *)alloc64((size_t)hd * sizeof(float));
+            if (lt->k_norm_f32 && vector_f32(&d->model, lt->k_norm, lt->k_norm_f32, hd) != 0) {
+                free64(lt->k_norm_f32); lt->k_norm_f32 = NULL;
+            }
+        }
+        if (lt->q_bias && qpw > 0) {
+            lt->q_bias_f32 = (float *)alloc64((size_t)qpw * sizeof(float));
+            if (lt->q_bias_f32 && vector_f32(&d->model, lt->q_bias, lt->q_bias_f32, qpw) != 0) {
+                free64(lt->q_bias_f32); lt->q_bias_f32 = NULL;
+            }
+        }
+        if (lt->k_bias && lt->k_out > 0) {
+            lt->k_bias_f32 = (float *)alloc64((size_t)lt->k_out * sizeof(float));
+            if (lt->k_bias_f32 && vector_f32(&d->model, lt->k_bias, lt->k_bias_f32, lt->k_out) != 0) {
+                free64(lt->k_bias_f32); lt->k_bias_f32 = NULL;
+            }
+        }
+        if (lt->v_bias && lt->v_out > 0) {
+            lt->v_bias_f32 = (float *)alloc64((size_t)lt->v_out * sizeof(float));
+            if (lt->v_bias_f32 && vector_f32(&d->model, lt->v_bias, lt->v_bias_f32, lt->v_out) != 0) {
+                free64(lt->v_bias_f32); lt->v_bias_f32 = NULL;
+            }
+        }
+        if (lt->o_bias && D > 0) {
+            lt->o_bias_f32 = (float *)alloc64((size_t)D * sizeof(float));
+            if (lt->o_bias_f32 && vector_f32(&d->model, lt->o_bias, lt->o_bias_f32, D) != 0) {
+                free64(lt->o_bias_f32); lt->o_bias_f32 = NULL;
+            }
+        }
+        if (lt->is_ssm) {
+            int g = d->cfg.ssm_groups, sd = d->cfg.ssm_state;
+            int inner = d->cfg.ssm_inner, ck = d->cfg.ssm_conv_kernel;
+            if (lt->ssm_a && g > 0) {
+                lt->ssm_a_f32 = (float *)alloc64((size_t)g * sizeof(float));
+                if (lt->ssm_a_f32 && vector_f32(&d->model, lt->ssm_a, lt->ssm_a_f32, g) != 0) {
+                    free64(lt->ssm_a_f32); lt->ssm_a_f32 = NULL;
+                }
+            }
+            if (lt->ssm_dt && g > 0) {
+                lt->ssm_dt_f32 = (float *)alloc64((size_t)g * sizeof(float));
+                if (lt->ssm_dt_f32 && vector_f32(&d->model, lt->ssm_dt, lt->ssm_dt_f32, g) != 0) {
+                    free64(lt->ssm_dt_f32); lt->ssm_dt_f32 = NULL;
+                }
+            }
+            if (lt->ssm_norm && sd > 0) {
+                lt->ssm_norm_f32 = (float *)alloc64((size_t)sd * sizeof(float));
+                if (lt->ssm_norm_f32 && vector_f32(&d->model, lt->ssm_norm, lt->ssm_norm_f32, sd) != 0) {
+                    free64(lt->ssm_norm_f32); lt->ssm_norm_f32 = NULL;
+                }
+            }
+            if (lt->ssm_conv1d && inner > 0 && ck > 0 && ck <= 4) {
+                lt->ssm_conv_f32 = (float *)alloc64((size_t)inner * (size_t)ck * sizeof(float));
+                if (lt->ssm_conv_f32) {
+                    for (int ch = 0; ch < inner; ch++) {
+                        if (qwn_row_f32(&d->model, lt->ssm_conv1d, ch,
+                                        lt->ssm_conv_f32 + (size_t)ch * ck, ck) != 0) {
+                            free64(lt->ssm_conv_f32); lt->ssm_conv_f32 = NULL;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static int qwn_is_hex64(const char *s) {
+    if (!s) return 0;
+    for (size_t i = 0; i < 64; i++) {
+        unsigned char c = (unsigned char)s[i];
+        int is_hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (!is_hex) return 0;
+    }
+    return s[64] == '\0';
+}
+
+static int qwn_hex_eq_ci(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    for (size_t i = 0; i < 64; i++) {
+        unsigned char ca = (unsigned char)a[i];
+        unsigned char cb = (unsigned char)b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb + ('a' - 'A'));
+        if (ca != cb || ca == '\0') return 0;
+    }
+    return a[64] == '\0' && b[64] == '\0';
+}
+
+static void qwn_jval_free(jval *v) {
+    if (!v) return;
+    if (v->t == J_STR) free(v->str);
+    if (v->t == J_ARR || v->t == J_OBJ) {
+        for (int i = 0; i < v->len; i++) {
+            if (v->t == J_OBJ && v->keys) free(v->keys[i]);
+            if (v->kids) qwn_jval_free(v->kids[i]);
+        }
+        free(v->keys);
+        free(v->kids);
+    }
+    free(v);
+}
+
+static void qwn_hex_to_lower64(const char *src, char dst[65]) {
+    for (size_t i = 0; i < 64; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + ('a' - 'A'));
+        dst[i] = (char)c;
+    }
+    dst[64] = '\0';
+}
+
+static int qwn_file_size_u64(const char *path, uint64_t *size_out) {
+    if (!path || !*path || !size_out) return -1;
+#ifdef _WIN32
+    struct _stat64 st;
+    if (_stat64(path, &st) != 0 || st.st_size < 0) return -1;
+    *size_out = (uint64_t)st.st_size;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0 || st.st_size < 0) return -1;
+    *size_out = (uint64_t)st.st_size;
+#endif
+    return 0;
+}
+
+static void qwn_resolve_realpath_buf(const char *path, char out[2048]) {
+    out[0] = '\0';
+    if (!path || !*path) return;
+#ifdef _WIN32
+    if (_fullpath(out, path, 2048) == NULL) snprintf(out, 2048, "%s", path);
+#else
+    if (realpath(path, out) != NULL) return;
+    if (path[0] == '/') {
+        snprintf(out, 2048, "%s", path);
+        return;
+    }
+    char cwd[1024];
+    if (getcwd(cwd, sizeof(cwd)) != NULL) {
+        snprintf(out, 2048, "%s/%s", cwd, path);
+    } else {
+        snprintf(out, 2048, "%s", path);
+    }
+#endif
+}
+
+static jval *qwn_parse_json_file_bounded(const char *path, size_t max_bytes, int *file_exists) {
+    if (file_exists) *file_exists = 0;
+    if (!path || !*path) return NULL;
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return NULL;
+    if (file_exists) *file_exists = 1;
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return NULL; }
+    long fsz = ftell(fp);
+    if (fsz <= 0 || (size_t)fsz > max_bytes || fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        return NULL;
+    }
+    char *buf = (char *)malloc((size_t)fsz + 1);
+    if (!buf) { fclose(fp); return NULL; }
+    size_t rd = fread(buf, 1, (size_t)fsz, fp);
+    fclose(fp);
+    if (rd != (size_t)fsz) { free(buf); return NULL; }
+    buf[rd] = '\0';
+    jval *root = json_parse(buf, NULL);
+    free(buf);
+    if (!root || root->t != J_OBJ) {
+        qwn_jval_free(root);
+        return NULL;
+    }
+    return root;
+}
+
+/* Parse sibling "<model>.manifest.json" if present.
+ * Sets *has_manifest = 1 and fills out[65] on valid manifest;
+ * 0 if absent; -1 if present but corrupted or missing a valid SHA-256. */
+static void qwn_read_sidecar_manifest_sha256(const char *model_path, char out[65], int *has_manifest) {
+    *has_manifest = 0;
+    out[0] = '\0';
+    if (!model_path || !*model_path) return;
+    size_t mlen = strlen(model_path);
+    const char *suffix = ".manifest.json";
+    size_t slen = strlen(suffix);
+    if (mlen + slen + 1 > 2048) {
+        *has_manifest = -1;
+        return;
+    }
+    char mpath[2048];
+    memcpy(mpath, model_path, mlen);
+    memcpy(mpath + mlen, suffix, slen + 1);
+    int exists = 0;
+    jval *root = qwn_parse_json_file_bounded(mpath, 65536, &exists);
+    if (!exists) return;
+    *has_manifest = -1;
+    if (!root) return;
+    jval *v = json_get(root, "output_sha256");
+    if (!v || v->t != J_STR || !v->str) v = json_get(root, "sha256");
+    if (v && v->t == J_STR && v->str && qwn_is_hex64(v->str)) {
+        qwn_hex_to_lower64(v->str, out);
+        *has_manifest = 1;
+    }
+    qwn_jval_free(root);
+}
+
+static int qwn_path_eq_rel(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    while (*a && *b) {
+        char ca = (*a == '\\') ? '/' : *a;
+        char cb = (*b == '\\') ? '/' : *b;
+#ifdef _WIN32
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb - 'A' + 'a');
+#endif
+        if (ca != cb) return 0;
+        a++; b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static int qwn_path_matches_target_file(const char *model_path, const char *manifest_root,
+                                        const char *target_file) {
+    if (!model_path || !target_file || !*target_file) return 0;
+    char norm_model[2048];
+    char norm_target[1024];
+    snprintf(norm_model, sizeof(norm_model), "%s", model_path);
+    snprintf(norm_target, sizeof(norm_target), "%s", target_file);
+    for (char *p = norm_model; *p; p++) if (*p == '\\') *p = '/';
+    for (char *p = norm_target; *p; p++) if (*p == '\\') *p = '/';
+    const char *t_rel = norm_target;
+    if (strncmp(t_rel, "./", 2) == 0) t_rel += 2;
+    if (manifest_root && *manifest_root) {
+        char combined[2048];
+        size_t rlen = strlen(manifest_root);
+        while (rlen > 0 && (manifest_root[rlen - 1] == '/' || manifest_root[rlen - 1] == '\\')) rlen--;
+        if (rlen > 0 && rlen + 1 + strlen(t_rel) + 1 < sizeof(combined)) {
+            memcpy(combined, manifest_root, rlen);
+            combined[rlen] = '/';
+            snprintf(combined + rlen + 1, sizeof(combined) - rlen - 1, "%s", t_rel);
+            for (char *p = combined; *p; p++) if (*p == '\\') *p = '/';
+            if (qwn_path_eq_rel(norm_model, combined)) return 1;
+        }
+    }
+    const char *m_rel = norm_model;
+    while (strncmp(m_rel, "./", 2) == 0) m_rel += 2;
+    while (strncmp(m_rel, "../", 3) == 0) m_rel += 3;
+    if (qwn_path_eq_rel(m_rel, t_rel)) return 1;
+    size_t ml = strlen(norm_model), tl = strlen(t_rel);
+    if (ml > tl && norm_model[ml - tl - 1] == '/' && qwn_path_eq_rel(norm_model + (ml - tl), t_rel))
+        return 1;
+    return 0;
+}
+
+static int qwn_find_repo_root(const char *resolved_model, char root_dir[2048]) {
+    static const char *markers[] = {
+        "docs/model-manifest.json",
+        "experiments/certification/certified_models.json"
+    };
+    root_dir[0] = '\0';
+    if (resolved_model && *resolved_model) {
+        char probe_dir[2048];
+        snprintf(probe_dir, sizeof(probe_dir), "%s", resolved_model);
+        for (int depth = 0; depth < 8; depth++) {
+            char *slash = NULL;
+            for (char *p = probe_dir; *p; p++) if (*p == '/' || *p == '\\') slash = p;
+            if (!slash) break;
+            *slash = '\0';
+            if (!probe_dir[0]) break;
+            for (int m = 0; m < 2; m++) {
+                char cand[2048];
+                if (snprintf(cand, sizeof(cand), "%s/%s", probe_dir, markers[m]) < (int)sizeof(cand)) {
+                    FILE *fp = fopen(cand, "rb");
+                    if (fp) {
+                        fclose(fp);
+                        snprintf(root_dir, 2048, "%s", probe_dir);
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    static const char *fallback_roots[] = { ".", "..", "../.." };
+    for (int k = 0; k < 3; k++) {
+        for (int m = 0; m < 2; m++) {
+            char cand[256];
+            snprintf(cand, sizeof(cand), "%s/%s", fallback_roots[k], markers[m]);
+            FILE *fp = fopen(cand, "rb");
+            if (fp) {
+                fclose(fp);
+                snprintf(root_dir, 2048, "%s", fallback_roots[k]);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static void qwn_scan_manifest_file(const char *resolved_model, const char *root_dir,
+                                   const char *rel_manifest, const char *path_field,
+                                   const char *sha_field, char out[65],
+                                   int *has_manifest, int *is_blocked, int *has_conflict,
+                                   int *manifest_corrupt) {
+    char cand[2048];
+    if (snprintf(cand, sizeof(cand), "%s/%s", root_dir, rel_manifest) >= (int)sizeof(cand)) return;
+    int exists = 0;
+    jval *root = qwn_parse_json_file_bounded(cand, 1048576, &exists);
+    if (!exists) return;
+    if (!root) {
+        *manifest_corrupt = 1;
+        return;
+    }
+    jval *models = json_get(root, "models");
+    if (models && models->t == J_ARR) {
+        for (int i = 0; i < models->len; i++) {
+            jval *entry = models->kids[i];
+            if (!entry || entry->t != J_OBJ) continue;
+            jval *tf = json_get(entry, path_field);
+            if (!tf || tf->t != J_STR || !tf->str) continue;
+            if (!qwn_path_matches_target_file(resolved_model, root_dir, tf->str)) continue;
+
+            jval *st = json_get(entry, "status");
+            jval *blk = json_get(entry, "blocked");
+            if ((blk && blk->t == J_BOOL && blk->boolean) ||
+                (st && st->t == J_STR && st->str && strcmp(st->str, "BLOCKED") == 0)) {
+                *is_blocked = 1;
+            }
+            jval *sha = json_get(entry, sha_field);
+            if (sha && sha->t == J_STR && sha->str && qwn_is_hex64(sha->str)) {
+                char lower[65];
+                qwn_hex_to_lower64(sha->str, lower);
+                if (*has_manifest && !qwn_hex_eq_ci(out, lower)) {
+                    *has_conflict = 1;
+                } else {
+                    memcpy(out, lower, 65);
+                    *has_manifest = 1;
+                }
+            }
+            break;
+        }
+    }
+    qwn_jval_free(root);
+}
+
+/* Reads docs/model-manifest.json and experiments/certification/certified_models.json
+ * when discoverable from model_path ancestors or CWD. */
+static void qwn_read_repo_manifest_info(const char *model_path, char out[65],
+                                        int *has_manifest, int *is_blocked,
+                                        int *has_conflict, int *manifest_corrupt) {
+    *has_manifest = 0;
+    *is_blocked = 0;
+    *has_conflict = 0;
+    *manifest_corrupt = 0;
+    out[0] = '\0';
+    if (!model_path || !*model_path) return;
+
+    char resolved[2048];
+    qwn_resolve_realpath_buf(model_path, resolved);
+
+    char root_dir[2048];
+    if (!qwn_find_repo_root(resolved, root_dir)) return;
+
+    qwn_scan_manifest_file(resolved, root_dir, "docs/model-manifest.json",
+                           "target_file", "target_sha256",
+                           out, has_manifest, is_blocked, has_conflict, manifest_corrupt);
+    qwn_scan_manifest_file(resolved, root_dir, "experiments/certification/certified_models.json",
+                           "artifact", "sha256",
+                           out, has_manifest, is_blocked, has_conflict, manifest_corrupt);
+}
+
+static int qwn_env_is_disabled_flag(const char *val) {
+    if (!val || !*val) return 0;
+    return qwn_path_eq_rel(val, "0") || qwn_path_eq_rel(val, "false") ||
+           qwn_path_eq_rel(val, "no") || qwn_path_eq_rel(val, "off");
+}
+
+static int qwn_resolve_verified_registry_path(char out[2048]) {
+    out[0] = '\0';
+    const char *override = getenv("QWANTO_VERIFIED_MODELS_FILE");
+    if (override && *override) {
+        qwn_resolve_realpath_buf(override, out);
+        return 1;
+    }
+    const char *disable_settings = getenv("QWANTO_DISABLE_SETTINGS");
+    if (disable_settings && strcmp(disable_settings, "1") == 0) {
+        return 0;
+    }
+    const char *model_root = getenv("QWANTO_MODEL_ROOT");
+    if (model_root && *model_root) {
+        char resolved_root[2048];
+        qwn_resolve_realpath_buf(model_root, resolved_root);
+        char *slash = NULL;
+        for (char *p = resolved_root; *p; p++) if (*p == '/' || *p == '\\') slash = p;
+        if (slash && slash > resolved_root) {
+            *slash = '\0';
+            snprintf(out, 2048, "%s/verified-models.json", resolved_root);
+            return 1;
+        }
+    }
+#ifdef _WIN32
+    const char *base = getenv("LOCALAPPDATA");
+    if (base && *base) {
+        snprintf(out, 2048, "%s\\Qwanto\\verified-models.json", base);
+        return 1;
+    }
+    const char *home = getenv("USERPROFILE");
+    if (home && *home) {
+        snprintf(out, 2048, "%s\\AppData\\Local\\Qwanto\\verified-models.json", home);
+        return 1;
+    }
+#elif defined(__APPLE__)
+    const char *home = getenv("HOME");
+    if (home && *home) {
+        snprintf(out, 2048, "%s/Library/Application Support/Qwanto/verified-models.json", home);
+        return 1;
+    }
+#else
+    const char *xdg = getenv("XDG_DATA_HOME");
+    if (xdg && *xdg) {
+        snprintf(out, 2048, "%s/qwanto/verified-models.json", xdg);
+        return 1;
+    }
+    const char *home = getenv("HOME");
+    if (home && *home) {
+        snprintf(out, 2048, "%s/.local/share/qwanto/verified-models.json", home);
+        return 1;
+    }
+#endif
+    return 0;
+}
+
+static void qwn_read_verified_registry_sha256(const char *model_path, uint64_t actual_size,
+                                              char out[65], int *has_registry,
+                                              int *size_mismatch, int *registry_corrupt) {
+    *has_registry = 0;
+    *size_mismatch = 0;
+    *registry_corrupt = 0;
+    out[0] = '\0';
+
+    char reg_path[2048];
+    if (!qwn_resolve_verified_registry_path(reg_path)) return;
+
+    int exists = 0;
+    jval *root = qwn_parse_json_file_bounded(reg_path, 4 * 1024 * 1024, &exists);
+    if (!exists) return;
+    if (!root) {
+        *registry_corrupt = 1;
+        return;
+    }
+
+    char resolved_model[2048];
+    qwn_resolve_realpath_buf(model_path, resolved_model);
+
+    for (int i = 0; i < root->len; i++) {
+        const char *k = root->keys ? root->keys[i] : NULL;
+        jval *entry = root->kids ? root->kids[i] : NULL;
+        if (!k || !qwn_path_eq_rel(k, resolved_model)) continue;
+        if (!entry || entry->t != J_OBJ) {
+            *registry_corrupt = 1;
+            break;
+        }
+        jval *sz = json_get(entry, "size_bytes");
+        if (sz && sz->t == J_NUM) {
+            if (sz->num < 0.0 || (uint64_t)(sz->num + 0.5) != actual_size) {
+                *size_mismatch = 1;
+                break;
+            }
+        }
+        jval *sha = json_get(entry, "sha256");
+        if (!sha || sha->t != J_STR || !sha->str || !qwn_is_hex64(sha->str)) {
+            *registry_corrupt = 1;
+            break;
+        }
+        qwn_hex_to_lower64(sha->str, out);
+        *has_registry = 1;
+        break;
+    }
+    qwn_jval_free(root);
+}
+
+static int qwn_resolve_model_pin(const char *path, const char *cli_expected_sha,
+                                 int check_registry, char out_pinned[65],
+                                 const char **error) {
+    const char *verify_sha = getenv("QWANTO_VERIFY_SHA256");
+    const char *expected_env = getenv("QWANTO_EXPECTED_SHA256");
+    out_pinned[0] = '\0';
+
+    if (qwn_env_is_disabled_flag(verify_sha)) {
+        if (error) *error = "cannot bypass SHA-256 verification via QWANTO_VERIFY_SHA256";
+        return -1;
+    }
+
+    char manifest_sha[65];
+    char repo_sha[65];
+    char reg_sha[65];
+    int has_manifest = 0;
+    int has_repo_manifest = 0;
+    int repo_blocked = 0;
+    int repo_conflict = 0;
+    int repo_corrupt = 0;
+
+    qwn_read_sidecar_manifest_sha256(path, manifest_sha, &has_manifest);
+    if (has_manifest < 0) {
+        if (error) *error = "corrupted or invalid sidecar .manifest.json";
+        return -1;
+    }
+    qwn_read_repo_manifest_info(path, repo_sha, &has_repo_manifest,
+                                &repo_blocked, &repo_conflict, &repo_corrupt);
+    if (repo_corrupt) {
+        if (error) *error = "corrupted repository model manifest";
+        return -1;
+    }
+    if (repo_blocked) {
+        if (error) *error = "model is marked BLOCKED in repository model manifest";
+        return -1;
+    }
+    if (repo_conflict) {
+        if (error) *error = "conflicting SHA-256 entries in repository manifests";
+        return -1;
+    }
+    if (has_manifest == 1 && has_repo_manifest == 1 && !qwn_hex_eq_ci(manifest_sha, repo_sha)) {
+        if (error) *error = "sidecar manifest SHA-256 disagrees with repository manifest";
+        return -1;
+    }
+
+    if (has_manifest == 1) {
+        memcpy(out_pinned, manifest_sha, 65);
+    } else if (has_repo_manifest == 1) {
+        memcpy(out_pinned, repo_sha, 65);
+    }
+
+    if (check_registry) {
+        uint64_t actual_size = 0;
+        if (qwn_file_size_u64(path, &actual_size) != 0) {
+            if (error) *error = "failed to stat model file for integrity check";
+            return -1;
+        }
+        int has_reg = 0, reg_sz_mismatch = 0, reg_corrupt = 0;
+        qwn_read_verified_registry_sha256(path, actual_size, reg_sha,
+                                          &has_reg, &reg_sz_mismatch, &reg_corrupt);
+        if (reg_corrupt) {
+            if (error) *error = "verified model registry is unreadable or corrupted";
+            return -1;
+        }
+        if (reg_sz_mismatch) {
+            if (error) *error = "model size mismatch against verified registry";
+            return -1;
+        }
+        if (has_reg) {
+            if (out_pinned[0] != '\0' && !qwn_hex_eq_ci(out_pinned, reg_sha)) {
+                if (error) *error = "verified registry SHA-256 disagrees with manifest SHA-256";
+                return -1;
+            }
+            if (out_pinned[0] == '\0') memcpy(out_pinned, reg_sha, 65);
+        }
+    }
+
+    if (expected_env && *expected_env) {
+        if (!qwn_is_hex64(expected_env)) {
+            if (error) *error = "invalid QWANTO_EXPECTED_SHA256 digest format";
+            return -1;
+        }
+        char lower_env[65];
+        qwn_hex_to_lower64(expected_env, lower_env);
+        if (out_pinned[0] != '\0' && !qwn_hex_eq_ci(lower_env, out_pinned)) {
+            if (error) *error = "QWANTO_EXPECTED_SHA256 disagrees with pinned SHA-256";
+            return -1;
+        }
+        memcpy(out_pinned, lower_env, 65);
+    }
+
+    if (cli_expected_sha && *cli_expected_sha) {
+        if (!qwn_is_hex64(cli_expected_sha)) {
+            if (error) *error = "invalid --expected-sha256 digest format";
+            return -1;
+        }
+        char lower_cli[65];
+        qwn_hex_to_lower64(cli_expected_sha, lower_cli);
+        if (out_pinned[0] != '\0' && !qwn_hex_eq_ci(lower_cli, out_pinned)) {
+            if (error) *error = "--expected-sha256 disagrees with pinned SHA-256";
+            return -1;
+        }
+        memcpy(out_pinned, lower_cli, 65);
+    }
+
+    if (out_pinned[0] == '\0') {
+        if (error) {
+            *error = "model SHA-256 verification required: provide repository/sidecar .manifest.json, --expected-sha256, QWANTO_EXPECTED_SHA256, or register via --register-model";
+        }
+        return -1;
+    }
+    return 0;
+}
+
+static int qwn_ensure_parent_dirs(const char *file_path) {
+    char buf[2048];
+    snprintf(buf, sizeof(buf), "%s", file_path);
+    for (char *p = buf; *p; p++) {
+#ifdef _WIN32
+        if (*p == '/') *p = '\\';
+        if (*p == '\\') {
+            if (p == buf || (p == buf + 2 && buf[1] == ':')) continue;
+            *p = '\0';
+            _mkdir(buf);
+            *p = '\\';
+        }
+#else
+        if (*p == '/') {
+            if (p == buf) continue;
+            *p = '\0';
+            mkdir(buf, 0755);
+            *p = '/';
+        }
+#endif
+    }
+    return 0;
+}
+
+static void qwn_fprint_json_escaped(FILE *fp, const char *s) {
+    fputc('"', fp);
+    for (; s && *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"') fputs("\\\"", fp);
+        else if (c == '\\') fputs("\\\\", fp);
+        else if (c == '\n') fputs("\\n", fp);
+        else if (c == '\r') fputs("\\r", fp);
+        else if (c == '\t') fputs("\\t", fp);
+        else if (c < 0x20) fprintf(fp, "\\u%04x", (unsigned int)c);
+        else fputc((int)c, fp);
+    }
+    fputc('"', fp);
+}
+
+int qwn_register_verified_model(const char *path, const char *expected_sha256,
+                                const char **error) {
+    if (error) *error = NULL;
+    if (!path || !*path) {
+        if (error) *error = "model path is required for registration";
+        return -1;
+    }
+
+    QwnModel probe;
+    memset(&probe, 0, sizeof(probe));
+    if (qwn_open(path, &probe, error) != 0) {
+        return -1;
+    }
+    qwn_close(&probe);
+
+    char pinned_sha[65];
+    if (qwn_resolve_model_pin(path, expected_sha256, 0, pinned_sha, error) != 0) {
+        return -1;
+    }
+
+    char actual_sha[65];
+    if (qwn_sha256_file_hex(path, actual_sha) != 0) {
+        if (error) *error = "failed to compute model SHA-256 digest";
+        return -1;
+    }
+    if (!qwn_hex_eq_ci(actual_sha, pinned_sha)) {
+        if (error) *error = "model SHA-256 integrity mismatch (cannot register untrusted or tampered file)";
+        return -1;
+    }
+
+    uint64_t size_bytes = 0;
+    if (qwn_file_size_u64(path, &size_bytes) != 0) {
+        if (error) *error = "failed to stat model file during registration";
+        return -1;
+    }
+
+    char reg_path[2048];
+    if (!qwn_resolve_verified_registry_path(reg_path)) {
+        if (error) *error = "verified model registry disabled (set QWANTO_VERIFIED_MODELS_FILE when QWANTO_DISABLE_SETTINGS=1)";
+        return -1;
+    }
+
+    int exists = 0;
+    jval *existing = qwn_parse_json_file_bounded(reg_path, 4 * 1024 * 1024, &exists);
+    if (exists && !existing) {
+        if (error) *error = "existing verified model registry is unreadable or corrupted";
+        return -1;
+    }
+
+    char resolved_model[2048];
+    qwn_resolve_realpath_buf(path, resolved_model);
+
+    qwn_ensure_parent_dirs(reg_path);
+    char part_path[2048];
+    if (snprintf(part_path, sizeof(part_path), "%s.part", reg_path) >= (int)sizeof(part_path)) {
+        qwn_jval_free(existing);
+        if (error) *error = "verified registry path exceeds maximum length";
+        return -1;
+    }
+
+    FILE *fp = fopen(part_path, "wb");
+    if (!fp) {
+        qwn_jval_free(existing);
+        if (error) *error = "failed to open verified model registry for writing";
+        return -1;
+    }
+
+    fputs("{\n", fp);
+    int first = 1;
+    if (existing && existing->t == J_OBJ) {
+        for (int i = 0; i < existing->len; i++) {
+            const char *k = existing->keys ? existing->keys[i] : NULL;
+            jval *v = existing->kids ? existing->kids[i] : NULL;
+            if (!k || !v || v->t != J_OBJ || qwn_path_eq_rel(k, resolved_model)) continue;
+            jval *sha = json_get(v, "sha256");
+            jval *sz = json_get(v, "size_bytes");
+            jval *ts = json_get(v, "verified_at_unix");
+            if (!sha || sha->t != J_STR || !sha->str || !qwn_is_hex64(sha->str)) continue;
+            uint64_t esz = (sz && sz->t == J_NUM && sz->num >= 0.0) ? (uint64_t)(sz->num + 0.5) : 0ULL;
+            long long ets = (ts && ts->t == J_NUM) ? (long long)ts->num : 0LL;
+            if (!first) fputs(",\n", fp);
+            first = 0;
+            fputs("  ", fp);
+            qwn_fprint_json_escaped(fp, k);
+            fputs(": {\n    \"sha256\": ", fp);
+            qwn_fprint_json_escaped(fp, sha->str);
+            fprintf(fp, ",\n    \"size_bytes\": %llu,\n    \"verified_at_unix\": %lld\n  }",
+                    (unsigned long long)esz, ets);
+        }
+    }
+    qwn_jval_free(existing);
+
+    if (!first) fputs(",\n", fp);
+    fputs("  ", fp);
+    qwn_fprint_json_escaped(fp, resolved_model);
+    fputs(": {\n    \"sha256\": ", fp);
+    qwn_fprint_json_escaped(fp, actual_sha);
+    fprintf(fp, ",\n    \"size_bytes\": %llu,\n    \"verified_at_unix\": %lld\n  }\n}\n",
+            (unsigned long long)size_bytes, (long long)time(NULL));
+
+    int flush_err = ferror(fp) || fflush(fp) != 0;
+    if (fclose(fp) != 0 || flush_err) {
+        remove(part_path);
+        if (error) *error = "failed to write verified model registry";
+        return -1;
+    }
+
+#ifdef _WIN32
+    if (!MoveFileExA(part_path, reg_path, MOVEFILE_REPLACE_EXISTING)) {
+        remove(part_path);
+        if (error) *error = "failed to replace verified model registry atomically";
+        return -1;
+    }
+#else
+    if (rename(part_path, reg_path) != 0) {
+        remove(part_path);
+        if (error) *error = "failed to replace verified model registry atomically";
+        return -1;
+    }
+#endif
     return 0;
 }
 
@@ -1411,9 +2860,23 @@ int qwn_decoder_open_with_config(QwnDecoder *d,const char *path,
     d->runtime_metrics.openmp_runtime_loaded = 0;
 #endif
     d->runtime_metrics.requested_cpu_threads = d->runtime_config.cpu_threads;
+    if (path) snprintf(d->model_path, sizeof(d->model_path), "%s", path);
     if(qwn_open(path,&d->model,error)!=0)return -1;
-    if (qwn_sha256_file_hex(path, d->model_sha256) != 0)
-        snprintf(d->model_sha256, sizeof(d->model_sha256), "Unavailable");
+    {
+        char pinned_sha[65];
+        if (qwn_resolve_model_pin(path, d->runtime_config.expected_sha256,
+                                  1, pinned_sha, error) != 0) {
+            goto fail;
+        }
+        if (qwn_sha256_file_hex(path, d->model_sha256) != 0) {
+            if (error) *error = "failed to compute model SHA-256 digest";
+            goto fail;
+        }
+        if (!qwn_hex_eq_ci(d->model_sha256, pinned_sha)) {
+            if (error) *error = "model SHA-256 integrity mismatch (tampered or corrupted file)";
+            goto fail;
+        }
+    }
     d->startup_metrics.file_open_ms = d->model.open_metrics.file_open_ms;
     d->startup_metrics.mmap_ms = d->model.open_metrics.mmap_ms;
     d->startup_metrics.metadata_parse_ms = d->model.open_metrics.metadata_parse_ms;
@@ -1478,16 +2941,77 @@ for (int l = 0; l < d->cfg.layers; l++) {
     if (I < 2 * D) I = 2 * D;
     Q=max_q_out; KV=max_kv_out; V=d->cfg.vocab;
     max_dim=D>I?D:I;if(Q>max_dim)max_dim=Q;if(V>max_dim)max_dim=V;
+    /* Chunked-prefill workspace: one set of row buffers for a whole chunk.
+     * Sized by the largest projection width, not by the vocabulary. */
+    {
+        int prefill_dim = D;
+        if (I > prefill_dim) prefill_dim = I;
+        if (Q > prefill_dim) prefill_dim = Q;
+        if (2 * max_q_out > prefill_dim) prefill_dim = 2 * max_q_out;
+        if (d->cfg.ssm_inner > prefill_dim) prefill_dim = d->cfg.ssm_inner;
+        if (d->cfg.ssm_groups * d->cfg.ssm_state > prefill_dim)
+            prefill_dim = d->cfg.ssm_groups * d->cfg.ssm_state;
+        for (int l = 0; l < d->cfg.layers; l++) {
+            const QwnLayerTensors *lt = &d->layer_cache[l];
+            if (lt->moe_expert_count > prefill_dim) prefill_dim = lt->moe_expert_count;
+        }
+        d->prefill_capacity = d->runtime_config.prefill_batch;
+        const char *pf_env = getenv("QWN_PREFILL_BATCH");
+        if (pf_env && *pf_env) {
+            char *pf_end = NULL;
+            long pf_value = strtol(pf_env, &pf_end, 10);
+            if (pf_end != pf_env && *pf_end == '\0' && pf_value >= 0 && pf_value <= 128)
+                d->prefill_capacity = (int)pf_value;
+        }
+        if (d->prefill_capacity > 128) d->prefill_capacity = 128;
+        if (d->prefill_capacity > 1) {
+            size_t pf_elems = (size_t)d->prefill_capacity * (size_t)prefill_dim;
+            int has_moe = 0;
+            for (int l = 0; l < d->cfg.layers; l++)
+                if (d->layer_cache[l].is_moe) has_moe = 1;
+            float **pf_slots[8] = {&d->pf_x, &d->pf_xb, &d->pf_proj, &d->pf_proj2,
+                                   &d->pf_ctx, &d->pf_swiglu, &d->pf_k, &d->pf_v};
+            int pf_ok = 1;
+            for (int pf_i = 0; pf_i < 8; pf_i++) {
+                *pf_slots[pf_i] = (float *)alloc64(pf_elems * sizeof(float));
+                if (!*pf_slots[pf_i]) pf_ok = 0;
+            }
+            d->pf_norm = (float *)alloc64((size_t)prefill_dim * 2 * sizeof(float));
+            d->pf_conv = (float *)alloc64((size_t)prefill_dim * 4 * sizeof(float));
+            if (!d->pf_norm || !d->pf_conv) pf_ok = 0;
+            if (has_moe) {
+                size_t moe_elems = (size_t)d->prefill_capacity *
+                                   (size_t)QWN_MOE_MAX_TOPK * (size_t)D;
+                d->pf_moe_slots = (float *)alloc64(moe_elems * sizeof(float));
+                if (!d->pf_moe_slots) pf_ok = 0;
+            }
+            if (!pf_ok) {
+                for (int pf_i = 0; pf_i < 8; pf_i++) {
+                    free64(*pf_slots[pf_i]);
+                    *pf_slots[pf_i] = NULL;
+                }
+                free64(d->pf_moe_slots); d->pf_moe_slots = NULL;
+                free64(d->pf_norm); d->pf_norm = NULL;
+                free64(d->pf_conv); d->pf_conv = NULL;
+                d->prefill_capacity = 0;
+                fprintf(stderr, "[WARN] prefill workspace allocation failed; per-token prefill stays active.\n");
+            } else {
+                d->prefill_batch = d->prefill_capacity;
+                d->prefill_max_dim = prefill_dim;
+            }
+        }
+    }
     if(qwn_scratch_init(&d->scratch,1,max_dim)!=0){if(error)*error=ERR_MEMORY;goto fail;}
     floats=(size_t)D*4+(size_t)Q*2+(size_t)KV*2+(size_t)d->cfg.heads*(size_t)d->cfg.max_ctx+
-           (size_t)I*3+(size_t)V+(size_t)QWN_MOE_MAX_EXPERTS+(size_t)(2*d->cfg.layers+1)*D;
+           (size_t)I*3+(size_t)V+(size_t)QWN_MOE_MAX_EXPERTS+(size_t)D*2+
+           (size_t)(2*d->cfg.layers+1)*D;
     d->arena_bytes=up64(floats*sizeof(float));d->arena=alloc64(d->arena_bytes);
     if(!d->arena){if(error)*error=ERR_MEMORY;goto fail;}
     p=(float*)d->arena;
     d->x=p;p+=D;d->xb=p;p+=D;d->q=p;p+=Q;d->k=p;p+=KV;d->v=p;p+=KV;
     d->ctx=p;p+=Q;d->att=p;p+=(size_t)d->cfg.heads*(size_t)d->cfg.max_ctx;d->gate=p;p+=I;
     d->up=p;p+=I;d->hidden=p;p+=I;d->logits=p;p+=V;d->moe_router=p;p+=QWN_MOE_MAX_EXPERTS;
-    d->moe_out=p;p+=D;d->norm_weights=p;
+    d->moe_out=p;p+=D;d->moe_input=p;p+=D;d->norm_weights=p;
     if (d->cfg.is_qwen35) {
         if (d->cfg.ssm_inner <= 0 || d->cfg.ssm_state <= 0 ||
             d->cfg.ssm_groups <= 0 || d->cfg.ssm_conv_kernel < 2 ||
@@ -1681,12 +3205,120 @@ for (int l = 0; l < d->cfg.layers; l++) {
     d->runtime_metrics.cuda_device = d->runtime_config.gpu_device >= 0 ? d->runtime_config.gpu_device : 0;
     snprintf(d->runtime_metrics.backend, sizeof(d->runtime_metrics.backend),
              d->runtime_config.backend == QWN_RUNTIME_BACKEND_CUDA ? "cuda-pending" : "cpu");
-    snprintf(d->runtime_metrics.kernel, sizeof(d->runtime_metrics.kernel), "%s", qwn_cpu_kernel_name());
+    {
+        int has_hypervsq2_tensor = 0;
+        for (uint32_t ti = 0; ti < d->model.hdr.n_tensors; ti++) {
+            const QwnTensorDesc *t = qwn_tensor_at(&d->model, ti);
+            if (t && t->dtype == QWN_DT_HYPER_VSQ2) { has_hypervsq2_tensor = 1; break; }
+        }
+        snprintf(d->runtime_metrics.kernel, sizeof(d->runtime_metrics.kernel), "%s",
+                 has_hypervsq2_tensor ? qwn_cpu_kernel_name() : qwn_q8_0_kernel_name());
+    }
     {
         int cuda_required = d->runtime_config.backend == QWN_RUNTIME_BACKEND_CUDA;
-        if (d->runtime_config.backend != QWN_RUNTIME_BACKEND_CPU &&
-            qwn_cuda_load(d, d->runtime_metrics.cuda_device, cuda_required) != 0 && cuda_required) {
+        /* Non-resident routed MoE models issue hundreds of synchronous per-op
+         * H2D/kernel/D2H transfers per token under ABI 1 (~14.5 tok/s on CUDA vs
+         * ~63 tok/s on CPU). Unless --backend cuda is explicitly requested, auto
+         * routes non-resident MoE models to CPU based on measured performance. */
+        int prefer_cpu_moe = (d->runtime_config.backend == QWN_RUNTIME_BACKEND_AUTO &&
+                              decoder_has_moe(d));
+        if (prefer_cpu_moe) {
+            snprintf(d->runtime_metrics.backend, sizeof(d->runtime_metrics.backend), "cpu");
+            snprintf(d->runtime_metrics.cuda_backend_reason,
+                     sizeof(d->runtime_metrics.cuda_backend_reason),
+                     "auto_policy_non_resident_moe_prefers_cpu");
+            snprintf(d->runtime_metrics.dispatch_reason,
+                     sizeof(d->runtime_metrics.dispatch_reason),
+                     "auto_policy_non_resident_moe_prefers_cpu");
+        } else if (d->runtime_config.backend != QWN_RUNTIME_BACKEND_CPU &&
+                   qwn_cuda_load(d, d->runtime_metrics.cuda_device, cuda_required) != 0 && cuda_required) {
             if (error) *error = "CUDA backend requested but qwn_cuda.dll/device is unavailable";
+            goto fail;
+        }
+    }
+    if (d->runtime_config.backend == QWN_RUNTIME_BACKEND_CUDA) {
+        /* CUDA ABI 1 executes HyperVSQ-2, Q8_0 and Q4_0 projections. Every
+         * other weight dtype (VSQ, K-quant, F16) falls through to the CPU
+         * matmul, so a model mixing in one of those would accelerate part of
+         * its projections and silently decode the rest on the CPU. The gate
+         * therefore requires every matrix tensor to use a dtype the loaded
+         * DLL can execute. A dense artifact keeps only 1-D float auxiliaries
+         * plus the Gated-DeltaNet conv filter, which is read as rows through
+         * qwn_row_f32 rather than as a projection, which is why both are
+         * exempt. The message names the first offender by index and dtype;
+         * the buffer is static so it outlives the failed open. */
+        const int cache_layers = d->cfg.total_layers > 0 ? d->cfg.total_layers
+                                                         : d->cfg.layers;
+        uint32_t hyper_matrix = 0;
+        uint32_t q8_matrix = 0;
+        uint32_t q4_matrix = 0;
+        uint32_t f32_matrix = 0;
+        uint32_t other_matrix = 0;
+        uint32_t first_index = 0;
+        uint32_t first_dtype = 0;
+        for (uint32_t i = 0; i < d->model.hdr.n_tensors; i++) {
+            const QwnTensorDesc *t = qwn_tensor_at(&d->model, i);
+            if (!t || t->n_dims < 2) continue;
+            /* The Gated-DeltaNet conv filter is the only 2-D tensor the
+             * decoder reads as rows (qwn_row_f32), never as a projection. */
+            int is_conv_filter = 0;
+            for (int l = 0; d->layer_cache && l < cache_layers && !is_conv_filter; l++)
+                is_conv_filter = d->layer_cache[l].ssm_conv1d == t;
+            if (is_conv_filter) continue;
+            if (t->dtype == QWN_DT_HYPER_VSQ2) {
+                hyper_matrix++;
+                continue;
+            }
+            if (t->dtype == QWN_DT_Q8_0) {
+                q8_matrix++;
+                continue;
+            }
+            if (t->dtype == QWN_DT_Q4_0) {
+                q4_matrix++;
+                continue;
+            }
+            if (t->dtype == QWN_DT_F32) {
+                f32_matrix++;
+                continue;
+            }
+            if (other_matrix == 0) {
+                first_index = i;
+                first_dtype = t->dtype;
+            }
+            other_matrix++;
+        }
+        (void)hyper_matrix;
+        if (other_matrix > 0) {
+            static char mixed_model_error[352];
+            snprintf(mixed_model_error, sizeof(mixed_model_error),
+                     "CUDA backend requested but %u of %u matrix tensors use a dtype "
+                     "CUDA ABI 1 cannot execute (first at tensor index %u, dtype %s); "
+                     "supported projection dtypes are HyperVSQ-2, Q8_0, Q4_0 and F32, so "
+                     "the remaining projections would silently run on the CPU",
+                     other_matrix, hyper_matrix + q8_matrix + q4_matrix + f32_matrix + other_matrix,
+                     first_index, qwn_dtype_name(first_dtype));
+            if (error) *error = mixed_model_error;
+            goto fail;
+        }
+        if (q8_matrix > 0 &&
+            (!(d->qwn_cuda.capabilities.capability_bits & QWN_CUDA_CAP_Q8_0_GEMV) ||
+             !d->qwn_cuda.gemv_q8_0)) {
+            if (error) *error = "CUDA backend requested but qwn_cuda.dll does not "
+                                "provide the Q8_0 GEMV kernel";
+            goto fail;
+        }
+        if (q4_matrix > 0 &&
+            (!(d->qwn_cuda.capabilities.capability_bits & QWN_CUDA_CAP_Q4_0_GEMV) ||
+             !d->qwn_cuda.gemv_q4_0)) {
+            if (error) *error = "CUDA backend requested but qwn_cuda.dll does not "
+                                "provide the Q4_0 GEMV kernel";
+            goto fail;
+        }
+        if (f32_matrix > 0 &&
+            (!(d->qwn_cuda.capabilities.capability_bits & QWN_CUDA_CAP_F32_GEMV) ||
+             !d->qwn_cuda.gemv_f32)) {
+            if (error) *error = "CUDA backend requested but qwn_cuda.dll does not "
+                                "provide the F32 GEMV kernel";
             goto fail;
         }
     }
@@ -1757,7 +3389,8 @@ for (int l = 0; l < d->cfg.layers; l++) {
             (qwn_decode_wall_seconds() - preload_started) * 1000.0;
     }
     /* Precompute RoPE table once at load time */
-    rope_cache_ensure(d, d->cfg.max_ctx, d->cfg.head_dim / 2, d->cfg.rope_theta);
+    rope_cache_ensure(d, d->cfg.max_ctx, d->cfg.rope_dim / 2, d->cfg.rope_theta);
+    init_cuda_resident(d);
     d->startup_metrics.model_load_ms =
         (qwn_decode_wall_seconds() - startup_started) * 1000.0;
     qwn_decoder_refresh_runtime_metrics(d);
@@ -1807,8 +3440,11 @@ void qwn_decoder_refresh_runtime_metrics(QwnDecoder *d) {
              d->scratch.hypervsq2_reduction_mode : "Unavailable");
     snprintf(d->runtime_metrics.dispatch_reason,
              sizeof(d->runtime_metrics.dispatch_reason), "%s",
-             d->scratch.hypervsq2_dispatch_reason[0] ?
-             d->scratch.hypervsq2_dispatch_reason : "Unavailable");
+             d->scratch.hypervsq2_dispatch_reason[0]
+                 ? d->scratch.hypervsq2_dispatch_reason
+                 : (d->runtime_metrics.dispatch_reason[0]
+                        ? d->runtime_metrics.dispatch_reason
+                        : "Unavailable"));
     if (d->scratch.hypervsq2_matmul_calls > 0) {
         d->runtime_metrics.active_cpu_threads =
             d->scratch.hypervsq2_last_active_threads;
@@ -1831,6 +3467,9 @@ const QwnStartupMetrics *qwn_decoder_startup_metrics(const QwnDecoder *d) {
 
 void qwn_decoder_reset(QwnDecoder *d){
     if (!d) return;
+    if (d->qwn_cuda.resident_active && d->qwn_cuda.resident_reset) {
+        d->qwn_cuda.resident_reset(&d->qwn_cuda.context, &d->qwn_cuda.resident);
+    }
     if (d->use_cuda_q8_kv && d->qwn_cuda.kv_cache_reset) {
         for (uint32_t i = 0; i < d->qwn_cuda.kv_cache_count; i++)
             d->qwn_cuda.kv_cache_reset(&d->qwn_cuda.context,
@@ -1886,6 +3525,20 @@ void qwn_decoder_reset(QwnDecoder *d){
 
 void qwn_decoder_close(QwnDecoder *d){
     if(!d)return;qwn_scratch_destroy(&d->scratch);free64(d->arena);
+    if (d->layer_cache) {
+        const int cache_layers = d->cfg.total_layers > d->cfg.layers ?
+                                 d->cfg.total_layers : d->cfg.layers;
+        for (int l = 0; l < cache_layers; l++) {
+            QwnLayerTensors *lt = &d->layer_cache[l];
+            free64(lt->input_norm_f32); free64(lt->post_norm_f32);
+            free64(lt->q_norm_f32); free64(lt->k_norm_f32);
+            free64(lt->q_bias_f32); free64(lt->k_bias_f32);
+            free64(lt->v_bias_f32); free64(lt->o_bias_f32);
+            free64(lt->ssm_a_f32); free64(lt->ssm_dt_f32);
+            free64(lt->ssm_norm_f32); free64(lt->ssm_conv_f32);
+        }
+    }
+    free64(d->final_norm_f32);
     free(d->layer_cache);
 #ifdef COLI_CUDA
     for(int i=0;i<d->cuda_weight_count;i++)if(d->cuda_weights[i].tensor)coli_cuda_tensor_free(d->cuda_weights[i].tensor);
@@ -1922,6 +3575,10 @@ void qwn_decoder_close(QwnDecoder *d){
     free64(d->mtp_state_hidden);
     free64(d->mtp_concat);
     free64(d->mtp_kv_allocation);
+    free64(d->pf_x); free64(d->pf_xb); free64(d->pf_proj); free64(d->pf_proj2);
+    free64(d->pf_ctx); free64(d->pf_swiglu);     free64(d->pf_k); free64(d->pf_v);
+    free64(d->pf_moe_slots);
+    free64(d->pf_norm); free64(d->pf_conv); free64(d->pf_logits);
     free64(d->kv_allocation);qwn_close(&d->model);memset(d,0,sizeof(*d));
 }
 
@@ -1940,7 +3597,25 @@ static void vec_add(float *dst, const float *src, int n) {
 #endif
 }
 
+/* Developer-only layer dump used to diff the native graph against a
+ * reference implementation.  Disabled unless QWN_DUMP_DIR is set. */
+static void qwn_debug_dump(const QwnDecoder *d, const char *kind, int layer,
+                           int pos, const float *v, int n) {
+    const char *dir = getenv("QWN_DUMP_DIR");
+    if (!dir || !*dir || !v || n <= 0) return;
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s_%02d_p%04d.f32", dir, kind, layer, pos);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fwrite(v, sizeof(float), (size_t)n, f);
+    fclose(f);
+}
+
 int qwn_decoder_forward_thinking(QwnDecoder *d,int token,const float **out_logits,QwnThinkingConfig *config){
+    if (config && config->level == QWN_THINK_LOW) {
+        fprintf(stderr, "thinking_level=low is disabled: partial-layer truncation is unsupported\n");
+        return -1;
+    }
     QwnConfig *c=&d->cfg;
     int D=c->hidden;
     int H=c->heads;
@@ -1950,6 +3625,47 @@ int qwn_decoder_forward_thinking(QwnDecoder *d,int token,const float **out_logit
     if(token<0||token>=c->vocab||pos>=c->max_ctx){
         fprintf(stderr, "forward err bounds: token=%d vocab=%d pos=%d max_ctx=%d\n", token, c->vocab, pos, c->max_ctx);
         return -1;
+    }
+    if (d->qwn_cuda.resident_active && d->qwn_cuda.resident_forward) {
+        uint32_t max_layers = (uint32_t)c->layers;
+        int32_t cp1 = -1, cp2 = -1;
+        float threshold = 1.0f, think_temp = 1.0f;
+        if (config) {
+            if (config->level == QWN_THINK_MEDIUM && c->layers >= 4) {
+                cp1 = c->layers / 2;
+                cp2 = (c->layers * 3) / 4;
+                threshold = (float)config->early_exit_threshold / 100.0f;
+                think_temp = config->temp_threshold > 0.0f ? config->temp_threshold : 1.0f;
+            }
+        }
+        int32_t exit_layer = (int32_t)(max_layers - 1u);
+        float last_conf = 0.0f;
+        QwnCudaTelemetry telemetry;
+        memset(&telemetry, 0, sizeof(telemetry));
+        qwn_cuda_abi_header_init(&telemetry.header, (uint32_t)sizeof(telemetry));
+        if (d->qwn_cuda.resident_forward(
+                &d->qwn_cuda.context, &d->qwn_cuda.resident, (int32_t)token,
+                max_layers, cp1, cp2, threshold, think_temp, d->logits,
+                &exit_layer, config ? &last_conf : NULL, &telemetry) != QWN_CUDA_STATUS_OK) {
+            return -1;
+        }
+        qwn_cuda_sync_telemetry(d, &telemetry);
+        d->runtime_metrics.final_lm_head_calls++;
+        if (config) {
+            config->last_exit_layer = exit_layer;
+            config->last_confidence = last_conf;
+            if (config->confidence_buffer && exit_layer >= 0 && exit_layer < c->layers)
+                config->confidence_buffer[exit_layer] = last_conf;
+            if (exit_layer + 1 < c->layers)
+                d->runtime_metrics.layers_skipped += (uint64_t)(c->layers - (exit_layer + 1));
+        }
+        d->position++;
+        if (out_logits) *out_logits = d->logits;
+        if (d->startup_metrics.first_real_forward_ms <= 0.0 &&
+            d->startup_started_seconds > 0.0)
+            d->startup_metrics.first_real_forward_ms =
+                (qwn_decode_wall_seconds() - d->startup_started_seconds) * 1000.0;
+        return 0;
     }
     /* Logical execution accounting: these are descriptor/buffer accesses
      * requested by the decoder, not DRAM traffic.  Keep the categories
@@ -1974,6 +3690,7 @@ int qwn_decoder_forward_thinking(QwnDecoder *d,int token,const float **out_logit
                 (unsigned long long)(d->embed_weight?d->embed_weight->byte_size:0));
         return -1;
     }
+    qwn_debug_dump(d, "embed", 0, pos, d->x, D);
     if (d->use_paged_kv && qwn_block_table_append_token(&d->paged_kv,
                                                          &d->paged_table) != 0) {
         fprintf(stderr, "forward err: paged KV pool exhausted at position %d\n", pos);
@@ -2004,9 +3721,10 @@ int qwn_decoder_forward_thinking(QwnDecoder *d,int token,const float **out_logit
             };
             qwn_prefetch_batch(&d->model, batch_tensors, 7);
         }
-        /* Pre-attention norm: prefer per-layer input_layernorm.weight */
-        const QwnTensorDesc *pre_norm = lt->input_norm;
-        if (pre_norm && vector_f32(&d->model, pre_norm, d->scratch.row_f32, D) == 0) {
+        /* Pre-attention norm: prefer cached per-layer input_layernorm.weight */
+        if (lt->input_norm_f32) {
+            rmsnorm(d->xb, d->x, lt->input_norm_f32, D, c->rms_eps);
+        } else if (lt->input_norm && vector_f32(&d->model, lt->input_norm, d->scratch.row_f32, D) == 0) {
             rmsnorm(d->xb, d->x, d->scratch.row_f32, D, c->rms_eps);
         } else {
             rmsnorm(d->xb,d->x,d->norm_weights+(size_t)(2*l)*D,D,c->rms_eps);
@@ -2024,20 +3742,47 @@ int qwn_decoder_forward_thinking(QwnDecoder *d,int token,const float **out_logit
                 fprintf(stderr, "layer %d attn matmul failed\n", l);
                 return -1;
             }
-            add_bias(d,lt->q_bias,d->hidden,q_projection_width);
+            add_bias_cached(d, lt->q_bias_f32, lt->q_bias, d->hidden, q_projection_width);
             if (lt->q_gate_out == Q) {
-                memcpy(d->q, d->hidden, (size_t)Q * sizeof(float));
-                memcpy(d->gate, d->hidden + Q, (size_t)Q * sizeof(float));
+                /* Qwen3.5 packs [query(head_width), gate(head_width)] per
+                 * head, not two global halves.  Splitting at Q mixes the
+                 * query lanes of one head with the gate lanes of another. */
+                for (int h = 0; h < H; h++) {
+                    memcpy(d->q + (size_t)h * hd_this,
+                           d->hidden + (size_t)(2 * h) * hd_this,
+                           (size_t)hd_this * sizeof(float));
+                    memcpy(d->gate + (size_t)h * hd_this,
+                           d->hidden + (size_t)(2 * h + 1) * hd_this,
+                           (size_t)hd_this * sizeof(float));
+                }
             } else {
                 memcpy(d->q, d->hidden, (size_t)Q * sizeof(float));
             }
-            add_bias(d,lt->k_bias,d->k,KV);
-            add_bias(d,lt->v_bias,d->v,KV);
-            if(lt->q_norm&&hd_this&&vector_f32(&d->model,lt->q_norm,d->scratch.row_f32,hd_this)==0)
+            add_bias_cached(d, lt->k_bias_f32, lt->k_bias, d->k, KV);
+            add_bias_cached(d, lt->v_bias_f32, lt->v_bias, d->v, KV);
+            if (lt->q_norm_f32 && hd_this)
+                head_rmsnorm(d->q, H, hd_this, lt->q_norm_f32, c->rms_eps);
+            else if(lt->q_norm&&hd_this&&vector_f32(&d->model,lt->q_norm,d->scratch.row_f32,hd_this)==0)
                 head_rmsnorm(d->q,H,hd_this,d->scratch.row_f32,c->rms_eps);
-            if(lt->k_norm&&hd_this&&vector_f32(&d->model,lt->k_norm,d->scratch.row_f32,hd_this)==0)
+            if (lt->k_norm_f32 && hd_this)
+                head_rmsnorm(d->k, HK, hd_this, lt->k_norm_f32, c->rms_eps);
+            else if(lt->k_norm&&hd_this&&vector_f32(&d->model,lt->k_norm,d->scratch.row_f32,hd_this)==0)
                 head_rmsnorm(d->k,HK,hd_this,d->scratch.row_f32,c->rms_eps);
-            rope(d,d->q,H,hd_this,pos,c->rope_theta);rope(d,d->k,HK,hd_this,pos,c->rope_theta);
+            if (getenv("QWN_DEBUG_ATTN") && l == 3) {
+                double gs = 0.0;
+                for (int i = 0; i < Q; i++)
+                    gs += 1.0 / (1.0 + exp(-(double)d->gate[i]));
+                fprintf(stderr, "[dbg] l=3 gate_mean_sigmoid=%.4f gate0=%g gate1=%g\n",
+                        gs / Q, d->gate[0], d->gate[1]);
+            }
+            const int rope_dim = (c->rope_dim > 0 && c->rope_dim <= hd_this)
+                                 ? c->rope_dim : hd_this;
+            rope(d,d->q,H,hd_this,rope_dim,pos,c->rope_theta);
+            rope(d,d->k,HK,hd_this,rope_dim,pos,c->rope_theta);
+            if (getenv("QWN_DEBUG_ATTN") && (l == 3 || l == 0)) {
+                fprintf(stderr, "[dbg] l=%d rope_dim=%d hd=%d q0=%g q32=%g q64=%g q128=%g\n",
+                        l, rope_dim, hd_this, d->q[0], d->q[32], d->q[64], d->q[128]);
+            }
             if (d->use_q8_kv && d->q8_layers) {
                 if (d->use_cuda_q8_kv) {
                     QwnCudaKvAppendRequest append_request;
@@ -2251,6 +3996,7 @@ int qwn_decoder_forward_thinking(QwnDecoder *d,int token,const float **out_logit
                         d->att + (size_t)h * c->max_ctx,
                         d->ctx + h * hd_this);
                 }
+                apply_attention_gate(d, lt, d->ctx, Q, hd_this);
                 if (lt->o_proj && matmul(d,lt->o_proj,d->ctx,O_IN,D,d->xb)==0) {
                     add_bias(d,lt->o_bias,d->xb,D);
                     vec_add(d->x, d->xb, D);
@@ -2343,21 +4089,34 @@ int qwn_decoder_forward_thinking(QwnDecoder *d,int token,const float **out_logit
                 }
             }
             apply_attention_gate(d, lt, d->ctx, Q, hd_this);
+            if (getenv("QWN_DEBUG_ATTN") && l == 3) {
+                fprintf(stderr, "[dbg] l=3 ctx0=%g ctx1=%g ctx256=%g\n",
+                        d->ctx[0], d->ctx[1], d->ctx[256]);
+            }
             if(lt->o_proj && matmul(d,lt->o_proj,d->ctx,O_IN,D,d->xb)==0) {
-                add_bias(d,lt->o_bias,d->xb,D);
+                add_bias_cached(d, lt->o_bias_f32, lt->o_bias, d->xb, D);
                 vec_add(d->x, d->xb, D);
             }
             }
         }
-        /* Pre-FFN norm: full RMS with per-layer gamma if available */
-        const QwnTensorDesc *post_norm_t = lt->post_norm;
-        if (post_norm_t && vector_f32(&d->model, post_norm_t, d->scratch.row_f32, D) == 0) {
+        if (getenv("QWN_DEBUG_ATTN") && l == 3) {
+            double cn = 0.0, xn = 0.0;
+            for (int i = 0; i < Q; i++) cn += (double)d->ctx[i] * d->ctx[i];
+            for (int i = 0; i < D; i++) xn += (double)d->x[i] * d->x[i];
+            fprintf(stderr, "[dbg] l=3 post-attn ctx_norm=%.3f x_norm=%.3f ctx0=%g\n",
+                    sqrt(cn), sqrt(xn), d->ctx[0]);
+        }
+        /* Pre-FFN norm: full RMS with cached per-layer gamma if available */
+        if (lt->post_norm_f32) {
+            rmsnorm(d->xb, d->x, lt->post_norm_f32, D, c->rms_eps);
+        } else if (lt->post_norm && vector_f32(&d->model, lt->post_norm, d->scratch.row_f32, D) == 0) {
             rmsnorm(d->xb, d->x, d->scratch.row_f32, D, c->rms_eps);
         } else {
             rmsnorm(d->xb,d->x,d->norm_weights+(size_t)(2*l+1)*D,D,c->rms_eps);
         }
         if (lt->is_moe) {
             if (forward_moe(d, lt, D) != 0) return -1;
+            qwn_debug_dump(d, "layer", l, pos, d->x, D);
             continue;
         }
         if(lt->gate_proj && lt->up_proj && lt->down_proj && I) {
@@ -2375,16 +4134,14 @@ int qwn_decoder_forward_thinking(QwnDecoder *d,int token,const float **out_logit
             if(matmul(d,lt->down_proj,d->hidden,I,D,d->xb))return -1;
             vec_add(d->x, d->xb, D);
         }
+        qwn_debug_dump(d, "layer", l, pos, d->x, D);
 
         /* Configurable Thinking Dynamic Checks */
         if (config) {
-            if (config->level == QWN_THINK_LOW && (l + 1) >= config->n_layers_max) {
-                config->last_exit_layer = l;
-                d->runtime_metrics.layers_skipped += (uint64_t)(c->layers - (l + 1));
-                break;
-            }
             if (config->level == QWN_THINK_MEDIUM && (l == c->layers / 2 || l == (c->layers * 3) / 4) && (l + 1 < c->layers)) {
-                if (d->final_norm_weight && vector_f32(&d->model, d->final_norm_weight, d->scratch.row_f32, D) == 0) {
+                if (d->final_norm_f32) {
+                    rmsnorm(d->xb, d->x, d->final_norm_f32, D, c->rms_eps);
+                } else if (d->final_norm_weight && vector_f32(&d->model, d->final_norm_weight, d->scratch.row_f32, D) == 0) {
                     rmsnorm(d->xb, d->x, d->scratch.row_f32, D, c->rms_eps);
                 } else {
                     rmsnorm(d->xb, d->x, d->norm_weights + (size_t)(2 * c->layers) * D, D, c->rms_eps);
@@ -2417,8 +4174,10 @@ int qwn_decoder_forward_thinking(QwnDecoder *d,int token,const float **out_logit
             }
         }
     }
-    /* Final norm: full RMS with per-layer gamma if available */
-    if (d->final_norm_weight &&
+    /* Final norm: full RMS with cached per-layer gamma if available */
+    if (d->final_norm_f32) {
+        rmsnorm(d->xb, d->x, d->final_norm_f32, D, c->rms_eps);
+    } else if (d->final_norm_weight &&
         vector_f32(&d->model, d->final_norm_weight, d->scratch.row_f32, D) == 0) {
         rmsnorm(d->xb, d->x, d->scratch.row_f32, D, c->rms_eps);
     } else {
@@ -2511,16 +4270,26 @@ static int qwn_decoder_mtp_forward_impl(QwnDecoder *d, int token,
         matmul(d, lt->v_proj, d->xb, D, KV, d->v) != 0)
         return -1;
     add_bias(d, lt->q_bias, d->hidden, q_projection_width);
-    memcpy(d->q, d->hidden, (size_t)Q * sizeof(float));
-    if (lt->q_gate_out == Q) memcpy(d->gate, d->hidden + Q, (size_t)Q * sizeof(float));
+    if (lt->q_gate_out == Q) {
+        for (int h = 0; h < H; h++) {
+            memcpy(d->q + (size_t)h * hd,
+                   d->hidden + (size_t)(2 * h) * hd, (size_t)hd * sizeof(float));
+            memcpy(d->gate + (size_t)h * hd,
+                   d->hidden + (size_t)(2 * h + 1) * hd, (size_t)hd * sizeof(float));
+        }
+    } else {
+        memcpy(d->q, d->hidden, (size_t)Q * sizeof(float));
+    }
     add_bias(d, lt->k_bias, d->k, KV);
     add_bias(d, lt->v_bias, d->v, KV);
     if (lt->q_norm && vector_f32(&d->model, lt->q_norm, d->scratch.row_f32, hd) == 0)
         head_rmsnorm(d->q, H, hd, d->scratch.row_f32, c->rms_eps);
     if (lt->k_norm && vector_f32(&d->model, lt->k_norm, d->scratch.row_f32, hd) == 0)
         head_rmsnorm(d->k, HK, hd, d->scratch.row_f32, c->rms_eps);
-    rope(d, d->q, H, hd, pos, c->rope_theta);
-    rope(d, d->k, HK, hd, pos, c->rope_theta);
+    const int rope_dim = (c->rope_dim > 0 && c->rope_dim <= hd)
+                         ? c->rope_dim : hd;
+    rope(d, d->q, H, hd, rope_dim, pos, c->rope_theta);
+    rope(d, d->k, HK, hd, rope_dim, pos, c->rope_theta);
 
     const size_t offset = (size_t)pos * (size_t)KV;
     for (int i = 0; i < KV; i++) {
@@ -2631,6 +4400,926 @@ static int sample_token(const float *logits,int vocab,float temperature,float to
     return id[keep-1];
 }
 
+/* ------------------------------------------------------------------
+ * Chunked prefill.
+ *
+ * The prompt is processed layer-by-layer over a chunk of tokens. Projection
+ * matmuls use the batched Q8_0 kernel, so each weight chunk is fetched once
+ * and reused by every token in the chunk. Attention and the Gated-DeltaNet
+ * recurrence stay per-token because their state is sequential, but they call
+ * the same primitives (paged KV, RoPE, head RMSNorm, recurrence) as the
+ * single-token path, so logits and recurrent state are identical.
+ * ------------------------------------------------------------------ */
+static int prefill_matmul(QwnDecoder *d, const QwnTensorDesc *w,
+                          const float *x, int tokens, int in, int out,
+                          float *y) {
+    if (!d || !w) return -1;
+    qwn_scratch_record_tensor_access(&d->scratch, logical_tensor_category(d, w),
+                                     w->byte_size, d->position > 0);
+    if (tokens <= 1) return matmul(d, w, x, in, out, y);
+    if (d->qwn_cuda.available && w->dtype == QWN_DT_Q8_0) {
+        int cuda_result = cuda_matmul_q8_batch(d, w, x, tokens, in, out, y);
+        if (cuda_result == 0) return 0;
+        if (cuda_result < 0) return -1;
+    }
+    if (!d->qwn_cuda.available && w->dtype == QWN_DT_Q8_0 &&
+        qwn_matmul_q8_0_f32_batch(&d->model, w, x, tokens, in, out,
+                                  &d->scratch, y) == 0)
+        return 0;
+    for (int t = 0; t < tokens; t++)
+        if (matmul(d, w, x + (size_t)t * in, in, out,
+                   y + (size_t)t * out) != 0) return -1;
+    return 0;
+}
+
+static int prefill_attention_token(QwnDecoder *d, const QwnLayerTensors *lt,
+                                   const float *q, const float *k, const float *v,
+                                   const float *gate, int pos, int Q, int KV, int hd) {
+    const int H = d->cfg.heads;
+    const int HK = d->cfg.kv_heads;
+    const int layer = (int)(lt - d->layer_cache);
+    if (!q || !k || !v) return -1;
+    float scale = 1.0f / sqrtf((float)hd);
+    float ratio = (HK > 0) ? ((float)H / HK) : 1.0f;
+    if (d->use_q8_kv && d->q8_layers && !d->qwn_cuda.available) {
+        QwnQ8Cache *cache = &d->q8_layers[layer];
+        if (qwn_q8_cache_append(cache, k, v, KV) != 0) return -1;
+        if (gate) memcpy(d->gate, gate, (size_t)Q * sizeof(float));
+        memset(d->ctx, 0, (size_t)Q * sizeof(float));
+        for (int h = 0; h < H; h++) {
+            int kh = (int)((float)h / ratio);
+            qwn_q8_cache_attention_head(
+                q + (size_t)h * hd, cache, kh, pos, scale,
+                d->att + (size_t)h * d->cfg.max_ctx,
+                d->ctx + (size_t)h * hd);
+        }
+        apply_attention_gate(d, lt, d->ctx, Q, hd);
+        d->runtime_metrics.kv_cache_append_count++;
+        d->runtime_metrics.kv_cache_attention_reads +=
+            (uint64_t)(pos + 1) * (uint64_t)H;
+        d->runtime_metrics.kv_cache_active = 1;
+        snprintf(d->runtime_metrics.kv_cache_mode_actual,
+                 sizeof(d->runtime_metrics.kv_cache_mode_actual), "q8");
+        snprintf(d->runtime_metrics.kv_cache_kernel,
+                 sizeof(d->runtime_metrics.kv_cache_kernel), "q8-scalar");
+        return 0;
+    }
+    if (d->use_turboquant_paper && d->turboquant_paper_layers) {
+        QwnTurboQuantPaperCache *paper = &d->turboquant_paper_layers[layer];
+        if (qwn_turboquant_paper_cache_append(paper, k, v, KV) != 0) return -1;
+        if (gate) memcpy(d->gate, gate, (size_t)Q * sizeof(float));
+        memset(d->ctx, 0, (size_t)Q * sizeof(float));
+        for (int h = 0; h < H; h++) {
+            int kh = (int)((float)h / ratio);
+            float *scores = d->att + (size_t)h * d->cfg.max_ctx;
+            float *context = d->ctx + (size_t)h * hd;
+            for (int t = 0; t <= pos; t++)
+                scores[t] = qwn_turboquant_paper_dot_key(paper, t, kh,
+                                                         q + (size_t)h * hd) * scale;
+            softmax(scores, pos + 1);
+            for (int t = 0; t <= pos; t++)
+                qwn_turboquant_paper_accum_value(paper, t, kh, scores[t], context);
+        }
+        apply_attention_gate(d, lt, d->ctx, Q, hd);
+        d->runtime_metrics.kv_cache_append_count++;
+        d->runtime_metrics.kv_cache_attention_reads +=
+            (uint64_t)(pos + 1) * (uint64_t)H;
+        d->runtime_metrics.kv_cache_active = 1;
+        snprintf(d->runtime_metrics.kv_cache_mode_actual,
+                 sizeof(d->runtime_metrics.kv_cache_mode_actual),
+                 "turboquant-paper");
+        return 0;
+    }
+    if (d->use_turboquant && d->turboquant_layers) {
+        TurboQuantCache *cache = &d->turboquant_layers[layer];
+        qwn_turboquant_quantize_token(
+            k, cache->packed_k + (size_t)pos * cache->token_stride_k, KV);
+        qwn_turboquant_quantize_token(
+            v, cache->packed_v + (size_t)pos * cache->token_stride_v, KV);
+        if (gate) memcpy(d->gate, gate, (size_t)Q * sizeof(float));
+        memset(d->ctx, 0, (size_t)Q * sizeof(float));
+        for (int h = 0; h < H; h++) {
+            int kh = (int)((float)h / ratio);
+            qwn_turboquant_attention_head(
+                q + (size_t)h * hd, cache, layer, h, kh, pos, scale,
+                d->att + (size_t)h * d->cfg.max_ctx,
+                d->ctx + (size_t)h * hd);
+        }
+        apply_attention_gate(d, lt, d->ctx, Q, hd);
+        d->runtime_metrics.kv_cache_append_count++;
+        d->runtime_metrics.kv_cache_attention_reads +=
+            (uint64_t)(pos + 1) * (uint64_t)H;
+        d->runtime_metrics.kv_cache_active = 1;
+        snprintf(d->runtime_metrics.kv_cache_mode_actual,
+                 sizeof(d->runtime_metrics.kv_cache_mode_actual), "qwn-q4-kv");
+        return 0;
+    }
+    if (!d->use_paged_kv) return -1;
+    /* Blocks for the whole chunk were allocated up front; bounce the logical
+     * token count so this token attends only to positions <= pos. */
+    d->paged_table.num_tokens = pos + 1;
+    if (qwn_paged_kv_write(&d->paged_kv, &d->paged_table, layer, pos, k, v) != 0)
+        return -1;
+    if (gate) memcpy(d->gate, gate, (size_t)Q * sizeof(float));
+    memset(d->ctx, 0, (size_t)Q * sizeof(float));
+    for (int h = 0; h < H; h++) {
+        int kh = (h * HK) / H;
+        qwn_paged_attention_gather_head(
+            &d->paged_kv, &d->paged_table, layer, h, kh, q + (size_t)h * hd,
+            d->kv_gather_key + (size_t)h * d->kv_gather_stride,
+            d->kv_gather_value + (size_t)h * d->kv_gather_stride,
+            d->att + (size_t)h * d->cfg.max_ctx,
+            d->ctx + (size_t)h * hd);
+    }
+    apply_attention_gate(d, lt, d->ctx, Q, hd);
+    d->runtime_metrics.kv_cache_append_count++;
+    d->runtime_metrics.kv_cache_attention_reads += (uint64_t)(pos + 1) * (uint64_t)H;
+    d->runtime_metrics.kv_cache_active = 1;
+    snprintf(d->runtime_metrics.kv_cache_mode_actual,
+             sizeof(d->runtime_metrics.kv_cache_mode_actual), "fp16");
+    return 0;
+}
+
+static int prefill_deltanet_token(QwnDecoder *d, const QwnLayerTensors *lt,
+                                  const float *qkv, const float *gate,
+                                  const float *alpha, const float *beta,
+                                  const float *a, const float *dt,
+                                  const float *normw, const float *convw,
+                                  int pos, float *out) {
+    const int inner = d->cfg.ssm_inner;
+    const int state_dim = d->cfg.ssm_state;
+    const int groups = d->cfg.ssm_groups;
+    const int conv_kernel = d->cfg.ssm_conv_kernel;
+    const int layer = (int)(lt - d->layer_cache);
+    const int qk = (inner - groups * state_dim) / 2;
+    const int vdim = groups * state_dim;
+    if (!qkv || !gate || !alpha || !beta || !a || !dt || !normw || !convw || !out ||
+        state_dim <= 0 || groups <= 0 || qk <= 0 || 2 * qk + vdim != inner)
+        return -1;
+    float *work = d->pf_swiglu; /* free until the FFN phase of this layer */
+    memcpy(work, qkv, (size_t)inner * sizeof(float));
+    float *conv_state = d->ssm_conv_states + (size_t)layer * d->ssm_conv_layer_stride;
+    for (int channel = 0; channel < inner; channel++) {
+        const float *weights = convw + (size_t)channel * conv_kernel;
+        float *history = conv_state + (size_t)channel * (conv_kernel - 1);
+        float sum = work[channel] * weights[conv_kernel - 1];
+        for (int i = 0; i < conv_kernel - 1; i++) sum += history[i] * weights[i];
+        for (int i = 0; i + 1 < conv_kernel - 1; i++) history[i] = history[i + 1];
+        history[conv_kernel - 2] = work[channel];
+        work[channel] = sum / (1.0f + expf(-sum));
+    }
+    float *q = work, *k = work + qk, *v = work + 2 * qk;
+    const int q_heads = qk / state_dim;
+    if (q_heads <= 0 || groups % q_heads != 0) return -1;
+    const int k_head_repeat = groups / q_heads;
+    for (int h = 0; h < q_heads; h++) {
+        float *qr = q + h * state_dim;
+        float *kr = k + h * state_dim;
+        double qn = 0.0, kn = 0.0;
+        for (int i = 0; i < state_dim; i++) {
+            qn += (double)qr[i] * qr[i];
+            kn += (double)kr[i] * kr[i];
+        }
+        float qi = 1.0f / sqrtf((float)qn + 1e-12f);
+        float ki = 1.0f / sqrtf((float)kn + 1e-12f);
+        for (int i = 0; i < state_dim; i++) { qr[i] *= qi; kr[i] *= ki; }
+    }
+    float *state_base = d->ssm_states + (size_t)layer * d->ssm_state_layer_stride;
+    for (int h = 0; h < groups; h++) {
+        const int kh = k_head_repeat > 0 ? h / k_head_repeat : (h % q_heads);
+        const float *qr = q + kh * state_dim;
+        const float *kr = k + kh * state_dim;
+        const float *vr = v + h * state_dim;
+        float *orow = out + h * state_dim;
+        float *s = state_base + (size_t)h * state_dim * state_dim;
+        float decay_arg = alpha[h] + dt[h];
+        float decay = expf(fmaxf(-60.0f, fminf(20.0f,
+                         a[h] * qwn_softplus(decay_arg))));
+        float b = qwn_sigmoid(beta[h]);
+        for (int j = 0; j < state_dim; j++) {
+            float *row = s + (size_t)j * state_dim;
+            float dot = 0.0f;
+            for (int i = 0; i < state_dim; i++) { row[i] *= decay; dot += row[i] * kr[i]; }
+            float delta = (vr[j] - dot) * b;
+            for (int i = 0; i < state_dim; i++) row[i] += delta * kr[i];
+            float qdot = 0.0f;
+            for (int i = 0; i < state_dim; i++) qdot += row[i] * qr[i];
+            orow[j] = qdot * (1.0f / sqrtf((float)state_dim));
+        }
+    }
+    head_rmsnorm(out, groups, state_dim, normw, d->cfg.rms_eps);
+    for (int i = 0; i < vdim; i++) {
+        float z = gate[i];
+        out[i] *= z / (1.0f + expf(-z));
+    }
+    (void)pos;
+    return 0;
+}
+
+static int prefill_lm_head(QwnDecoder *d, const float *x, int rows, float *y) {
+    if (!d || !x || !y || rows <= 0 || !d->lm_head_weight) return -1;
+    if (rows > 1 && d->qwn_cuda.available &&
+        d->lm_head_weight->dtype == QWN_DT_Q8_0) {
+        int cuda_result = cuda_matmul_q8_batch(
+            d, d->lm_head_weight, x, rows, d->cfg.hidden, d->cfg.vocab, y);
+        if (cuda_result == 0) return 0;
+        if (cuda_result < 0) return -1;
+    }
+    if (!d->qwn_cuda.available && d->lm_head_weight->dtype == QWN_DT_Q8_0)
+        return qwn_matmul_q8_0_f32_batch(&d->model, d->lm_head_weight, x, rows,
+                                         d->cfg.hidden, d->cfg.vocab,
+                                         &d->scratch, y);
+    for (int t = 0; t < rows; t++)
+        if (matmul(d, d->lm_head_weight, x + (size_t)t * d->cfg.hidden,
+                   d->cfg.hidden, d->cfg.vocab,
+                   y + (size_t)t * d->cfg.vocab) != 0) return -1;
+    return 0;
+}
+
+static int decoder_has_moe(const QwnDecoder *d) {
+    if (!d || !d->layer_cache) return 0;
+    for (int l = 0; l < d->cfg.layers; l++)
+        if (d->layer_cache[l].is_moe) return 1;
+    return 0;
+}
+
+/* Batched routed-MoE FFN.  Tokens are bucketed by selected expert so each
+ * expert's gate/up/down projections run as one batched matmul.  The slot array
+ * keeps every token's top-k partial outputs; the final reduction walks k in
+ * ascending order, matching the per-token forward_moe accumulation. */
+static int prefill_moe(QwnDecoder *d, const QwnLayerTensors *lt, int tokens,int start_pos) {
+    const int D = d->cfg.hidden;
+    const int count = lt->moe_expert_count;
+    const int topk = lt->moe_topk;
+    if (!d->pf_moe_slots || !lt->moe_router || count < 1 ||
+        count > QWN_MOE_MAX_EXPERTS || topk < 1 || topk > QWN_MOE_MAX_TOPK ||
+        tokens < 1 || tokens > 128 || tokens > d->prefill_capacity)
+        return -1;
+    if ((size_t)tokens * (size_t)count >
+        (size_t)d->prefill_capacity * (size_t)d->prefill_max_dim)
+        return -1;
+    d->runtime_metrics.moe_grouped_calls++;
+    d->runtime_metrics.moe_grouped_tokens += (uint64_t)tokens;
+    uint64_t f32_gemv_before = d->runtime_metrics.cuda_f32_gemv_count;
+    if (prefill_matmul(d, lt->moe_router, d->pf_xb, tokens, D, count, d->pf_proj))
+        return -1;
+    if (lt->moe_router->dtype == QWN_DT_F32)
+        d->runtime_metrics.cuda_f32_router_gemv_count +=
+            d->runtime_metrics.cuda_f32_gemv_count - f32_gemv_before;
+
+    int selected[128][QWN_MOE_MAX_TOPK];
+    float weights[128][QWN_MOE_MAX_TOPK];
+    for (int b = 0; b < tokens; b++) {
+        if (moe_select_scores(lt, d->pf_proj + (size_t)b * count, count, topk,
+                              selected[b], weights[b]) != 0)
+            return -1;
+    }
+#ifdef QWN_MOE_TRACE
+    for (int b = 0; b < tokens; b++) {
+        int layer = (int)(lt - d->layer_cache);
+        int pos = start_pos + b;
+        float ids[QWN_MOE_MAX_TOPK], ws[QWN_MOE_MAX_TOPK];
+        qwn_debug_dump(d,"moe_router",layer,pos,d->pf_proj + (size_t)b * count,count);
+        for (int k = 0; k < topk; k++) {
+            ids[k] = (float)selected[b][k]; ws[k] = weights[b][k];
+        }
+        qwn_debug_dump(d,"moe_topk",layer,pos,ids,topk);
+        qwn_debug_dump(d,"moe_weights",layer,pos,ws,topk);
+        qwn_debug_dump(d,"moe_input",layer,pos,d->pf_xb + (size_t)b * D,D);
+    }
+#endif
+    {
+        uint64_t h = d->runtime_metrics.moe_topk_hash;
+        if (h == 0) h = 1469598103934665603ULL;
+        for (int b = 0; b < tokens; b++)
+            for (int k = 0; k < topk; k++) {
+                h ^= (uint64_t)(uint32_t)(selected[b][k] + 1);
+                h *= 1099511628211ULL;
+            }
+        d->runtime_metrics.moe_topk_hash = h;
+    }
+
+    int counts[QWN_MOE_MAX_EXPERTS];
+    int offsets[QWN_MOE_MAX_EXPERTS + 1];
+    int cursor[QWN_MOE_MAX_EXPERTS];
+    int order[128 * QWN_MOE_MAX_TOPK];
+    int slot[128 * QWN_MOE_MAX_TOPK];
+    memset(counts, 0, sizeof(counts));
+    for (int b = 0; b < tokens; b++)
+        for (int k = 0; k < topk; k++) counts[selected[b][k]]++;
+    offsets[0] = 0;
+    for (int e = 0; e < count; e++) offsets[e + 1] = offsets[e] + counts[e];
+    memcpy(cursor, offsets, sizeof(cursor));
+    for (int b = 0; b < tokens; b++) {
+        for (int k = 0; k < topk; k++) {
+            int e = selected[b][k];
+            int pos = cursor[e]++;
+            order[pos] = b;
+            slot[pos] = k;
+        }
+    }
+
+    for (int e = 0; e < count; e++) {
+        int group = counts[e];
+        if (group == 0) continue;
+        d->runtime_metrics.moe_grouped_experts++;
+        const QwnMoeExpert *expert = &lt->moe_experts[e];
+        if (!expert->gate_proj || !expert->up_proj || !expert->down_proj)
+            return -1;
+        int intermediate = (int)expert->gate_proj->shape[1];
+        if (intermediate <= 0 || intermediate > d->prefill_max_dim) return -1;
+        int off = offsets[e];
+        for (int j = 0; j < group; j++) {
+            int b = order[off + j];
+            memcpy(d->pf_swiglu + (size_t)j * D, d->pf_xb + (size_t)b * D,
+                   (size_t)D * sizeof(float));
+        }
+        if (prefill_matmul(d, expert->gate_proj, d->pf_swiglu, group, D,
+                           intermediate, d->pf_proj) ||
+            prefill_matmul(d, expert->up_proj, d->pf_swiglu, group, D,
+                           intermediate, d->pf_proj2))
+            return -1;
+        for (int j = 0; j < group; j++) {
+            float *g = d->pf_proj + (size_t)j * intermediate;
+            float *u = d->pf_proj2 + (size_t)j * intermediate;
+            float *s = d->pf_swiglu + (size_t)j * intermediate;
+            for (int i = 0; i < intermediate; i++)
+                s[i] = (g[i] / (1.0f + expf(-g[i]))) * u[i];
+        }
+        d->runtime_metrics.swiglu_calls++;
+        d->runtime_metrics.swiglu_elements +=
+            (uint64_t)intermediate * (uint64_t)group;
+        if (prefill_matmul(d, expert->down_proj, d->pf_swiglu, group,
+                           intermediate, D, d->pf_proj))
+            return -1;
+        for (int j = 0; j < group; j++) {
+            int b = order[off + j];
+            int k = slot[off + j];
+            float *dst = d->pf_moe_slots + ((size_t)b * topk + k) * D;
+            float *src = d->pf_proj + (size_t)j * D;
+            memcpy(dst, src, (size_t)D * sizeof(float));
+#ifdef QWN_MOE_TRACE
+            {
+                char kind[32];
+                snprintf(kind,sizeof(kind),"moe_k%d_expert",k);
+                qwn_debug_dump(d,kind,(int)(lt - d->layer_cache),start_pos + b,dst,D);
+            }
+#endif
+        }
+    }
+    for (int b = 0; b < tokens; b++) {
+        memset(d->moe_out, 0, (size_t)D * sizeof(float));
+        for (int k = 0; k < topk; k++) {
+            const float *src = d->pf_moe_slots + ((size_t)b * topk + k) * D;
+            float w = weights[b][k];
+            for (int i = 0; i < D; i++) d->moe_out[i] += w * src[i];
+        }
+#ifdef QWN_MOE_TRACE
+        qwn_debug_dump(d,"moe_combine",(int)(lt - d->layer_cache),start_pos + b,
+                       d->moe_out,D);
+#endif
+        vec_add(d->pf_x + (size_t)b * D, d->moe_out, D);
+    }
+    return 0;
+}
+
+static int prefill_chunk(QwnDecoder *d, const int *ids, int total, int start_pos,
+                         QwnThinkingConfig *think) {
+    const int D = d->cfg.hidden;
+    const int H = d->cfg.heads;
+    const int HK = d->cfg.kv_heads;
+    const int HD = d->cfg.head_dim;
+    const int final_tokens = d->use_paged_kv ? d->paged_table.num_tokens + total : 0;
+    if (total > 128) return -1;
+    if (think && think->level == QWN_THINK_LOW) return -1;
+    int n = total; /* active rows; shrinks when a token exits early */
+    int row_pos[128];
+    for (int b = 0; b < n; b++) row_pos[b] = start_pos + b;
+    const int last_pos = start_pos + total - 1;
+    if (d->use_paged_kv) {
+        for (int b = 0; b < total; b++)
+            if (qwn_block_table_append_token(&d->paged_kv, &d->paged_table) != 0)
+                return -1;
+    }
+    for (int b = 0; b < n; b++)
+        if (qwn_row_f32(&d->model, d->embed_weight, ids[b],
+                        d->pf_x + (size_t)b * D, D) != 0) return -1;
+    for (int l = 0; l < d->cfg.layers; l++) {
+        const QwnLayerTensors *lt = &d->layer_cache[l];
+        int Q = lt->q_out ? lt->q_out : (H ? H * HD : 0);
+        int KV = lt->k_out ? lt->k_out : (HK ? HK * HD : 0);
+        int I = lt->ffn_out ? lt->ffn_out : d->cfg.intermediate;
+        int O_IN = (lt->o_proj && lt->o_proj->n_dims == 2) ?
+                   (int)lt->o_proj->shape[0] : (H ? H * HD : Q);
+        int hd_this = (Q && H) ? Q / H : HD;
+        const float *pre_norm = d->norm_weights + (size_t)(2 * l) * D;
+        if (lt->input_norm_f32)
+            pre_norm = lt->input_norm_f32;
+        else if (lt->input_norm && vector_f32(&d->model, lt->input_norm, d->pf_norm, D) == 0)
+            pre_norm = d->pf_norm;
+        for (int b = 0; b < n; b++)
+            rmsnorm(d->pf_xb + (size_t)b * D, d->pf_x + (size_t)b * D,
+                    pre_norm, D, d->cfg.rms_eps);
+        if (lt->is_ssm) {
+            const int inner = d->cfg.ssm_inner;
+            const int groups = d->cfg.ssm_groups;
+            const int state_dim = d->cfg.ssm_state;
+            const int conv_kernel = d->cfg.ssm_conv_kernel;
+            const int vdim = groups * state_dim;
+            if (inner <= 0 || vdim <= 0 || inner > d->prefill_max_dim ||
+                vdim > d->prefill_max_dim || conv_kernel < 2 || conv_kernel > 4 ||
+                inner * conv_kernel > d->prefill_max_dim * 4)
+                return -1;
+            if (prefill_matmul(d, lt->ssm_qkv, d->pf_xb, n, D, inner, d->pf_proj) ||
+                prefill_matmul(d, lt->ssm_gate, d->pf_xb, n, D, vdim, d->pf_proj2) ||
+                prefill_matmul(d, lt->ssm_alpha, d->pf_xb, n, D, groups, d->pf_k) ||
+                prefill_matmul(d, lt->ssm_beta, d->pf_xb, n, D, groups, d->pf_v))
+                return -1;
+            const float *a = lt->ssm_a_f32 ? lt->ssm_a_f32 : d->pf_norm;
+            const float *dt = lt->ssm_dt_f32 ? lt->ssm_dt_f32 : (d->pf_norm + groups);
+            const float *normw = lt->ssm_norm_f32 ? lt->ssm_norm_f32 : (d->pf_norm + 2 * groups);
+            const float *convw = lt->ssm_conv_f32 ? lt->ssm_conv_f32 : d->pf_conv;
+            if (!lt->ssm_a_f32 && vector_f32(&d->model, lt->ssm_a, d->pf_norm, groups) != 0)
+                return -1;
+            if (!lt->ssm_dt_f32 && vector_f32(&d->model, lt->ssm_dt, d->pf_norm + groups, groups) != 0)
+                return -1;
+            if (!lt->ssm_norm_f32 && vector_f32(&d->model, lt->ssm_norm, d->pf_norm + 2 * groups, state_dim) != 0)
+                return -1;
+            if (!lt->ssm_conv_f32) {
+                for (int channel = 0; channel < inner; channel++)
+                    if (qwn_row_f32(&d->model, lt->ssm_conv1d, channel,
+                                    d->pf_conv + (size_t)channel * conv_kernel,
+                                    conv_kernel) != 0) return -1;
+            }
+            for (int b = 0; b < n; b++) {
+                if (prefill_deltanet_token(d, lt,
+                        d->pf_proj + (size_t)b * inner,
+                        d->pf_proj2 + (size_t)b * vdim,
+                        d->pf_k + (size_t)b * groups,
+                        d->pf_v + (size_t)b * groups,
+                        a, dt, normw, convw, row_pos[b],
+                        d->pf_ctx + (size_t)b * vdim) != 0)
+                    return -1;
+            }
+            if (prefill_matmul(d, lt->ssm_out, d->pf_ctx, n, vdim, D, d->pf_xb))
+                return -1;
+            for (int b = 0; b < n; b++) {
+                add_bias_cached(d, lt->o_bias_f32, lt->o_bias, d->pf_xb + (size_t)b * D, D);
+                vec_add(d->pf_x + (size_t)b * D, d->pf_xb + (size_t)b * D, D);
+            }
+        } else if (lt->q_proj && lt->k_proj && lt->v_proj && Q && KV) {
+            int q_projection_width = lt->q_proj_out ? lt->q_proj_out : Q;
+            if (q_projection_width > d->prefill_max_dim || KV > d->prefill_max_dim)
+                return -1;
+            if (prefill_matmul(d, lt->q_proj, d->pf_xb, n, D,
+                               q_projection_width, d->pf_proj) ||
+                prefill_matmul(d, lt->k_proj, d->pf_xb, n, D, KV, d->pf_k) ||
+                prefill_matmul(d, lt->v_proj, d->pf_xb, n, D, KV, d->pf_v))
+                return -1;
+            const float *qn = lt->q_norm_f32 ? lt->q_norm_f32 : d->pf_norm;
+            const float *kn = lt->k_norm_f32 ? lt->k_norm_f32 : (d->pf_norm + hd_this);
+            int have_qn = (lt->q_norm_f32 && hd_this) ||
+                          (lt->q_norm && hd_this &&
+                           vector_f32(&d->model, lt->q_norm, d->pf_norm, hd_this) == 0);
+            int have_kn = (lt->k_norm_f32 && hd_this) ||
+                          (lt->k_norm && hd_this &&
+                           vector_f32(&d->model, lt->k_norm, d->pf_norm + hd_this, hd_this) == 0);
+            const int rope_dim = (d->cfg.rope_dim > 0 && d->cfg.rope_dim <= hd_this)
+                                 ? d->cfg.rope_dim : hd_this;
+            for (int b = 0; b < n; b++) {
+                float *hrow = d->pf_proj + (size_t)b * q_projection_width;
+                add_bias_cached(d, lt->q_bias_f32, lt->q_bias, hrow, q_projection_width);
+                if (lt->q_gate_out == Q) {
+                    for (int h = 0; h < H; h++) {
+                        memcpy(d->q + (size_t)h * hd_this,
+                               hrow + (size_t)(2 * h) * hd_this,
+                               (size_t)hd_this * sizeof(float));
+                        memcpy(d->gate + (size_t)h * hd_this,
+                               hrow + (size_t)(2 * h + 1) * hd_this,
+                               (size_t)hd_this * sizeof(float));
+                    }
+                } else {
+                    memcpy(d->q, hrow, (size_t)Q * sizeof(float));
+                }
+                memcpy(d->k, d->pf_k + (size_t)b * KV, (size_t)KV * sizeof(float));
+                memcpy(d->v, d->pf_v + (size_t)b * KV, (size_t)KV * sizeof(float));
+                add_bias_cached(d, lt->k_bias_f32, lt->k_bias, d->k, KV);
+                add_bias_cached(d, lt->v_bias_f32, lt->v_bias, d->v, KV);
+                if (have_qn) head_rmsnorm(d->q, H, hd_this, qn, d->cfg.rms_eps);
+                if (have_kn) head_rmsnorm(d->k, HK, hd_this, kn, d->cfg.rms_eps);
+                rope(d, d->q, H, hd_this, rope_dim, row_pos[b], d->cfg.rope_theta);
+                rope(d, d->k, HK, hd_this, rope_dim, row_pos[b], d->cfg.rope_theta);
+                if (prefill_attention_token(d, lt, d->q, d->k, d->v, d->gate,
+                                            row_pos[b], Q, KV, hd_this) != 0)
+                    return -1;
+                memcpy(d->pf_ctx + (size_t)b * Q, d->ctx, (size_t)Q * sizeof(float));
+            }
+            if (prefill_matmul(d, lt->o_proj, d->pf_ctx, n, O_IN, D, d->pf_xb))
+                return -1;
+            for (int b = 0; b < n; b++) {
+                add_bias_cached(d, lt->o_bias_f32, lt->o_bias, d->pf_xb + (size_t)b * D, D);
+                vec_add(d->pf_x + (size_t)b * D, d->pf_xb + (size_t)b * D, D);
+            }
+        }
+        const float *post_norm = d->norm_weights + (size_t)(2 * l + 1) * D;
+        if (lt->post_norm_f32)
+            post_norm = lt->post_norm_f32;
+        else if (lt->post_norm && vector_f32(&d->model, lt->post_norm, d->pf_norm, D) == 0)
+            post_norm = d->pf_norm;
+        for (int b = 0; b < n; b++)
+            rmsnorm(d->pf_xb + (size_t)b * D, d->pf_x + (size_t)b * D,
+                    post_norm, D, d->cfg.rms_eps);
+        if (lt->is_moe) {
+            if (prefill_moe(d, lt, n, start_pos) != 0) return -1;
+        } else if (lt->gate_proj && lt->up_proj && lt->down_proj && I) {
+            if (I > d->prefill_max_dim) return -1;
+            if (prefill_matmul(d, lt->gate_proj, d->pf_xb, n, D, I, d->pf_proj) ||
+                prefill_matmul(d, lt->up_proj, d->pf_xb, n, D, I, d->pf_proj2))
+                return -1;
+            for (int b = 0; b < n; b++) {
+                float *g = d->pf_proj + (size_t)b * I;
+                float *u = d->pf_proj2 + (size_t)b * I;
+                float *s = d->pf_swiglu + (size_t)b * I;
+                for (int i = 0; i < I; i++)
+                    s[i] = (g[i] / (1.0f + expf(-g[i]))) * u[i];
+            }
+            d->runtime_metrics.swiglu_calls++;
+            d->runtime_metrics.swiglu_elements += (uint64_t)I * (uint64_t)n;
+            if (prefill_matmul(d, lt->down_proj, d->pf_swiglu, n, I, D, d->pf_xb))
+                return -1;
+            for (int b = 0; b < n; b++)
+                vec_add(d->pf_x + (size_t)b * D, d->pf_xb + (size_t)b * D, D);
+        }
+        if (think) {
+            const int checkpoint = think->level == QWN_THINK_MEDIUM &&
+                (l == d->cfg.layers / 2 || l == (d->cfg.layers * 3) / 4) &&
+                (l + 1 < d->cfg.layers);
+            if (checkpoint) {
+                const float *fn = d->norm_weights +
+                                  (size_t)(2 * d->cfg.layers) * D;
+                if (d->final_norm_f32)
+                    fn = d->final_norm_f32;
+                else if (d->final_norm_weight &&
+                    vector_f32(&d->model, d->final_norm_weight,
+                               d->scratch.row_f32, D) == 0)
+                    fn = d->scratch.row_f32;
+                for (int b = 0; b < n; b++)
+                    rmsnorm(d->pf_xb + (size_t)b * D, d->pf_x + (size_t)b * D,
+                            fn, D, d->cfg.rms_eps);
+                double lm_started = qwn_decode_wall_seconds();
+                if (prefill_lm_head(d, d->pf_xb, n, d->pf_logits) != 0) return -1;
+                d->runtime_metrics.intermediate_lm_head_calls += (uint64_t)n;
+                d->runtime_metrics.intermediate_lm_head_ms +=
+                    (qwn_decode_wall_seconds() - lm_started) * 1000.0;
+                int exit_row[128];
+                memset(exit_row, 0, sizeof(exit_row));
+                int exit_count = 0;
+                for (int b = 0; b < n; b++) {
+                    float conf = qwn_thinking_compute_confidence(
+                        d->pf_logits + (size_t)b * d->cfg.vocab,
+                        d->cfg.vocab, think->temp_threshold);
+                    d->runtime_metrics.early_exit_decisions++;
+                    if (think->confidence_buffer) think->confidence_buffer[l] = conf;
+                    int is_last = row_pos[b] == last_pos;
+                    if (is_last) {
+                        think->last_exit_layer = l;
+                        think->last_confidence = conf;
+                    }
+                    if (conf >= (float)think->early_exit_threshold / 100.0f) {
+                        d->runtime_metrics.layers_skipped +=
+                            (uint64_t)(d->cfg.layers - (l + 1));
+                        exit_row[b] = 1;
+                        exit_count++;
+                        if (is_last) {
+                            memcpy(d->logits,
+                                   d->pf_logits + (size_t)b * d->cfg.vocab,
+                                   (size_t)d->cfg.vocab * sizeof(float));
+                            memcpy(d->x, d->pf_x + (size_t)b * D,
+                                   (size_t)D * sizeof(float));
+                            memcpy(d->xb, d->pf_xb + (size_t)b * D,
+                                   (size_t)D * sizeof(float));
+                        }
+                    }
+                }
+                if (exit_count) {
+                    int w = 0;
+                    for (int b = 0; b < n; b++) {
+                        if (!exit_row[b]) {
+                            if (w != b) {
+                                memmove(d->pf_x + (size_t)w * D,
+                                        d->pf_x + (size_t)b * D,
+                                        (size_t)D * sizeof(float));
+                                row_pos[w] = row_pos[b];
+                            }
+                            w++;
+                        }
+                    }
+                    n = w;
+                    if (n == 0) break;
+                }
+            }
+        }
+    }
+    if (think && n > 0) {
+        const float *fn = d->norm_weights +
+                          (size_t)(2 * d->cfg.layers) * D;
+        if (d->final_norm_f32)
+            fn = d->final_norm_f32;
+        else if (d->final_norm_weight &&
+            vector_f32(&d->model, d->final_norm_weight,
+                       d->scratch.row_f32, D) == 0)
+            fn = d->scratch.row_f32;
+        for (int b = 0; b < n; b++)
+            rmsnorm(d->pf_xb + (size_t)b * D, d->pf_x + (size_t)b * D,
+                    fn, D, d->cfg.rms_eps);
+        double lm_started = qwn_decode_wall_seconds();
+        if (prefill_lm_head(d, d->pf_xb, n, d->pf_logits) != 0) return -1;
+        d->runtime_metrics.final_lm_head_calls += (uint64_t)n;
+        d->runtime_metrics.final_lm_head_ms +=
+            (qwn_decode_wall_seconds() - lm_started) * 1000.0;
+        for (int b = 0; b < n; b++) {
+            float conf = qwn_thinking_compute_confidence(
+                d->pf_logits + (size_t)b * d->cfg.vocab,
+                d->cfg.vocab, think->temp_threshold);
+            if (think->confidence_buffer)
+                think->confidence_buffer[d->cfg.layers - 1] = conf;
+            /* The per-token final tail sets the MTP hidden state for every
+             * token that completes; the last completer wins. */
+            if (d->mtp_last_hidden)
+                memcpy(d->mtp_last_hidden, d->pf_xb + (size_t)b * D,
+                       (size_t)D * sizeof(float));
+            if (row_pos[b] == last_pos) {
+                think->last_exit_layer = d->cfg.layers - 1;
+                think->last_confidence = conf;
+                memcpy(d->logits,
+                       d->pf_logits + (size_t)b * d->cfg.vocab,
+                       (size_t)d->cfg.vocab * sizeof(float));
+                memcpy(d->x, d->pf_x + (size_t)b * D, (size_t)D * sizeof(float));
+                memcpy(d->xb, d->pf_xb + (size_t)b * D, (size_t)D * sizeof(float));
+            }
+        }
+    }
+    if (d->use_paged_kv) d->paged_table.num_tokens = final_tokens;
+    d->position = start_pos + total;
+    return 0;
+}
+
+int qwn_decoder_prefill(QwnDecoder *d, const int *tokens, int count) {
+    if (!d || !tokens || count <= 0) return -1;
+    if (d->qwn_cuda.resident_active && d->qwn_cuda.resident_prefill) {
+        if (d->position + count > d->cfg.max_ctx) return -1;
+        QwnCudaTelemetry telemetry;
+        memset(&telemetry, 0, sizeof(telemetry));
+        qwn_cuda_abi_header_init(&telemetry.header, (uint32_t)sizeof(telemetry));
+        if (d->qwn_cuda.resident_prefill(
+                &d->qwn_cuda.context, &d->qwn_cuda.resident,
+                (const int32_t *)tokens, (uint32_t)count, (uint32_t)d->cfg.layers,
+                1, d->logits, NULL, &telemetry) != QWN_CUDA_STATUS_OK)
+            return -1;
+        qwn_cuda_sync_telemetry(d, &telemetry);
+        d->position += count;
+        d->runtime_metrics.prefill_batch_calls++;
+        d->runtime_metrics.prefill_batch_tokens += (uint64_t)count;
+        d->runtime_metrics.prefill_batch_size = d->prefill_batch > 1 ? d->prefill_batch : 64;
+        snprintf(d->runtime_metrics.prefill_batch_mode,
+                 sizeof(d->runtime_metrics.prefill_batch_mode), "cuda-resident");
+        d->runtime_metrics.final_lm_head_calls++;
+        if (d->startup_metrics.first_real_forward_ms <= 0.0 &&
+            d->startup_started_seconds > 0.0)
+            d->startup_metrics.first_real_forward_ms =
+                (qwn_decode_wall_seconds() - d->startup_started_seconds) * 1000.0;
+        return 0;
+    }
+    if (count == 1) {
+        const float *logits = NULL;
+        return qwn_decoder_forward(d, tokens[0], &logits);
+    }
+    d->runtime_metrics.prefill_batch_calls = 0;
+    d->runtime_metrics.prefill_batch_tokens = 0;
+    if (d->prefill_batch < 2) {
+        snprintf(d->runtime_metrics.prefill_batch_mode,
+                 sizeof(d->runtime_metrics.prefill_batch_mode), "off");
+        for (int i = 0; i < count; i++) {
+            const float *logits = NULL;
+            if (qwn_decoder_forward(d, tokens[i], &logits) != 0) return -1;
+        }
+        return 0;
+    }
+    const char *reason = NULL;
+    if (d->use_turboquant_paper) {
+        /* The paper cache's per-token reference attention is already the
+         * bottleneck; the batch path is measurably slower (11.7 s vs 8.8 s
+         * for 24 tokens), so keep it on the per-token path. */
+        reason = "paper-kv";
+    } else if (d->use_q8_kv || d->use_turboquant) {
+        if (d->qwn_cuda.available) reason = "quantized-kv-cuda";
+        else if ((d->use_q8_kv && !d->q8_layers) ||
+                 (d->use_turboquant && !d->turboquant_layers))
+            reason = "quantized-kv-unavailable";
+    } else if (!d->use_paged_kv) reason = "paged-kv-unavailable";
+    if (!reason && (!d->pf_x || d->prefill_capacity < 2)) reason = "no-workspace";
+    if (!reason && decoder_has_moe(d) && !d->pf_moe_slots) reason = "moe-workspace";
+    if (!reason && d->position + count > d->cfg.max_ctx) reason = "context-limit";
+    if (!reason) {
+        if (!reason && d->cfg.is_qwen35) {
+            int vdim = d->cfg.ssm_groups * d->cfg.ssm_state;
+            if (vdim <= 0 || vdim > d->prefill_max_dim ||
+                d->cfg.ssm_inner > d->prefill_max_dim ||
+                d->cfg.ssm_inner * d->cfg.ssm_conv_kernel > d->prefill_max_dim * 4)
+                reason = "ssm-shape";
+        }
+    }
+    if (reason) {
+        if (strcmp(d->runtime_metrics.prefill_batch_mode, reason) != 0) {
+            snprintf(d->runtime_metrics.prefill_batch_mode,
+                     sizeof(d->runtime_metrics.prefill_batch_mode), "%s", reason);
+            fprintf(stderr, "[prefill] batch disabled (%s); per-token prefill stays active.\n",
+                    reason);
+        }
+        for (int i = 0; i < count; i++) {
+            const float *logits = NULL;
+            if (qwn_decoder_forward(d, tokens[i], &logits) != 0) return -1;
+        }
+        return 0;
+    }
+    int chunk = d->prefill_batch;
+    if (chunk > d->prefill_capacity) chunk = d->prefill_capacity;
+    if (chunk < 2) {
+        for (int i = 0; i < count; i++) {
+            const float *logits = NULL;
+            if (qwn_decoder_forward(d, tokens[i], &logits) != 0) return -1;
+        }
+        return 0;
+    }
+    const int start = d->position;
+    for (int off = 0; off < count; off += chunk) {
+        int n = count - off;
+        if (n > chunk) n = chunk;
+        if (prefill_chunk(d, tokens + off, n, start + off, NULL) != 0) return -1;
+        d->runtime_metrics.prefill_batch_calls++;
+        d->runtime_metrics.prefill_batch_tokens += (uint64_t)n;
+    }
+    snprintf(d->runtime_metrics.prefill_batch_mode,
+             sizeof(d->runtime_metrics.prefill_batch_mode), "q8-chunk");
+    d->runtime_metrics.prefill_batch_size = chunk;
+    int last_n = count % chunk;
+    if (last_n == 0) last_n = chunk;
+    memcpy(d->x, d->pf_x + (size_t)(last_n - 1) * d->cfg.hidden,
+           (size_t)d->cfg.hidden * sizeof(float));
+    d->position = start + count - 1;
+    const float *final_norm = d->norm_weights +
+                              (size_t)(2 * d->cfg.layers) * d->cfg.hidden;
+    if (d->final_norm_f32)
+        final_norm = d->final_norm_f32;
+    else if (d->final_norm_weight &&
+        vector_f32(&d->model, d->final_norm_weight, d->pf_norm, d->cfg.hidden) == 0)
+        final_norm = d->pf_norm;
+    rmsnorm(d->xb, d->x, final_norm, d->cfg.hidden, d->cfg.rms_eps);
+    if (d->mtp_last_hidden)
+        memcpy(d->mtp_last_hidden, d->xb,
+               (size_t)d->cfg.hidden * sizeof(float));
+    double lm_started = qwn_decode_wall_seconds();
+    int lm_rc = matmul(d, d->lm_head_weight, d->xb, d->cfg.hidden,
+                       d->cfg.vocab, d->logits);
+    d->runtime_metrics.final_lm_head_calls++;
+    d->runtime_metrics.final_lm_head_ms +=
+        (qwn_decode_wall_seconds() - lm_started) * 1000.0;
+    if (lm_rc != 0) return -1;
+    d->position = start + count;
+    if (d->startup_metrics.first_real_forward_ms <= 0.0 &&
+        d->startup_started_seconds > 0.0)
+        d->startup_metrics.first_real_forward_ms =
+            (qwn_decode_wall_seconds() - d->startup_started_seconds) * 1000.0;
+    return 0;
+}
+
+int qwn_decoder_prefill_thinking(QwnDecoder *d, const int *tokens, int count,
+                                 QwnThinkingConfig *config) {
+    if (!d || !tokens || count <= 0 || !config) return -1;
+    if (config->level == QWN_THINK_LOW) {
+        fprintf(stderr, "thinking_level=low is disabled: partial-layer truncation is unsupported\n");
+        return -1;
+    }
+    if (d->qwn_cuda.resident_active && d->qwn_cuda.resident_prefill) {
+        if (d->position + count > d->cfg.max_ctx) return -1;
+        uint32_t max_layers = (uint32_t)d->cfg.layers;
+        QwnCudaTelemetry telemetry;
+        memset(&telemetry, 0, sizeof(telemetry));
+        qwn_cuda_abi_header_init(&telemetry.header, (uint32_t)sizeof(telemetry));
+        if (d->qwn_cuda.resident_prefill(
+                &d->qwn_cuda.context, &d->qwn_cuda.resident,
+                (const int32_t *)tokens, (uint32_t)count, max_layers,
+                1, d->logits, NULL, &telemetry) != QWN_CUDA_STATUS_OK)
+            return -1;
+        qwn_cuda_sync_telemetry(d, &telemetry);
+        d->position += count;
+        d->runtime_metrics.prefill_batch_calls++;
+        d->runtime_metrics.prefill_batch_tokens += (uint64_t)count;
+        d->runtime_metrics.prefill_batch_size = d->prefill_batch > 1 ? d->prefill_batch : 64;
+        snprintf(d->runtime_metrics.prefill_batch_mode,
+                 sizeof(d->runtime_metrics.prefill_batch_mode), "cuda-resident");
+        d->runtime_metrics.final_lm_head_calls++;
+        config->last_exit_layer = (int)max_layers - 1;
+        config->last_confidence = qwn_thinking_compute_confidence(
+            d->logits, d->cfg.vocab, config->temp_threshold);
+        if (config->confidence_buffer && config->last_exit_layer >= 0 &&
+            config->last_exit_layer < d->cfg.layers)
+            config->confidence_buffer[config->last_exit_layer] = config->last_confidence;
+        if ((int)max_layers < d->cfg.layers)
+            d->runtime_metrics.layers_skipped +=
+                (uint64_t)count * (uint64_t)(d->cfg.layers - (int)max_layers);
+        if (d->startup_metrics.first_real_forward_ms <= 0.0 &&
+            d->startup_started_seconds > 0.0)
+            d->startup_metrics.first_real_forward_ms =
+                (qwn_decode_wall_seconds() - d->startup_started_seconds) * 1000.0;
+        return 0;
+    }
+    if (count == 1) {
+        const float *logits = NULL;
+        return qwn_decoder_forward_thinking(d, tokens[0], &logits, config);
+    }
+    d->runtime_metrics.prefill_batch_calls = 0;
+    d->runtime_metrics.prefill_batch_tokens = 0;
+    if (d->prefill_batch < 2) {
+        snprintf(d->runtime_metrics.prefill_batch_mode,
+                 sizeof(d->runtime_metrics.prefill_batch_mode), "off");
+        for (int i = 0; i < count; i++) {
+            const float *logits = NULL;
+            if (qwn_decoder_forward_thinking(d, tokens[i], &logits, config) != 0)
+                return -1;
+        }
+        return 0;
+    }
+    const char *reason = NULL;
+    if (d->use_turboquant_paper) {
+        /* The paper cache's per-token reference attention is already the
+         * bottleneck; the batch path is measurably slower (11.7 s vs 8.8 s
+         * for 24 tokens), so keep it on the per-token path. */
+        reason = "paper-kv";
+    } else if (d->use_q8_kv || d->use_turboquant) {
+        if (d->qwn_cuda.available) reason = "quantized-kv-cuda";
+        else if ((d->use_q8_kv && !d->q8_layers) ||
+                 (d->use_turboquant && !d->turboquant_layers))
+            reason = "quantized-kv-unavailable";
+    } else if (!d->use_paged_kv) reason = "paged-kv-unavailable";
+    if (!reason && (!d->pf_x || d->prefill_capacity < 2)) reason = "no-workspace";
+    if (!reason && decoder_has_moe(d) && !d->pf_moe_slots) reason = "moe-workspace";
+    if (!reason && d->position + count > d->cfg.max_ctx) reason = "context-limit";
+    if (!reason) {
+        if (!reason && d->cfg.is_qwen35) {
+            int vdim = d->cfg.ssm_groups * d->cfg.ssm_state;
+            if (vdim <= 0 || vdim > d->prefill_max_dim ||
+                d->cfg.ssm_inner > d->prefill_max_dim ||
+                d->cfg.ssm_inner * d->cfg.ssm_conv_kernel > d->prefill_max_dim * 4)
+                reason = "ssm-shape";
+        }
+        if (!reason) {
+            size_t rows = (size_t)d->prefill_capacity;
+            size_t vocab = (size_t)d->cfg.vocab;
+            if (!d->lm_head_weight || vocab < 1 ||
+                rows > SIZE_MAX / (vocab * sizeof(float))) {
+                reason = "thinking-workspace";
+            } else if (!d->pf_logits) {
+                d->pf_logits = (float *)alloc64(rows * vocab * sizeof(float));
+                if (!d->pf_logits) reason = "thinking-workspace";
+            }
+        }
+    }
+    if (reason) {
+        if (strcmp(d->runtime_metrics.prefill_batch_mode, reason) != 0) {
+            snprintf(d->runtime_metrics.prefill_batch_mode,
+                     sizeof(d->runtime_metrics.prefill_batch_mode), "%s", reason);
+            fprintf(stderr, "[prefill] thinking batch disabled (%s); per-token prefill stays active.\n",
+                    reason);
+        }
+        for (int i = 0; i < count; i++) {
+            const float *logits = NULL;
+            if (qwn_decoder_forward_thinking(d, tokens[i], &logits, config) != 0)
+                return -1;
+        }
+        return 0;
+    }
+    int chunk = d->prefill_batch;
+    if (chunk > d->prefill_capacity) chunk = d->prefill_capacity;
+    const int start = d->position;
+    for (int off = 0; off < count; off += chunk) {
+        int n = count - off;
+        if (n > chunk) n = chunk;
+        if (prefill_chunk(d, tokens + off, n, start + off, config) != 0)
+            return -1;
+        d->runtime_metrics.prefill_batch_calls++;
+        d->runtime_metrics.prefill_batch_tokens += (uint64_t)n;
+    }
+    snprintf(d->runtime_metrics.prefill_batch_mode,
+             sizeof(d->runtime_metrics.prefill_batch_mode), "q8-chunk-think");
+    d->runtime_metrics.prefill_batch_size = chunk;
+    if (d->startup_metrics.first_real_forward_ms <= 0.0 &&
+        d->startup_started_seconds > 0.0)
+        d->startup_metrics.first_real_forward_ms =
+            (qwn_decode_wall_seconds() - d->startup_started_seconds) * 1000.0;
+    return 0;
+}
+
 int qwn_decoder_generate(QwnDecoder *d,const int *prompt,int prompt_count,
                          int max_new_tokens,float temperature,float top_p,
                          void(*callback)(const char*,int,void*),void *opaque){
@@ -2639,7 +5328,62 @@ int qwn_decoder_generate(QwnDecoder *d,const int *prompt,int prompt_count,
     double prefill_started = request_started;
     memset(&d->generation_metrics, 0, sizeof(d->generation_metrics));
     d->generation_metrics.prompt_tokens = prompt_count;
-    for(int i=0;i<prompt_count;i++)if(qwn_decoder_forward(d,prompt[i],&logits)!=0)return -1;
+    if (d->qwn_cuda.resident_active && d->qwn_cuda.resident_prefill &&
+        d->qwn_cuda.resident_forward_greedy && temperature <= 0.0f &&
+        prompt_count > 0) {
+        QwnCudaTelemetry telemetry;
+        memset(&telemetry, 0, sizeof(telemetry));
+        qwn_cuda_abi_header_init(&telemetry.header, (uint32_t)sizeof(telemetry));
+        if (d->position + prompt_count > d->cfg.max_ctx) return -1;
+        if (d->qwn_cuda.resident_prefill(
+                &d->qwn_cuda.context, &d->qwn_cuda.resident,
+                (const int32_t *)prompt, (uint32_t)prompt_count,
+                (uint32_t)d->cfg.layers, 0, NULL, &token, &telemetry) != QWN_CUDA_STATUS_OK)
+            return -1;
+        d->position += prompt_count;
+        d->runtime_metrics.prefill_batch_calls++;
+        d->runtime_metrics.prefill_batch_tokens += (uint64_t)prompt_count;
+        snprintf(d->runtime_metrics.prefill_batch_mode,
+                 sizeof(d->runtime_metrics.prefill_batch_mode), "cuda-resident");
+        d->runtime_metrics.final_lm_head_calls++;
+        double decode_started = qwn_decode_wall_seconds();
+        d->generation_metrics.prefill_ms = (decode_started - prefill_started) * 1000.0;
+        int generated = 0;
+        double first_token_at = 0.0;
+        for (int step = 0; step < max_new_tokens; step++) {
+            if (qwn_is_stop_token(&d->cfg, token)) break;
+            if (first_token_at == 0.0) first_token_at = qwn_decode_wall_seconds();
+            if (callback) {
+                char text[512];
+                int n = tok_decode(&d->tokenizer, &token, 1, text, sizeof(text) - 1);
+                if (n > 0) callback(text, n, opaque);
+            }
+            generated++;
+            if (d->position >= d->cfg.max_ctx) break;
+            if (d->qwn_cuda.resident_forward_greedy(
+                    &d->qwn_cuda.context, &d->qwn_cuda.resident,
+                    (int32_t)token, (uint32_t)d->cfg.layers, -1, -1,
+                    1.0f, 1.0f, &token, NULL, NULL, &telemetry) != QWN_CUDA_STATUS_OK)
+                return -1;
+            d->position++;
+            d->runtime_metrics.final_lm_head_calls++;
+        }
+        qwn_cuda_sync_telemetry(d, &telemetry);
+        double finished = qwn_decode_wall_seconds();
+        d->generation_metrics.generated_tokens = generated;
+        d->generation_metrics.first_token_ms = first_token_at > 0.0 ?
+            (first_token_at - request_started) * 1000.0 : 0.0;
+        d->generation_metrics.decode_wall_ms = generated > 0 ?
+            (finished - decode_started) * 1000.0 : 0.0;
+        if (d->startup_metrics.first_real_forward_ms <= 0.0 &&
+            d->startup_started_seconds > 0.0)
+            d->startup_metrics.first_real_forward_ms =
+                (qwn_decode_wall_seconds() - d->startup_started_seconds) * 1000.0;
+        qwn_decoder_refresh_runtime_metrics(d);
+        return generated;
+    }
+    if(qwn_decoder_prefill(d,prompt,prompt_count)!=0)return -1;
+    logits = d->logits;
     double decode_started = qwn_decode_wall_seconds();
     d->generation_metrics.prefill_ms = (decode_started - prefill_started) * 1000.0;
     int generated=0;
@@ -2649,16 +5393,12 @@ int qwn_decoder_generate(QwnDecoder *d,const int *prompt,int prompt_count,
         token=sample_token(logits,d->cfg.vocab,temperature,top_p,&d->rng_state);
         d->generation_metrics.sampling_ms +=
             (qwn_decode_wall_seconds() - sampling_started) * 1000.0;
-        if(token==d->cfg.eos_id)break;
+        if(qwn_is_stop_token(&d->cfg, token))break;
         if (first_token_at == 0.0) first_token_at = qwn_decode_wall_seconds();
         if(callback) {
-            if (token >= 0 && token < d->tokenizer.n_ids && d->tokenizer.id2str && d->tokenizer.id2str[token]) {
-                const char *s = d->tokenizer.id2str[token];
-                callback(s, (int)strlen(s), opaque);
-            } else {
-                char text[512];int n=tok_decode(&d->tokenizer,&token,1,text,sizeof(text)-1);
-                if(n>0) callback(text,n,opaque);
-            }
+            char text[512];
+            int n = tok_decode(&d->tokenizer, &token, 1, text, sizeof(text)-1);
+            if(n > 0) callback(text, n, opaque);
         }
         generated++;
         if(qwn_decoder_forward(d,token,&logits)!=0)return -1;

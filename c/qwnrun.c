@@ -187,7 +187,8 @@ static void print_runtime_info(const QwnDecoder *decoder) {
             "preferred_kernel_candidate=%s actual_executed_kernel=%s "
             "hot_path_isa_kernel=%s "
             "backend_requested=%s backend_actual=%s backend=%s kernel=%s "
-            "gpu_matmul_count=%llu cpu_fallback_count=%llu gpu_device=%d "
+            "gpu_matmul_count=%llu cpu_fallback_count=%llu "
+            "cuda_f32_gemv_count=%llu cuda_f32_router_gemv_count=%llu gpu_device=%d "
             "cuda_upload_bytes=%llu cuda_resident_bytes=%llu cuda_dll_sha256=%s "
             "requested_threads=%d active_threads=%d openmp_runtime_loaded=%s "
             "hypervsq2_matmul_count=%llu hypervsq2_worker_participations=%llu "
@@ -214,6 +215,8 @@ static void print_runtime_info(const QwnDecoder *decoder) {
             metrics ? metrics->kernel : "unknown",
             (unsigned long long)(metrics ? metrics->cuda_matmul_count : 0),
             (unsigned long long)(metrics ? metrics->cpu_fallback_count : 0),
+            (unsigned long long)(metrics ? metrics->cuda_f32_gemv_count : 0),
+            (unsigned long long)(metrics ? metrics->cuda_f32_router_gemv_count : 0),
             metrics ? metrics->cuda_device : -1,
             (unsigned long long)(metrics ? metrics->cuda_upload_bytes : 0),
             (unsigned long long)(metrics ? metrics->cuda_resident_bytes : 0),
@@ -274,7 +277,8 @@ static void print_runtime_info(const QwnDecoder *decoder) {
             "cuda_dll_loaded=%s memory_backend=mmap prefetch_enabled=true "
             "planned_gpu_bytes=%llu planned_ram_bytes=%llu "
             "planned_nvme_bytes=%llu prefetch_calls=%llu gpu_matmul_count=%llu "
-            "cpu_fallback_count=%llu gpu_resident_bytes=%llu\n",
+            "cpu_fallback_count=%llu cuda_f32_gemv_count=%llu "
+            "cuda_f32_router_gemv_count=%llu gpu_resident_bytes=%llu\n",
             metrics && metrics->backend[0] ? metrics->backend : "CPU",
             decoder->qwn_cuda.available ? "true" : "false",
             (unsigned long long)decoder->residency.gpu_bytes,
@@ -283,6 +287,8 @@ static void print_runtime_info(const QwnDecoder *decoder) {
             (unsigned long long)decoder->prefetch_calls,
             (unsigned long long)(metrics ? metrics->cuda_matmul_count : 0),
             (unsigned long long)(metrics ? metrics->cpu_fallback_count : 0),
+            (unsigned long long)(metrics ? metrics->cuda_f32_gemv_count : 0),
+            (unsigned long long)(metrics ? metrics->cuda_f32_router_gemv_count : 0),
             (unsigned long long)(metrics ? metrics->cuda_resident_bytes : 0));
 }
 
@@ -292,11 +298,83 @@ static void emit_mux(const char *s,int n,void *opaque){
     printf("DATA %s %d\n",o->id,n);fwrite(s,1,(size_t)n,stdout);putchar('\n');fflush(stdout);
 }
 
+#ifdef _WIN32
+static HANDLE g_parent_handle = NULL;
+static DWORD WINAPI qwn_parent_watchdog(LPVOID unused){
+    (void)unused;
+    if(g_parent_handle&&WaitForSingleObject(g_parent_handle,INFINITE)==WAIT_OBJECT_0){
+        /* The gateway died (crash or force-kill): never outlive it. */
+        ExitProcess(0);
+    }
+    return 0;
+}
+static void qwn_watch_parent(void){
+    const char *pid_text=getenv("QWN_PARENT_PID");
+    if(!pid_text||!*pid_text)return;
+    DWORD pid=(DWORD)strtoul(pid_text,NULL,10);
+    if(pid==0)return;
+    g_parent_handle=OpenProcess(SYNCHRONIZE,FALSE,pid);
+    if(!g_parent_handle){ExitProcess(0);}   /* parent already gone */
+    HANDLE thread=CreateThread(NULL,0,qwn_parent_watchdog,NULL,0,NULL);
+    if(thread)CloseHandle(thread);
+}
+#else
+static void qwn_watch_parent(void){}
+#endif
+
+static uint64_t qwn_hash_bytes(uint64_t h, const void *data, size_t bytes) {
+    const unsigned char *p = (const unsigned char *)data;
+    for (size_t i = 0; i < bytes; i++) { h ^= p[i]; h *= 1099511628211ULL; }
+    return h;
+}
+
+/* State checksums for prefill A/B evidence. KV is hashed over the logical
+ * tokens only, so reuse of physical pages between runs cannot hide a
+ * difference; the GDN recurrent/conv states are contiguous. */
+static uint64_t qwn_prefill_kv_hash(const QwnDecoder *d) {
+    uint64_t h = 1469598103934665603ULL;
+    if (d->use_paged_kv) {
+        const QwnKVBlockPool *pool = &d->paged_kv;
+        int HD = pool->head_dim, HK = pool->kv_heads;
+        int tokens = d->paged_table.num_tokens;
+        size_t block_stride = (size_t)pool->layers * (size_t)HK *
+                              QWN_PAGE_BLOCK_SIZE * (size_t)HD;
+        for (int l = 0; l < pool->layers; l++) {
+            for (int t = 0; t < tokens; t++) {
+                int bi = t / QWN_PAGE_BLOCK_SIZE;
+                int off = t % QWN_PAGE_BLOCK_SIZE;
+                if (!d->paged_table.block_ids || bi >= d->paged_table.block_count) continue;
+                int phys = d->paged_table.block_ids[bi];
+                size_t base = (size_t)phys * block_stride +
+                              (size_t)l * (size_t)HK * QWN_PAGE_BLOCK_SIZE * (size_t)HD;
+                for (int kh = 0; kh < HK; kh++) {
+                    size_t o = base + (size_t)kh * QWN_PAGE_BLOCK_SIZE * (size_t)HD +
+                               (size_t)off * (size_t)HD;
+                    h = qwn_hash_bytes(h, pool->key_data + o, (size_t)HD * 2);
+                    h = qwn_hash_bytes(h, pool->val_data + o, (size_t)HD * 2);
+                }
+            }
+        }
+    }
+    return h;
+}
+
+static uint64_t qwn_prefill_gdn_hash(const QwnDecoder *d) {
+    uint64_t h = 1469598103934665603ULL;
+    if (d->ssm_states)
+        h = qwn_hash_bytes(h, d->ssm_states,
+                           (size_t)d->cfg.layers * d->ssm_state_layer_stride * sizeof(float));
+    if (d->ssm_conv_states)
+        h = qwn_hash_bytes(h, d->ssm_conv_states,
+                           (size_t)d->cfg.layers * d->ssm_conv_layer_stride * sizeof(float));
+    return h;
+}
+
 static int serve_mode(const char *model, const QwnRuntimeConfig *runtime_config){
     QwnRuntimeConfig config;
     if (runtime_config) config = *runtime_config;
     else qwn_runtime_config_default(&config);
-    if (getenv("CTX") && atoi(getenv("CTX")) > 0) config.context_size = atoi(getenv("CTX"));
+    qwn_watch_parent();    if (getenv("CTX") && atoi(getenv("CTX")) > 0) config.context_size = atoi(getenv("CTX"));
     if (getenv("NGEN") && atoi(getenv("NGEN")) > 0) config.max_tokens = atoi(getenv("NGEN"));
     print_build_info(&config);
     double serve_started = wall_seconds();
@@ -338,13 +416,117 @@ static int serve_mode(const char *model, const QwnRuntimeConfig *runtime_config)
     char line[512];
     while(fgets(line,sizeof(line),stdin)){
         char id[64];int slot=0,bytes=0,max_tokens=config.max_tokens;float temp=0,top_p=1;int token_fwd=0;
+        int prefill_count=0,prefill_base=0,think_threshold=-1;
+        char think_level[16]={0};
         if(strncmp(line,"PING",4)==0){
             printf("PONG\n");fflush(stdout);
         }else if(strncmp(line,"CONFIG",6)==0){
-            printf("CONFIG dim=%d vocab=%d layers=%d\n",d.cfg.hidden,d.cfg.vocab,d.cfg.layers);fflush(stdout);
+            printf("CONFIG dim=%d vocab=%d layers=%d head_dim=%d rope_dim=%d ssm_inner=%d ssm_groups=%d\n",d.cfg.hidden,d.cfg.vocab,d.cfg.layers,d.cfg.head_dim,d.cfg.rope_dim,d.cfg.ssm_inner,d.cfg.ssm_groups);fflush(stdout);
         }else if(strncmp(line,"RESET",5)==0){
             qwn_decoder_reset(&d);
             printf("RESET\n");fflush(stdout);
+        }else if(sscanf(line,"BATCH %d",&token_fwd)==1){
+            int requested = token_fwd < 0 ? 0 : token_fwd;
+            if (requested > d.prefill_capacity) requested = d.prefill_capacity;
+            d.prefill_batch = requested;
+            printf("BATCH %d capacity=%d\n", d.prefill_batch, d.prefill_capacity);fflush(stdout);
+        }else if(sscanf(line,"PREFILL_IDS %d %d",&prefill_count,&prefill_base)==2){
+            if(prefill_count<1||prefill_count>4096){
+                printf("ERROR invalid-prefill-count\n");fflush(stdout);continue;
+            }
+            qwn_decoder_reset(&d);
+            if(prefill_count>d.cfg.max_ctx){
+                printf("ERROR context-limit\n");fflush(stdout);continue;
+            }
+            int *pids=(int*)malloc((size_t)prefill_count*sizeof(int));
+            if(!pids){printf("ERROR out-of-memory\n");fflush(stdout);continue;}
+            for(int i=0;i<prefill_count;i++){
+                int id_value=(prefill_base+i*37)%d.cfg.vocab;
+                if(id_value<0)id_value+=d.cfg.vocab;
+                pids[i]=id_value;
+            }
+            double t0=wall_seconds();
+            int prefill_rc=qwn_decoder_prefill(&d,pids,prefill_count);
+            double prefill_ms=(wall_seconds()-t0)*1000.0;
+            free(pids);
+            if(prefill_rc!=0){
+                printf("ERROR prefill-failed\n");fflush(stdout);continue;
+            }
+            printf("PREFILL_DONE tokens=%d prefill_ms=%.3f batch=%d calls=%llu btokens=%llu mode=%s "
+                   "moe_calls=%llu moe_tokens=%llu moe_experts=%llu moe_hash=%016llx\n",
+                   prefill_count,prefill_ms,d.prefill_batch,
+                   (unsigned long long)d.runtime_metrics.prefill_batch_calls,
+                   (unsigned long long)d.runtime_metrics.prefill_batch_tokens,
+                   d.runtime_metrics.prefill_batch_mode[0]?
+                       d.runtime_metrics.prefill_batch_mode:"Unavailable",
+                   (unsigned long long)d.runtime_metrics.moe_grouped_calls,
+                   (unsigned long long)d.runtime_metrics.moe_grouped_tokens,
+                   (unsigned long long)d.runtime_metrics.moe_grouped_experts,
+                   (unsigned long long)d.runtime_metrics.moe_topk_hash);
+            printf("LOGITS %d\n",d.cfg.vocab);
+            for(int i=0;i<d.cfg.vocab;i++)printf("%.9g\n",d.logits[i]);
+            printf("STATE kv=%016llx gdn=%016llx pos=%d\n",
+                   (unsigned long long)qwn_prefill_kv_hash(&d),
+                   (unsigned long long)qwn_prefill_gdn_hash(&d),d.position);
+            fflush(stdout);
+        }else if(sscanf(line,"TPREFILL %d %d %15s %d",&prefill_count,&prefill_base,
+                        think_level,&think_threshold)>=3){
+            if(prefill_count<1||prefill_count>4096){
+                printf("ERROR invalid-prefill-count\n");fflush(stdout);continue;
+            }
+            if(strcmp(think_level,"low")!=0&&strcmp(think_level,"medium")!=0&&
+               strcmp(think_level,"high")!=0){
+                printf("ERROR invalid-thinking-level\n");fflush(stdout);continue;
+            }
+            qwn_decoder_reset(&d);
+            if(prefill_count>d.cfg.max_ctx){
+                printf("ERROR context-limit\n");fflush(stdout);continue;
+            }
+            int *pids=(int*)malloc((size_t)prefill_count*sizeof(int));
+            if(!pids){printf("ERROR out-of-memory\n");fflush(stdout);continue;}
+            for(int i=0;i<prefill_count;i++){
+                int id_value=(prefill_base+i*37)%d.cfg.vocab;
+                if(id_value<0)id_value+=d.cfg.vocab;
+                pids[i]=id_value;
+            }
+            QwnThinkingConfig think=qwn_thinking_default_config(
+                qwn_thinking_parse_level(think_level));
+            if(think_threshold>=0)think.early_exit_threshold=think_threshold;
+            float *conf=(float*)calloc((size_t)d.cfg.layers,sizeof(float));
+            if(!conf){free(pids);printf("ERROR out-of-memory\n");fflush(stdout);continue;}
+            think.confidence_buffer=conf;
+            double t0=wall_seconds();
+            int prefill_rc=qwn_decoder_prefill_thinking(&d,pids,prefill_count,&think);
+            double prefill_ms=(wall_seconds()-t0)*1000.0;
+            free(pids);
+            if(prefill_rc!=0){
+                free(conf);printf("ERROR prefill-failed\n");fflush(stdout);continue;
+            }
+            printf("PREFILL_DONE tokens=%d prefill_ms=%.3f batch=%d calls=%llu btokens=%llu mode=%s "
+                   "moe_calls=%llu moe_tokens=%llu moe_experts=%llu moe_hash=%016llx\n",
+                   prefill_count,prefill_ms,d.prefill_batch,
+                   (unsigned long long)d.runtime_metrics.prefill_batch_calls,
+                   (unsigned long long)d.runtime_metrics.prefill_batch_tokens,
+                   d.runtime_metrics.prefill_batch_mode[0]?
+                       d.runtime_metrics.prefill_batch_mode:"Unavailable",
+                   (unsigned long long)d.runtime_metrics.moe_grouped_calls,
+                   (unsigned long long)d.runtime_metrics.moe_grouped_tokens,
+                   (unsigned long long)d.runtime_metrics.moe_grouped_experts,
+                   (unsigned long long)d.runtime_metrics.moe_topk_hash);
+            printf("LOGITS %d\n",d.cfg.vocab);
+            for(int i=0;i<d.cfg.vocab;i++)printf("%.9g\n",d.logits[i]);
+            printf("THINK level=%s exit=%d confidence=%.9g buffer_hash=%016llx decisions=%llu skipped=%llu\n",
+                   qwn_thinking_level_name(think.level),think.last_exit_layer,
+                   think.last_confidence,
+                   (unsigned long long)qwn_hash_bytes(1469598103934665603ULL,(const void*)conf,
+                                                       (size_t)d.cfg.layers*sizeof(float)),
+                   (unsigned long long)d.runtime_metrics.early_exit_decisions,
+                   (unsigned long long)d.runtime_metrics.layers_skipped);
+            printf("STATE kv=%016llx gdn=%016llx pos=%d\n",
+                   (unsigned long long)qwn_prefill_kv_hash(&d),
+                   (unsigned long long)qwn_prefill_gdn_hash(&d),d.position);
+            free(conf);
+            fflush(stdout);
         }else if(sscanf(line,"MTP_FORWARD %d",&token_fwd)==1){
             const float *l_out=NULL;
             if (qwn_decoder_mtp_forward(&d,token_fwd,&l_out) != 0) {
@@ -362,16 +544,45 @@ static int serve_mode(const char *model, const QwnRuntimeConfig *runtime_config)
                 printf("%f\n",l_out[i]);
             }
             fflush(stdout);
-        }else if(sscanf(line,"SUBMIT %63s %d %d %d %f %f",id,&slot,&bytes,&max_tokens,&temp,&top_p)==6){
+        }else if(sscanf(line,"TOKENIZE %d",&bytes)==1){
+            if(bytes<0||bytes>(16<<20)){
+                printf("ERROR invalid-tokenize-size\n");fflush(stdout);continue;
+            }
+            char *text=(char*)malloc((size_t)bytes+1);
+            if(!text){printf("ERROR out-of-memory\n");fflush(stdout);continue;}
+            if(fread(text,1,(size_t)bytes,stdin)!=(size_t)bytes){free(text);break;}
+            text[bytes]=0;
+            if(fgetc(stdin)!='\n'){free(text);break;}
+            int token_cap=d.cfg.max_ctx>0?d.cfg.max_ctx:4096;
+            int *token_ids=(int*)malloc((size_t)token_cap*sizeof(int));
+            if(!token_ids){free(text);printf("ERROR out-of-memory\n");fflush(stdout);continue;}
+            int token_count=tok_encode(&d.tokenizer,text,bytes,token_ids,token_cap);
+            free(text);
+            if(token_count<0)token_count=0;
+            printf("TOKENS %d\n",token_count);
+            for(int i=0;i<token_count;i++)printf("%d\n",token_ids[i]);
+            free(token_ids);
+            fflush(stdout);
+        }else if(strncmp(line,"SUBMIT ",7)==0){
+            char req_thinking_opt[32]="";
+            int scanned=sscanf(line,"SUBMIT %63s %d %d %d %f %f thinking=%31s",
+                               id,&slot,&bytes,&max_tokens,&temp,&top_p,req_thinking_opt);
+            if(scanned>=6){
             double request_started = wall_seconds();
             (void)slot;
             if(bytes<0||bytes>(16<<20)){printf("ERROR %s invalid-prompt-size\n",id);fflush(stdout);continue;}
-            if(!isfinite(temp)||!isfinite(top_p)||temp<0.0f||top_p<0.0f||top_p>1.0f){
-                printf("ERROR %s invalid-sampling-options\n",id);fflush(stdout);continue;
-            }
             char *prompt=(char*)malloc((size_t)bytes+1);if(!prompt){printf("ERROR %s out-of-memory\n",id);fflush(stdout);continue;}
             if(fread(prompt,1,(size_t)bytes,stdin)!=(size_t)bytes){free(prompt);break;}
             prompt[bytes]=0;if(fgetc(stdin)!='\n'){free(prompt);break;}
+            if(!isfinite(temp)||!isfinite(top_p)||temp<0.0f||top_p<0.0f||top_p>1.0f){
+                free(prompt);printf("ERROR %s invalid-sampling-options\n",id);fflush(stdout);continue;
+            }
+            if(req_thinking_opt[0] &&
+               strcmp(req_thinking_opt,"none")!=0 &&
+               strcmp(req_thinking_opt,"medium")!=0 && strcmp(req_thinking_opt,"high")!=0){
+                free(prompt);printf("ERROR %s invalid-thinking-level\n",id);fflush(stdout);continue;
+            }
+            const char *req_thinking = req_thinking_opt[0] ? req_thinking_opt : config.thinking_mode;
             int effective_ctx = d.cfg.max_ctx;
             int *ids=(int*)malloc((size_t)effective_ctx*sizeof(int));if(!ids){free(prompt);printf("ERROR %s out-of-memory\n",id);fflush(stdout);continue;}
             int count=tok_encode(&d.tokenizer,prompt,bytes,ids,effective_ctx-1);
@@ -405,10 +616,10 @@ static int serve_mode(const char *model, const QwnRuntimeConfig *runtime_config)
                     speculative_counters = *qwn_speculative_counters(&speculative);
                     qwn_speculative_free(&speculative);
                 }
-            } else if (strcmp(config.thinking_mode, "none") == 0) {
+            } else if (strcmp(req_thinking, "none") == 0) {
                 generated=qwn_decoder_generate(&d,ids,count,max_tokens,temp,top_p,emit_mux,&out);
             } else {
-                QwnThinkingLevel level = qwn_thinking_parse_level(config.thinking_mode);
+                QwnThinkingLevel level = qwn_thinking_parse_level(req_thinking);
                 QwnThinkingConfig thinking = qwn_thinking_default_config(level);
                 generated=qwn_decoder_generate_thinking(&d,ids,count,max_tokens,temp,top_p,
                                                         &thinking,emit_mux,&out);
@@ -429,6 +640,7 @@ static int serve_mode(const char *model, const QwnRuntimeConfig *runtime_config)
                    "first_token_ms=%.3f decode_wall_ms=%.3f "
                    "decode_tok_per_sec=%.6f sampling_ms=%.3f kv_reset_ms=%.3f pid=%lu actual_device=%d backend_actual=%s "
                    "kernel=%s cuda_dll_sha256=%s gpu_matmul_count=%llu cpu_fallback_count=%llu "
+                   "cuda_f32_gemv_count=%llu cuda_f32_router_gemv_count=%llu "
                    "gpu_kernel_launch_count=%llu gpu_projection_count=%llu "
                    "gpu_upload_count=%llu gpu_upload_bytes=%llu gpu_resident_bytes=%llu "
                    "unsupported_projection_count=%llu "
@@ -474,6 +686,8 @@ static int serve_mode(const char *model, const QwnRuntimeConfig *runtime_config)
                    d.runtime_metrics.cuda_dll_hash[0] ? d.runtime_metrics.cuda_dll_hash : "Unavailable",
                    (unsigned long long)d.runtime_metrics.cuda_matmul_count,
                    (unsigned long long)d.runtime_metrics.cpu_fallback_count,
+                   (unsigned long long)d.runtime_metrics.cuda_f32_gemv_count,
+                   (unsigned long long)d.runtime_metrics.cuda_f32_router_gemv_count,
                    (unsigned long long)d.runtime_metrics.gpu_kernel_launch_count,
                    (unsigned long long)d.runtime_metrics.gpu_projection_count,
                    (unsigned long long)d.runtime_metrics.gpu_upload_count,
@@ -519,8 +733,8 @@ static int serve_mode(const char *model, const QwnRuntimeConfig *runtime_config)
                    (unsigned long long)d.runtime_metrics.logical_kv_bytes,
                    (unsigned long long)d.runtime_metrics.logical_activation_bytes,
                    (unsigned long long)d.runtime_metrics.logical_temporary_bytes,
-                   config.thinking_mode,
-                   strcmp(config.thinking_mode, "none") == 0 ? "qwn_decoder_generate" : "qwn_decoder_generate_thinking",
+                   req_thinking,
+                   strcmp(req_thinking, "none") == 0 ? "qwn_decoder_generate" : "qwn_decoder_generate_thinking",
                    qwn_runtime_backend_name(config.backend), config.context_size, config.max_tokens,
                    config.seed, config.kv_cache_mode,
                    d.runtime_metrics.kv_cache_mode_actual,
@@ -547,6 +761,10 @@ static int serve_mode(const char *model, const QwnRuntimeConfig *runtime_config)
                    (wall_seconds() - request_started) * 1000.0);
             fflush(stdout);
             print_runtime_info(&d);
+            } else {
+                printf("ERROR unknown malformed-submit\n");
+                fflush(stdout);
+            }
         }else if(sscanf(line,"CANCEL %63s",id)==1){
             printf("ERROR %s CANCELLED\n",id);fflush(stdout);
         }
@@ -554,13 +772,100 @@ static int serve_mode(const char *model, const QwnRuntimeConfig *runtime_config)
     qwn_decoder_close(&d);return 0;
 }
 
+#ifdef _WIN32
+/* The MSVC CRT exposes argv through the active ANSI code page.  Arabic and
+ * other non-ASCII prompts would reach the UTF-8 tokenizer as mojibake. */
+static char **qwn_utf8_argv(int *out_argc){
+    typedef LPWSTR *(WINAPI *cmdline_to_argv_fn)(LPCWSTR,int*);
+    HMODULE shell=LoadLibraryW(L"shell32.dll");
+    if(!shell) return NULL;
+    cmdline_to_argv_fn convert=(cmdline_to_argv_fn)(void*)GetProcAddress(shell,"CommandLineToArgvW");
+    if(!convert){ FreeLibrary(shell); return NULL; }
+    int wargc=0;
+    LPWSTR *wargv=convert(GetCommandLineW(),&wargc);
+    if(!wargv){ FreeLibrary(shell); return NULL; }
+    char **args=(char**)calloc((size_t)wargc+1,sizeof(char*));
+    if(!args){ LocalFree(wargv); FreeLibrary(shell); return NULL; }
+    for(int i=0;i<wargc;i++){
+        int n=WideCharToMultiByte(CP_UTF8,0,wargv[i],-1,NULL,0,NULL,NULL);
+        if(n<=0){ n=1; }
+        args[i]=(char*)malloc((size_t)n);
+        if(!args[i] || WideCharToMultiByte(CP_UTF8,0,wargv[i],-1,args[i],n,NULL,NULL)<=0){
+            for(int j=0;j<i;j++) free(args[j]);
+            free(args); LocalFree(wargv); FreeLibrary(shell); return NULL;
+        }
+    }
+    LocalFree(wargv); FreeLibrary(shell);
+    *out_argc=wargc;
+    return args;
+}
+#endif
+
+static void print_usage(void) {
+    fprintf(stderr,
+        "Qwanto Native Inference Engine (qwnrun)\n"
+        "usage:\n"
+        "  qwnrun model.qwn 'prompt' [max_tokens] [ctx] [options]\n"
+        "  qwnrun model.qwn --serve [options]\n"
+        "  qwnrun --build-info [--json] | --list-gpus | --version\n\n"
+        "options:\n"
+        "  --backend auto|cpu|cuda    Compute backend (default: auto)\n"
+        "  --gpu                      Shorthand for --backend cuda\n"
+        "  --gpu-device N             CUDA device index\n"
+        "  --threads N                CPU worker threads (default: physical cores)\n"
+        "  --ctx-size N               Context window tokens (default: 4096)\n"
+        "  --max-tokens N             Max tokens to generate (default: 256)\n"
+        "  --temp F / --top-p F       Sampling temperature and nucleus top-p\n"
+        "  --seed N                   RNG seed\n"
+        "  --thinking none|medium|high       Thinking / early-exit mode (default: medium)\n"
+        "  --expected-sha256 HEX64    Expected SHA-256 digest for model verification\n"
+        "  --register-model           Register a verified model in verified-models.json (requires expected SHA-256 or manifest)\n"
+        "  --kv-cache fp16|q8|turboquant-q4|turboquant-paper|auto\n"
+        "  --kernel auto|scalar|avx2|vnni\n"
+        "  --prefill-batch N          Batched prefill chunk size (0..128, default: 64)\n"
+        "  --speculative              Use native MTP speculative decoding\n"
+        "  --ppl                      Evaluate perplexity on the prompt\n");
+}
+
+static int run_register_command(const char *model_path, int argc, char **argv, int start_idx) {
+    QwnRuntimeConfig reg_cfg;
+    char reg_err[256];
+    if (qwn_runtime_config_parse(&reg_cfg, argc, argv, start_idx, reg_err, sizeof(reg_err)) != 0) {
+        fprintf(stderr, "qwnrun: %s\n", reg_err);
+        return 2;
+    }
+    const char *reg_error = NULL;
+    if (qwn_register_verified_model(model_path, reg_cfg.expected_sha256, &reg_error) != 0) {
+        fprintf(stderr, "qwnrun register error: %s\n", reg_error ? reg_error : "registration failed");
+        return 1;
+    }
+    char hex[65] = {0};
+    if (qwn_sha256_file_hex(model_path, hex) != 0) snprintf(hex, sizeof(hex), "verified");
+    printf("REGISTERED %s sha256=%s\n", model_path, hex);
+    return 0;
+}
+
 int main(int argc,char **argv){
+#ifdef _WIN32
+    int utf8_argc=0;
+    char **utf8_argv=qwn_utf8_argv(&utf8_argc);
+    if(utf8_argv){ argc=utf8_argc; argv=utf8_argv; }
+    SetConsoleOutputCP(CP_UTF8);
+#endif
     double process_started = wall_seconds();
 #ifdef _WIN32
     _setmode(_fileno(stdin),_O_BINARY);
     _setmode(_fileno(stdout),_O_BINARY);
 #endif
     g_executable_path = argc > 0 ? argv[0] : NULL;
+    if (argc >= 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
+        print_usage();
+        return 0;
+    }
+    if (argc >= 2 && (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-v") == 0)) {
+        printf("qwnrun (Qwanto Native Engine)\n");
+        return 0;
+    }
     if (argc >= 2 && strcmp(argv[1], "--build-info") == 0) {
         QwnRuntimeConfig config;
         char config_error[256];
@@ -578,6 +883,16 @@ int main(int argc,char **argv){
     if (argc >= 2 && (strcmp(argv[1], "--list-gpus") == 0 || strcmp(argv[1], "-l") == 0)) {
         qwn_gpu_list_all_devices();
         return 0;
+    }
+    if (argc >= 2 && strcmp(argv[1], "--register-model") == 0) {
+        if (argc < 3 || argv[2][0] == '-') {
+            fprintf(stderr, "qwnrun: --register-model requires <model.qwn> [--expected-sha256 HEX64]\n");
+            return 2;
+        }
+        return run_register_command(argv[2], argc, argv, 3);
+    }
+    if (argc >= 3 && strcmp(argv[2], "--register-model") == 0) {
+        return run_register_command(argv[1], argc, argv, 3);
     }
     if (argc >= 3 && strcmp(argv[2], "--serve") == 0) {
         QwnRuntimeConfig config; char config_error[256];
@@ -619,12 +934,18 @@ int main(int argc,char **argv){
         return serve_mode(model, &config);
     }
     if(argc<3){
-        fprintf(stderr,"usage: qwnrun model.qwn 'prompt' [max_tokens] [ctx] [--backend cpu|cuda|auto] [--gpu-device N] [--threads N] [--ctx-size N] [--max-tokens N] [--kv-cache fp16|q8|turboquant-q4|turboquant-paper|auto] [--quantization auto|q4_0|hyper_vsq2|fp16|fp32] [--kernel auto|scalar|avx2|vnni] [--seed N]\n");
+        print_usage();
         return 2;
     }
 
     const char *model_path = argv[1];
     const char *prompt_str = argv[2];
+    for (int a = 1; a < argc; a++) {
+        if (strcmp(argv[a], "--help") == 0 || strcmp(argv[a], "-h") == 0) {
+            print_usage();
+            return 0;
+        }
+    }
     QwnRuntimeConfig runtime_config;
     char config_error[256];
     if (qwn_runtime_config_parse(&runtime_config, argc, argv, 3,
@@ -634,7 +955,9 @@ int main(int argc,char **argv){
     }
     bool has_max_flag = false;
     bool has_ctx_flag = false;
+    int first_opt = argc;
     for (int a = 3; a < argc; a++) {
+        if (first_opt == argc && argv[a][0] == '-') first_opt = a;
         if (strcmp(argv[a], "--max-tokens") == 0) has_max_flag = true;
         if (strcmp(argv[a], "--ctx-size") == 0) has_ctx_flag = true;
         if (strcmp(argv[a], "--list-gpus") == 0) {
@@ -642,8 +965,24 @@ int main(int argc,char **argv){
             return 0;
         }
     }
-    if (!has_max_flag && argc > 3 && argv[3][0] != '-') runtime_config.max_tokens = atoi(argv[3]);
-    if (!has_ctx_flag && argc > 4 && argv[4][0] != '-') runtime_config.context_size = atoi(argv[4]);
+    if (!has_max_flag && first_opt > 3) {
+        char *end = NULL;
+        long v = strtol(argv[3], &end, 10);
+        if (end == argv[3] || *end || v <= 0 || v > 2147483647L) {
+            fprintf(stderr, "qwnrun: invalid max_tokens '%s'\n", argv[3]);
+            return 2;
+        }
+        runtime_config.max_tokens = (int)v;
+    }
+    if (!has_ctx_flag && first_opt > 4) {
+        char *end = NULL;
+        long v = strtol(argv[4], &end, 10);
+        if (end == argv[4] || *end || v <= 0 || v > 2147483647L) {
+            fprintf(stderr, "qwnrun: invalid ctx_size '%s'\n", argv[4]);
+            return 2;
+        }
+        runtime_config.context_size = (int)v;
+    }
     if (qwn_runtime_config_validate(&runtime_config, config_error, sizeof(config_error)) != 0) {
         fprintf(stderr, "qwnrun: %s\n", config_error);
         return 2;
@@ -673,8 +1012,27 @@ int main(int argc,char **argv){
         qwn_decoder_close(&decoder); return 2;
     }
     print_runtime_info(&decoder);
+    char *file_prompt_buf = NULL;
+    FILE *pf = fopen(prompt_str, "rb");
+    if (pf) {
+        fseek(pf, 0, SEEK_END);
+        long fsz = ftell(pf);
+        fseek(pf, 0, SEEK_SET);
+        if (fsz > 0 && fsz < (16 << 20)) {
+            file_prompt_buf = (char *)malloc((size_t)fsz + 1);
+            if (file_prompt_buf) {
+                size_t rd = fread(file_prompt_buf, 1, (size_t)fsz, pf);
+                file_prompt_buf[rd] = '\0';
+                prompt_str = file_prompt_buf;
+            }
+        }
+        fclose(pf);
+    }
     int max_prompt=decoder.cfg.max_ctx>8?decoder.cfg.max_ctx-8:decoder.cfg.max_ctx;
-    int *ids=(int*)malloc((size_t)max_prompt*sizeof(int));if(!ids){fprintf(stderr,"qwnrun: malloc failed\n");return 1;}
+    int *ids=(int*)malloc((size_t)max_prompt*sizeof(int));if(!ids){
+        if (file_prompt_buf) free(file_prompt_buf);
+        fprintf(stderr,"qwnrun: malloc failed\n");return 1;
+    }
     int count=tok_encode(&decoder.tokenizer,prompt_str,(int)strlen(prompt_str),ids,max_prompt);
     if(count<=0){
         fprintf(stderr,"qwnrun: prompt encoded to zero tokens (vocab size %d)\n", decoder.tokenizer.n_ids);
@@ -691,6 +1049,49 @@ int main(int argc,char **argv){
         }
     }
     if(valid_count == 0) { ids[0] = 1; valid_count = 1; }
+
+    if (runtime_config.eval_perplexity) {
+        printf("Evaluating exact Perplexity (PPL) across %d tokens...\n", valid_count);
+        fflush(stdout);
+        double total_nll = 0.0;
+        int evaluated_tokens = 0;
+        double t_ppl_start = wall_seconds();
+        for (int i = 0; i < valid_count - 1; i++) {
+            const float *logits = NULL;
+            if (qwn_decoder_forward(&decoder, ids[i], &logits) != 0 || !logits) {
+                fprintf(stderr, "qwnrun: forward pass failed at token %d\n", i);
+                break;
+            }
+            int target = ids[i + 1];
+            if (target < 0 || target >= decoder.cfg.vocab) continue;
+
+            float max_logit = -1e30f;
+            for (int v = 0; v < decoder.cfg.vocab; v++) {
+                if (logits[v] > max_logit) max_logit = logits[v];
+            }
+            double sum_exp = 0.0;
+            for (int v = 0; v < decoder.cfg.vocab; v++) {
+                sum_exp += exp((double)(logits[v] - max_logit));
+            }
+            double log_sum_exp = (double)max_logit + log(sum_exp);
+            double log_p = (double)logits[target] - log_sum_exp;
+            total_nll += -log_p;
+            evaluated_tokens++;
+        }
+        double avg_nll = evaluated_tokens > 0 ? (total_nll / evaluated_tokens) : 0.0;
+        double ppl = exp(avg_nll);
+        double elapsed = wall_seconds() - t_ppl_start;
+        double tps = elapsed > 0.0 ? (double)evaluated_tokens / elapsed : 0.0;
+        printf("PPL result: tokens=%d avg_nll=%.4f ppl=%.4f wall_seconds=%.3f tok_per_sec=%.2f\n",
+               evaluated_tokens, avg_nll, ppl, elapsed, tps);
+        fprintf(stderr, "qwnrun result: status=ok tokens=%d wall_seconds=%.6f ttft_ms=0.000 tok_per_sec=%.6f ppl=%.4f avg_nll=%.4f\n",
+                evaluated_tokens, elapsed, tps, ppl, avg_nll);
+        if (file_prompt_buf) free(file_prompt_buf);
+        free(ids);
+        qwn_decoder_close(&decoder);
+        return 0;
+    }
+
     printf("Prompt tokens: %d, generating up to %d tokens...\n", valid_count, max_tokens); fflush(stdout);
     TimedOutput timing = {wall_seconds(), 0.0, 0};
     const char *temp_text = getenv("QWANTO_TEMP");
@@ -699,8 +1100,12 @@ int main(int argc,char **argv){
     QwnThinkingLevel think_lvl = qwn_thinking_parse_level(runtime_config.thinking_mode);
     QwnThinkingConfig think_cfg = qwn_thinking_default_config(think_lvl);
 
-    float temperature = temp_text && *temp_text ? strtof(temp_text, NULL) : 0.0f;
-    float top_p = top_text && *top_text ? strtof(top_text, NULL) : 1.0f;
+    float temperature = runtime_config.temperature_set
+        ? runtime_config.temperature
+        : (temp_text && *temp_text ? strtof(temp_text, NULL) : 0.0f);
+    float top_p = runtime_config.top_p_set
+        ? runtime_config.top_p
+        : (top_text && *top_text ? strtof(top_text, NULL) : 1.0f);
     if (!isfinite(temperature) || temperature < 0.0f || !isfinite(top_p) ||
         top_p < 0.0f || top_p > 1.0f) {
         fprintf(stderr, "qwnrun: invalid sampling environment\n");
@@ -751,7 +1156,8 @@ int main(int argc,char **argv){
         const QwnRuntimeMetrics *metrics = qwn_decoder_metrics(&decoder);
         const QwnStartupMetrics *startup = qwn_decoder_startup_metrics(&decoder);
         fprintf(stderr, "qwnrun result detail: backend=%s kernel=%s gpu_matmul_count=%llu "
-                "cpu_fallback_count=%llu active_threads=%d dispatch_reason=%s "
+                "cpu_fallback_count=%llu cuda_f32_gemv_count=%llu "
+                "cuda_f32_router_gemv_count=%llu active_threads=%d dispatch_reason=%s "
                 "decode_function=%s thinking_mode=%s prompt_tokens=%d "
                 "prefill_ms=%.3f decode_wall_ms=%.3f sampling_ms=%.3f "
                 "prefill_tok_per_sec=%.6f decode_tok_per_sec=%.6f generation_wall_ms=%.3f "
@@ -783,6 +1189,8 @@ int main(int argc,char **argv){
                 metrics ? metrics->kernel : "unknown",
                 (unsigned long long)(metrics ? metrics->cuda_matmul_count : 0),
                 (unsigned long long)(metrics ? metrics->cpu_fallback_count : 0),
+                (unsigned long long)(metrics ? metrics->cuda_f32_gemv_count : 0),
+                (unsigned long long)(metrics ? metrics->cuda_f32_router_gemv_count : 0),
                 metrics ? metrics->active_cpu_threads : 0,
                 metrics && metrics->dispatch_reason[0] ? metrics->dispatch_reason : "Unavailable",
                 strcmp(runtime_config.thinking_mode, "none") == 0 ? "qwn_decoder_generate" : "qwn_decoder_generate_thinking",

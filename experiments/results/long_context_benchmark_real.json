@@ -1,0 +1,62 @@
+[
+  {
+    "context_size": 512,
+    "max_tokens": 16,
+    "tokens_out": 16,
+    "wall_seconds": 20.081,
+    "ttft_ms": 9992.086,
+    "tok_per_sec": 0.929206,
+    "kv_mb": 14.0,
+    "exit_code": 0
+  },
+  {
+    "context_size": 1024,
+    "max_tokens": 16,
+    "tokens_out": 16,
+    "wall_seconds": 19.987,
+    "ttft_ms": 10015.739,
+    "tok_per_sec": 0.931804,
+    "kv_mb": 28.0,
+    "exit_code": 0
+  },
+  {
+    "context_size": 2048,
+    "max_tokens": 16,
+    "tokens_out": 16,
+    "wall_seconds": 19.968,
+    "ttft_ms": 9967.795,
+    "tok_per_sec": 0.934307,
+    "kv_mb": 56.0,
+    "exit_code": 0
+  },
+  {
+    "context_size": 4096,
+    "max_tokens": 16,
+    "tokens_out": 16,
+    "wall_seconds": 20.174,
+    "ttft_ms": 10106.885,
+    "tok_per_sec": 0.920863,
+    "kv_mb": 112.0,
+    "exit_code": 0
+  },
+  {
+    "context_size": 8192,
+    "max_tokens": 16,
+    "tokens_out": 16,
+    "wall_seconds": 20.449,
+    "ttft_ms": 10133.658,
+    "tok_per_sec": 0.913451,
+    "kv_mb": 224.0,
+    "exit_code": 0
+  },
+  {
+    "context_size": 16384,
+    "max_tokens": 16,
+    "tokens_out": 16,
+    "wall_seconds": 20.399,
+    "ttft_ms": 10199.88,
+    "tok_per_sec": 0.915908,
+    "kv_mb": 448.0,
+    "exit_code": 0
+  }
+]

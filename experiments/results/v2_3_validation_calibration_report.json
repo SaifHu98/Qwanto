@@ -1,0 +1,224 @@
+{
+  "timestamp": "2026-11-09T16:29:23Z",
+  "dataset": "experiments/data/intelligence_eval_v2_300.json (split=val)",
+  "total_val_cases": 60,
+  "replay_ratio_selection": {
+    "tested_ratios": {
+      "0%": {
+        "checkpoint_name": "qwanto_lora_sft_5000",
+        "val_accuracy": 0.0333,
+        "passed_cases": 2,
+        "total_cases": 60,
+        "coding_accuracy": 0.0,
+        "math_accuracy": 0.0,
+        "logic_accuracy": 0.1111,
+        "domain_breakdown": {
+          "arabic_reasoning": 0.0,
+          "english_logic": 0.1111,
+          "mathematics": 0.0,
+          "coding_executable": 0.0,
+          "factual_recall": 0.0,
+          "multi_hop_reasoning": 0.0,
+          "hallucination_resistance": 0.1429
+        },
+        "execution_time_seconds": 89.21
+      },
+      "10%": {
+        "checkpoint_name": "qwanto_lora_replay_10",
+        "val_accuracy": 0.0333,
+        "passed_cases": 2,
+        "total_cases": 60,
+        "coding_accuracy": 0.1,
+        "math_accuracy": 0.0,
+        "logic_accuracy": 0.0,
+        "domain_breakdown": {
+          "arabic_reasoning": 0.0,
+          "english_logic": 0.0,
+          "mathematics": 0.0,
+          "coding_executable": 0.1,
+          "factual_recall": 0.0,
+          "multi_hop_reasoning": 0.0,
+          "hallucination_resistance": 0.1429
+        },
+        "execution_time_seconds": 68.3
+      },
+      "20%": {
+        "checkpoint_name": "qwanto_lora_replay_20",
+        "val_accuracy": 0.05,
+        "passed_cases": 3,
+        "total_cases": 60,
+        "coding_accuracy": 0.1,
+        "math_accuracy": 0.0909,
+        "logic_accuracy": 0.1111,
+        "domain_breakdown": {
+          "arabic_reasoning": 0.0,
+          "english_logic": 0.1111,
+          "mathematics": 0.0909,
+          "coding_executable": 0.1,
+          "factual_recall": 0.0,
+          "multi_hop_reasoning": 0.0,
+          "hallucination_resistance": 0.0
+        },
+        "execution_time_seconds": 68.18
+      },
+      "30%": {
+        "checkpoint_name": "qwanto_lora_replay_30",
+        "val_accuracy": 0.05,
+        "passed_cases": 3,
+        "total_cases": 60,
+        "coding_accuracy": 0.1,
+        "math_accuracy": 0.0,
+        "logic_accuracy": 0.1111,
+        "domain_breakdown": {
+          "arabic_reasoning": 0.0,
+          "english_logic": 0.1111,
+          "mathematics": 0.0,
+          "coding_executable": 0.1,
+          "factual_recall": 0.1429,
+          "multi_hop_reasoning": 0.0,
+          "hallucination_resistance": 0.0
+        },
+        "execution_time_seconds": 67.95
+      },
+      "40%": {
+        "checkpoint_name": "qwanto_lora_replay_40",
+        "val_accuracy": 0.05,
+        "passed_cases": 3,
+        "total_cases": 60,
+        "coding_accuracy": 0.1,
+        "math_accuracy": 0.0909,
+        "logic_accuracy": 0.0,
+        "domain_breakdown": {
+          "arabic_reasoning": 0.0,
+          "english_logic": 0.0,
+          "mathematics": 0.0909,
+          "coding_executable": 0.1,
+          "factual_recall": 0.0,
+          "multi_hop_reasoning": 0.0,
+          "hallucination_resistance": 0.1429
+        },
+        "execution_time_seconds": 71.57
+      }
+    },
+    "winning_ratio": "20%",
+    "winning_checkpoint": "qwanto_lora_replay_20",
+    "winning_checkpoint_path": "D:\\EcoUni\\qwanto\\experiments\\checkpoints\\qwanto_lora_replay_20"
+  },
+  "rag_gating_calibration": {
+    "tested_thresholds": {
+      "disabled": {
+        "enabled": false,
+        "threshold_value": 0.0,
+        "coverage": 0.0,
+        "retrieval_precision": 1.0,
+        "false_retrieval_rate": 0.0,
+        "injected_count": 0,
+        "val_answers_passed": 3,
+        "val_answer_accuracy": 0.05
+      },
+      "th_0.00_forced": {
+        "enabled": true,
+        "threshold_value": 0.0,
+        "coverage": 1.0,
+        "retrieval_precision": 0.6333,
+        "false_retrieval_rate": 0.3667,
+        "injected_count": 60,
+        "val_answers_passed": 2,
+        "val_answer_accuracy": 0.0333
+      },
+      "th_0.40": {
+        "enabled": true,
+        "threshold_value": 0.4,
+        "coverage": 0.4167,
+        "retrieval_precision": 0.84,
+        "false_retrieval_rate": 0.16,
+        "injected_count": 25,
+        "val_answers_passed": 4,
+        "val_answer_accuracy": 0.0667
+      },
+      "th_0.50": {
+        "enabled": true,
+        "threshold_value": 0.5,
+        "coverage": 0.1167,
+        "retrieval_precision": 0.8571,
+        "false_retrieval_rate": 0.1429,
+        "injected_count": 7,
+        "val_answers_passed": 4,
+        "val_answer_accuracy": 0.0667
+      },
+      "th_0.60": {
+        "enabled": true,
+        "threshold_value": 0.6,
+        "coverage": 0.05,
+        "retrieval_precision": 1.0,
+        "false_retrieval_rate": 0.0,
+        "injected_count": 3,
+        "val_answers_passed": 3,
+        "val_answer_accuracy": 0.05
+      },
+      "th_0.65": {
+        "enabled": true,
+        "threshold_value": 0.65,
+        "coverage": 0.0333,
+        "retrieval_precision": 1.0,
+        "false_retrieval_rate": 0.0,
+        "injected_count": 2,
+        "val_answers_passed": 3,
+        "val_answer_accuracy": 0.05
+      },
+      "th_0.70": {
+        "enabled": true,
+        "threshold_value": 0.7,
+        "coverage": 0.0167,
+        "retrieval_precision": 1.0,
+        "false_retrieval_rate": 0.0,
+        "injected_count": 1,
+        "val_answers_passed": 3,
+        "val_answer_accuracy": 0.05
+      },
+      "th_0.75": {
+        "enabled": true,
+        "threshold_value": 0.75,
+        "coverage": 0.0,
+        "retrieval_precision": 1.0,
+        "false_retrieval_rate": 0.0,
+        "injected_count": 0,
+        "val_answers_passed": 3,
+        "val_answer_accuracy": 0.05
+      },
+      "th_0.80": {
+        "enabled": true,
+        "threshold_value": 0.8,
+        "coverage": 0.0,
+        "retrieval_precision": 1.0,
+        "false_retrieval_rate": 0.0,
+        "injected_count": 0,
+        "val_answers_passed": 3,
+        "val_answer_accuracy": 0.05
+      },
+      "th_0.85": {
+        "enabled": true,
+        "threshold_value": 0.85,
+        "coverage": 0.0,
+        "retrieval_precision": 1.0,
+        "false_retrieval_rate": 0.0,
+        "injected_count": 0,
+        "val_answers_passed": 3,
+        "val_answer_accuracy": 0.05
+      },
+      "th_0.90": {
+        "enabled": true,
+        "threshold_value": 0.9,
+        "coverage": 0.0,
+        "retrieval_precision": 1.0,
+        "false_retrieval_rate": 0.0,
+        "injected_count": 0,
+        "val_answers_passed": 3,
+        "val_answer_accuracy": 0.05
+      }
+    },
+    "optimal_threshold_key": "th_0.50",
+    "optimal_threshold_value": 0.5,
+    "optimal_enabled": true
+  }
+}

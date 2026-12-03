@@ -1,0 +1,261 @@
+{
+  "measured_at_utc": "2026-11-30T11:13:35Z",
+  "model_id": "q35_4b_hf_q8_0.qwn",
+  "backend": "cuda",
+  "prompt_24_tok": {
+    "schema_version": "1",
+    "generated_at_utc": "2026-11-30T11:13:38.572524+00:00",
+    "base_url": "http://127.0.0.1:63007",
+    "model": "q35_4b_hf_q8_0.qwn",
+    "prompt": "the the the the the the the the the the the the",
+    "max_tokens": 8,
+    "samples": [
+      {
+        "ttft_ms": 105.092,
+        "total_ms": 217.842,
+        "content_chars": 38,
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "ttft_ms": 104.174,
+        "total_ms": 224.223,
+        "content_chars": 38,
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "ttft_ms": 127.319,
+        "total_ms": 248.174,
+        "content_chars": 38,
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "ttft_ms": 106.072,
+        "total_ms": 224.354,
+        "content_chars": 38,
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "ttft_ms": 111.851,
+        "total_ms": 223.613,
+        "content_chars": 38,
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "ttft_ms": 109.142,
+        "total_ms": 219.309,
+        "content_chars": 38,
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "ttft_ms": 112.928,
+        "total_ms": 226.807,
+        "content_chars": 38,
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "ttft_ms": 109.26,
+        "total_ms": 225.863,
+        "content_chars": 38,
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "ttft_ms": 102.203,
+        "total_ms": 217.679,
+        "content_chars": 38,
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      },
+      {
+        "ttft_ms": 101.101,
+        "total_ms": 215.403,
+        "content_chars": 38,
+        "usage": {
+          "prompt_tokens": 24,
+          "completion_tokens": 8,
+          "total_tokens": 32
+        }
+      }
+    ],
+    "summary": {
+      "samples": 10,
+      "measured_samples": 10,
+      "errors": 0,
+      "ttft_ms": {
+        "median": 107.607,
+        "p50": 107.607,
+        "p95": 127.319,
+        "min": 101.101,
+        "max": 127.319
+      },
+      "prompt_tokens": [
+        24
+      ],
+      "prompt_tokens_expected": null,
+      "prompt_tokens_match": null
+    }
+  },
+  "prompt_512_tok": {
+    "schema_version": "1",
+    "generated_at_utc": "2026-11-30T11:14:02.073526+00:00",
+    "base_url": "http://127.0.0.1:63007",
+    "model": "q35_4b_hf_q8_0.qwn",
+    "prompt": "the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the the",
+    "max_tokens": 8,
+    "samples": [
+      {
+        "ttft_ms": 1818.233,
+        "total_ms": 1944.137,
+        "content_chars": 32,
+        "usage": {
+          "prompt_tokens": 512,
+          "completion_tokens": 8,
+          "total_tokens": 520
+        }
+      },
+      {
+        "ttft_ms": 1823.695,
+        "total_ms": 1952.088,
+        "content_chars": 32,
+        "usage": {
+          "prompt_tokens": 512,
+          "completion_tokens": 8,
+          "total_tokens": 520
+        }
+      },
+      {
+        "ttft_ms": 1816.357,
+        "total_ms": 1943.478,
+        "content_chars": 32,
+        "usage": {
+          "prompt_tokens": 512,
+          "completion_tokens": 8,
+          "total_tokens": 520
+        }
+      },
+      {
+        "ttft_ms": 1823.681,
+        "total_ms": 1951.348,
+        "content_chars": 32,
+        "usage": {
+          "prompt_tokens": 512,
+          "completion_tokens": 8,
+          "total_tokens": 520
+        }
+      },
+      {
+        "ttft_ms": 1825.891,
+        "total_ms": 1951.955,
+        "content_chars": 32,
+        "usage": {
+          "prompt_tokens": 512,
+          "completion_tokens": 8,
+          "total_tokens": 520
+        }
+      },
+      {
+        "ttft_ms": 1825.43,
+        "total_ms": 1954.141,
+        "content_chars": 32,
+        "usage": {
+          "prompt_tokens": 512,
+          "completion_tokens": 8,
+          "total_tokens": 520
+        }
+      },
+      {
+        "ttft_ms": 1817.666,
+        "total_ms": 1946.287,
+        "content_chars": 32,
+        "usage": {
+          "prompt_tokens": 512,
+          "completion_tokens": 8,
+          "total_tokens": 520
+        }
+      },
+      {
+        "ttft_ms": 1809.553,
+        "total_ms": 1935.676,
+        "content_chars": 32,
+        "usage": {
+          "prompt_tokens": 512,
+          "completion_tokens": 8,
+          "total_tokens": 520
+        }
+      },
+      {
+        "ttft_ms": 1821.343,
+        "total_ms": 1948.494,
+        "content_chars": 32,
+        "usage": {
+          "prompt_tokens": 512,
+          "completion_tokens": 8,
+          "total_tokens": 520
+        }
+      },
+      {
+        "ttft_ms": 1822.716,
+        "total_ms": 1950.982,
+        "content_chars": 32,
+        "usage": {
+          "prompt_tokens": 512,
+          "completion_tokens": 8,
+          "total_tokens": 520
+        }
+      }
+    ],
+    "summary": {
+      "samples": 10,
+      "measured_samples": 10,
+      "errors": 0,
+      "ttft_ms": {
+        "median": 1822.03,
+        "p50": 1822.03,
+        "p95": 1825.891,
+        "min": 1809.553,
+        "max": 1825.891
+      },
+      "prompt_tokens": [
+        512
+      ],
+      "prompt_tokens_expected": null,
+      "prompt_tokens_match": null
+    }
+  },
+  "openai_chat_demo_rc": 0,
+  "openai_chat_demo_output": "NVMe-to-RAM-to-VRAM tiering accelerates local LLM inference by offloading heavy model weights to high-speed NVMe storage, allowing the system to stream only the active layers into fast RAM and then into VRAM as needed. This approach minimizes the latency and bandwidth costs associated with loading entire massive models into limited GPU memory, enabling faster token generation for larger models."
+}

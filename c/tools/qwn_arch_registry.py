@@ -38,7 +38,7 @@ it never picks Q2.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from qwn_model_ir import (
@@ -252,9 +252,10 @@ class MoEAdapter(DenseTransformerAdapter):
 
     arch_patterns = (
         "deepseek", "deepseek_v2", "deepseek_v3", "glm", "olmoe", "mixtral",
-        "qwen2_moe", "qwen3_moe", "jamba", "switch",
+        "qwen2_moe", "qwen3_moe", "granite", "granitemoe", "jamba", "switch",
     )
-    model_type_patterns = ("deepseek", "mixtral", "qwen2_moe", "olmoe", "glm")
+    model_type_patterns = ("deepseek", "mixtral", "qwen2_moe", "olmoe", "glm",
+                           "granitemoe")
 
     def detect(self, metadata, tensors):
         conf = super().detect(metadata, tensors)
@@ -369,13 +370,14 @@ class HybridSSMAdapter(MambaAdapter):
     family = "hybrid"
     priority = 65
 
-    arch_patterns = ("jamba", "zamba", "bamba", "falcon-h1", "recurrentgemma")
+    arch_patterns = ("jamba", "zamba", "bamba", "falcon-h1", "recurrentgemma",
+                     "qwen3_5", "qwen35")
 
     def detect(self, metadata, tensors):
         conf = super().detect(metadata, tensors)
         attn_hits = sum(1 for t in tensors if ".self_attn." in t.name)
         ssm_hits = sum(1 for t in tensors if ".ssm." in t.name
-                       or ".mixer." in t.name)
+                       or ".mixer." in t.name or ".linear_attn." in t.name)
         if attn_hits and ssm_hits:
             conf.score = max(conf.score, 0.90)
             conf.evidence.append(f"hybrid: attn={attn_hits}, ssm={ssm_hits}")
@@ -397,6 +399,165 @@ class HybridSSMAdapter(MambaAdapter):
             layers=d.num_layers,
             kv_heads=d.num_kv_heads, head_dim=d.head_dim,
             extra={"ssm_layers": graph.dims.extra.get("ssm_layers", [])})
+
+
+class RWKVAdapter(ArchAdapter):
+    """RWKV v4/v5/v6/v7: WKV recurrence instead of attention.
+
+    Detection is real; execution is not implemented.  The adapter exists so
+    an RWKV checkpoint is *classified* instead of silently falling into the
+    dense bucket, and so the matrix can name the missing WKV kernel.
+    """
+    name = "rwkv"
+    family = "rwkv"
+    priority = 58
+
+    arch_patterns = ("rwkv", "rwkv4", "rwkv5", "rwkv6", "rwkv7")
+    model_type_patterns = ("rwkv",)
+
+    def detect(self, metadata, tensors):
+        conf = Confidence()
+        arch = _gguf_architecture(metadata)
+        model_type = _model_type(metadata)
+        if any(p in arch for p in self.arch_patterns) or model_type == "rwkv":
+            conf.score = 0.95
+            conf.evidence.append(f"arch={arch!r} model_type={model_type!r}")
+        else:
+            hits = sum(1 for t in tensors if "rwkv" in t.name.lower()
+                       or ".time_mix" in t.name)
+            if hits:
+                conf.score = 0.72
+                conf.evidence.append(f"{hits} RWKV/time-mix tensors detected")
+        conf.hard_constraints.append(
+            "RWKV WKV recurrence is not implemented in the native decoder; "
+            "no execution or logits claim is possible")
+        return conf
+
+    def build_graph(self, metadata, tensors):
+        dims = ModelDims(
+            hidden_size=int(metadata.get("hidden_size", 0)),
+            intermediate_size=int(metadata.get("intermediate_size", 0)),
+            num_layers=int(metadata.get("num_hidden_layers", 0)),
+            vocab_size=int(metadata.get("vocab_size", 0)),
+        )
+        graph = ModelIR(arch=self.name, family=self.family, dims=dims,
+                        adapter_name=self.name)
+        graph.nodes = list(tensors)
+        return graph
+
+    def kv_layout(self, graph):
+        return CacheLayout(kind="rwkv_state", block_tokens=1,
+                           page_bytes=4096,
+                           bytes_per_token=0,
+                           layers=graph.dims.num_layers,
+                           extra={"state": "wkv"})
+
+
+class EmbeddingAdapter(ArchAdapter):
+    """Encoder embedding / reranker checkpoints (BERT/RoBERTa/XLM-R style).
+
+    The native decoder is causal and has no pooling or classification head,
+    so these models are detected but cannot be executed.
+    """
+    name = "embedding_rerank"
+    family = "embedding"
+    priority = 45
+
+    arch_patterns = ("bert", "roberta", "xlm-roberta", "xlmroberta",
+                     "embedding", "reranker", "sentence-transformers")
+    model_type_patterns = ("bert", "roberta", "xlm-roberta", "xlm_roberta")
+
+    def detect(self, metadata, tensors):
+        conf = Confidence()
+        arch = _gguf_architecture(metadata)
+        model_type = _model_type(metadata)
+        if any(p in arch for p in self.arch_patterns) or \
+                any(p in model_type for p in self.model_type_patterns):
+            conf.score = 0.93
+            conf.evidence.append(f"arch={arch!r} model_type={model_type!r}")
+            conf.hard_constraints.append(
+                "bidirectional encoder, pooling head and normalization are "
+                "not implemented; embedding/rerank execution is unavailable")
+        else:
+            conf.score = 0.0
+            conf.evidence.append("no embedding/reranker signature")
+        return conf
+
+    def build_graph(self, metadata, tensors):
+        hidden = int(metadata.get("hidden_size", 0))
+        heads = int(metadata.get("num_attention_heads", 0))
+        dims = ModelDims(
+            hidden_size=hidden,
+            intermediate_size=int(metadata.get("intermediate_size", 0)),
+            num_layers=int(metadata.get("num_hidden_layers", 0)),
+            num_heads=heads,
+            num_kv_heads=heads,
+            head_dim=int(metadata.get("head_dim", 0) or
+                         (hidden // heads if heads else 0)),
+            vocab_size=int(metadata.get("vocab_size", 0)),
+        )
+        graph = ModelIR(arch=self.name, family=self.family, dims=dims,
+                        adapter_name=self.name)
+        graph.nodes = list(tensors)
+        return graph
+
+    def kv_layout(self, graph):
+        return CacheLayout(kind="none", extra={"pooling": "unavailable"})
+
+
+class MultimodalAdapter(ArchAdapter):
+    """Vision-language checkpoints: text path plus a separate vision tower.
+
+    Presence of ``vision_config`` or vision-tower tensors is evidence that a
+    text-only comparison cannot certify the checkpoint.  The text half may
+    still be certified separately and is reported as a component.
+    """
+    name = "multimodal"
+    family = "multimodal"
+    priority = 62
+
+    arch_patterns = ("vision", "multimodal", "llava", "qwen2_vl",
+                     "qwen2_5_vl", "qwen3_vl", "idefics", "paligemma")
+
+    def detect(self, metadata, tensors):
+        conf = Confidence()
+        arch = _gguf_architecture(metadata)
+        vision = metadata.get("vision_config") is not None
+        vision_hits = sum(1 for t in tensors
+                          if ".vision" in t.name or ".visual" in t.name
+                          or "vision_tower" in t.name)
+        if any(p in arch for p in self.arch_patterns) or vision_hits:
+            conf.score = 0.88
+            conf.evidence.append(
+                f"arch={arch!r} vision_config={bool(vision)} "
+                f"vision_tensors={vision_hits}")
+        elif vision:
+            conf.score = 0.84
+            conf.evidence.append("vision_config present in model metadata")
+        conf.hard_constraints.append(
+            "vision tower, image preprocessing and multimodal generation "
+            "were not executed; only a text-only component can be certified")
+        return conf
+
+    def build_graph(self, metadata, tensors):
+        text = metadata.get("text_config") or metadata
+        hidden = int(text.get("hidden_size", 0))
+        heads = int(text.get("num_attention_heads", 0))
+        kv_heads = int(text.get("num_key_value_heads", heads))
+        dims = ModelDims(
+            hidden_size=hidden,
+            intermediate_size=int(text.get("intermediate_size", 0)),
+            num_layers=int(text.get("num_hidden_layers", 0)),
+            num_heads=heads,
+            num_kv_heads=kv_heads,
+            head_dim=int(text.get("head_dim", 0) or
+                         (hidden // heads if heads else 0)),
+            vocab_size=int(text.get("vocab_size", 0)),
+        )
+        graph = ModelIR(arch=self.name, family=self.family, dims=dims,
+                        adapter_name=self.name)
+        graph.nodes = list(tensors)
+        return graph
 
 
 class UnknownAdapter(ArchAdapter):
@@ -444,6 +605,7 @@ class RegistryEntry:
     adapter: ArchAdapter
     score: float
     evidence: List[str]
+    constraints: List[str] = field(default_factory=list)
 
 
 class ArchRegistry:
@@ -455,7 +617,10 @@ class ArchRegistry:
                 MoEAdapter(),
                 DenseTransformerAdapter(),
                 HybridSSMAdapter(),
+                MultimodalAdapter(),
                 MambaAdapter(),
+                RWKVAdapter(),
+                EmbeddingAdapter(),
                 UnknownAdapter(),                # always last
             ]
         # Order: highest priority first; UnknownAdapter last.
@@ -477,7 +642,8 @@ class ArchRegistry:
             except Exception as exc:  # pragma: no cover - defensive
                 c = Confidence(score=0.0, evidence=[f"detector raised {exc!r}"])
             results.append(RegistryEntry(adapter=adapter, score=c.score,
-                                         evidence=list(c.evidence)))
+                                         evidence=list(c.evidence),
+                                         constraints=list(c.hard_constraints)))
         results.sort(key=lambda e: (-e.score, -e.adapter.priority))
         return results
 
@@ -501,33 +667,14 @@ class ArchRegistry:
         conf = Confidence(
             score=top.score,
             evidence=list(top.evidence),
-            hard_constraints=list(_aggregate_constraints(ranked)),
+            hard_constraints=list(top.constraints),
         )
         return top.adapter, conf
-
-
-def _aggregate_constraints(ranked: Sequence[RegistryEntry]) -> List[str]:
-    seen = set()
-    out: List[str] = []
-    for r in ranked:
-        adapter = r.adapter
-        # Re-run detect to recover hard_constraints; cached detect returned
-        # evidence only for ranking, so we call again on the winner.  For
-        # losers we synthesise no extra constraints.
-        if r is ranked[0]:
-            try:
-                full = adapter.detect({}, [])  # cheap re-detect
-            except Exception:
-                full = Confidence(score=r.score, evidence=r.evidence)
-            for c in full.hard_constraints:
-                if c not in seen:
-                    seen.add(c)
-                    out.append(c)
-    return out
 
 
 __all__ = [
     "ArchAdapter", "ArchRegistry", "RegistryEntry",
     "DenseTransformerAdapter", "MoEAdapter", "MambaAdapter",
-    "HybridSSMAdapter", "UnknownAdapter",
+    "HybridSSMAdapter", "RWKVAdapter", "EmbeddingAdapter",
+    "MultimodalAdapter", "UnknownAdapter",
 ]

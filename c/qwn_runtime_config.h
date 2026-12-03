@@ -27,6 +27,7 @@ typedef struct {
     int gpu_device;
     uint64_t gpu_memory_budget_bytes;
     int cpu_threads;
+    int prefill_batch; /* tokens per chunked-prefill batch; 0 disables */
     int context_size;
     int max_tokens;
     int seed;
@@ -35,6 +36,8 @@ typedef struct {
     char quantization[32];
     char kernel[32];
     char thinking_mode[16];
+    char expected_sha256[65];
+    int register_model;
     int speculative_decoding;
     char draft_model[1024];
     int speculative_draft_length;
@@ -42,6 +45,11 @@ typedef struct {
     int adaptive_draft_length;
     int maximum_rollback;
     int fused_kernel;
+    int eval_perplexity;
+    float temperature;
+    float top_p;
+    int temperature_set;
+    int top_p_set;
 } QwnRuntimeConfig;
 
 void qwn_runtime_config_default(QwnRuntimeConfig *config);

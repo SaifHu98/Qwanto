@@ -147,5 +147,33 @@ class TestStreamParser(unittest.TestCase):
                 
         self.assertEqual(tool_args, "{\"location\": \"San \"}")
 
+    def test_template_token_suppression_chunked_and_unicode(self):
+        # Every template/control token split 1 char at a time must never leak
+        for tok in (
+            "<|im_start|>", "<|im_end|>", "<|user|>", "<|assistant|>",
+            "<|endoftext|>", "<|end_of_text|>", "</think>", "</sop>", "<|student|>",
+        ):
+            parser = openai_server.StreamParser({}, enable_tools=False)
+            text = f"Answer: مرحبا 🌍 2 < 5{tok}trailer"
+            deltas = self._feed(parser, text, chunk_size=1)
+            out = "".join(d.get("content", "") for d in deltas)
+            self.assertNotIn(tok, out)
+            self.assertIn("Answer: مرحبا 🌍 2 < 5", out)
+            if tok in openai_server._STOP_TEMPLATE_TOKENS:
+                self.assertEqual(out, "Answer: مرحبا 🌍 2 < 5")
+            else:
+                self.assertEqual(out, "Answer: مرحبا 🌍 2 < 5trailer")
+
+    def test_initial_thinking_and_incomplete_trailing_fragments(self):
+        parser = openai_server.StreamParser({}, enable_tools=False, initial_thinking=True)
+        deltas = self._feed(parser, "Step 1: think</think>\nClean reply!<|im_", chunk_size=2)
+        reasoning = "".join(d.get("reasoning_content", "") for d in deltas)
+        content = "".join(d.get("content", "") for d in deltas)
+        self.assertEqual(reasoning, "Step 1: think")
+        self.assertEqual(content, "\nClean reply!")
+        self.assertNotIn("</think>", content)
+        self.assertNotIn("<|im_", content)
+
+
 if __name__ == '__main__':
     unittest.main()
