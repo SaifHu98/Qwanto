@@ -143,7 +143,7 @@ bool qwn_bitdecoding_attention_step(
     const uint8_t *k_cache = (const uint8_t *)engine->swizzled_k_cache;
     const uint8_t *v_cache = (const uint8_t *)engine->swizzled_v_cache;
 
-    #pragma omp parallel for schedule(dynamic, 1)
+    #pragma omp parallel for schedule(static)
     for (int h = 0; h < n_heads; h++) {
         const float *qh = q_query_heads + h * head_dim;
         float *outh = out_context_heads + h * head_dim;

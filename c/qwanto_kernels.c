@@ -1,3 +1,6 @@
+#if !defined(_WIN32) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "qwanto_kernels.h"
 #include "ggml_iq_grids.h"
 
@@ -533,6 +536,17 @@ void qwn_hypervsq2_unpack_shift_mask(const uint8_t *packed, uint8_t unpacked[32]
     __m256i values = unpack_32x2bit_avx2(packed);
     _mm256_storeu_si256((__m256i *)unpacked, values);
 }
+#else
+void qwn_hypervsq2_unpack_shift_mask(const uint8_t *packed, uint8_t unpacked[32]) {
+    for (int byte = 0; byte < 8; byte++) {
+        uint8_t value = packed[byte];
+        unpacked[byte * 4 + 0] = (uint8_t)(value & 0x03U);
+        unpacked[byte * 4 + 1] = (uint8_t)((value >> 2) & 0x03U);
+        unpacked[byte * 4 + 2] = (uint8_t)((value >> 4) & 0x03U);
+        unpacked[byte * 4 + 3] = (uint8_t)((value >> 6) & 0x03U);
+    }
+}
+#endif
 
 void qwn_hypervsq2_unpack_lut(const uint8_t *packed, uint8_t unpacked[32]) {
     static const uint8_t nibble_codes[16][2] = {
@@ -549,7 +563,6 @@ void qwn_hypervsq2_unpack_lut(const uint8_t *packed, uint8_t unpacked[32]) {
         unpacked[byte * 4 + 3] = high[1];
     }
 }
-#endif
 
 static float dot_q4_q8_block(const uint8_t *blk, const int8_t *q8,
                               int valid) {

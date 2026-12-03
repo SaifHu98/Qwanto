@@ -115,6 +115,7 @@ endif
 endif
 
 ifneq (,$(LINUX))
+CFLAGS  += -D_GNU_SOURCE
 LDFLAGS += -ldl
 endif
 

@@ -21,7 +21,9 @@
  *   للبناء: make glm   للتشغيل: SNAP=./glm_tiny ./glm <cap> <expert_bits> <dense_bits>
  *   TF=1 -> teacher-forcing (يتحقق من الـ prefill على التسلسل بأكمله)
  */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
