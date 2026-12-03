@@ -112,12 +112,15 @@ static void qwn_init_cpu_features(void) {
     }
     if (max_ids >= 7) {
         __cpuidex(info, 7, 0);
+        unsigned int max_subleaf = (unsigned int)info[0];
         g_cpu_features.has_avx2    = os_avx && (info[1] & (1 << 5)) != 0;
         os_avx512 = os_avx && ((qwn_xgetbv0() & 0xE0) == 0xE0);
         g_cpu_features.has_avx512f = os_avx512 && (info[1] & (1 << 16)) != 0;
-        if (os_avx512 && (info[2] & (1 << 11))) g_cpu_features.has_vnni = 1; /* AVX512_VNNI */
-        __cpuidex(info, 7, 1);
-        if (g_cpu_features.has_avx2 && (info[0] & (1 << 4))) g_cpu_features.has_vnni = 1;  /* AVX_VNNI */
+        if (max_subleaf >= 1) {
+            __cpuidex(info, 7, 1);
+            if (g_cpu_features.has_avx2 && (info[0] & (1 << 4)))
+                g_cpu_features.has_vnni = 1;  /* VEX AVX_VNNI */
+        }
     }
 #elif defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
     unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
@@ -129,14 +132,16 @@ static void qwn_init_cpu_features(void) {
         g_cpu_features.has_f16c = os_avx && (ecx & (1 << 29)) != 0;
         g_cpu_features.has_fma  = os_avx && (ecx & (1 << 12)) != 0;
     }
+    unsigned int max_subleaf = 0;
     if (__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx)) {
+        max_subleaf = eax;
         g_cpu_features.has_avx2    = os_avx && (ebx & (1 << 5)) != 0;
         os_avx512 = os_avx && ((qwn_xgetbv0() & 0xE0) == 0xE0);
         g_cpu_features.has_avx512f = os_avx512 && (ebx & (1 << 16)) != 0;
-        if (os_avx512 && (ecx & (1 << 11))) g_cpu_features.has_vnni = 1; /* AVX512_VNNI */
     }
-    if (__get_cpuid_count(7, 1, &eax, &ebx, &ecx, &edx)) {
-        if (g_cpu_features.has_avx2 && (eax & (1 << 4))) g_cpu_features.has_vnni = 1;  /* AVX_VNNI */
+    if (max_subleaf >= 1 && __get_cpuid_count(7, 1, &eax, &ebx, &ecx, &edx)) {
+        if (g_cpu_features.has_avx2 && (eax & (1 << 4)))
+            g_cpu_features.has_vnni = 1;  /* VEX AVX_VNNI */
     }
 #endif
 
