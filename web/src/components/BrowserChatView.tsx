@@ -264,6 +264,7 @@ export function BrowserChatView(props: BrowserChatViewProps) {
               </div>
               <div className="browser-footer-telemetry">
                 {usage?.ttftMs != null && <span>TTFT <strong>{Math.round(usage.ttftMs)} ms</strong></span>}
+                {usage?.cachedTokens != null && usage.cachedTokens > 0 && <span>Cached <strong>{usage.cachedTokens} tok</strong></span>}
                 {usage?.completionTokens != null && <span>Tokens <strong>{usage.completionTokens}</strong></span>}
                 {usage?.tokensPerSecond != null && <span className="tele-speed"><Sparkles className="size-3" /> <strong>{usage.tokensPerSecond.toFixed(1)} tok/s</strong></span>}
               </div>

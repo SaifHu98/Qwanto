@@ -99,6 +99,15 @@ class KVCacheMath(unittest.TestCase):
         q4 = kv_cache_bytes(self.META, 16384, "q4_0")
         self.assertLess(q4, f16 * 0.30)  # 0.5625/2 = 0.28
 
+    def test_hybrid_sparse_interval_and_explicit_key_length(self):
+        hybrid_meta = {
+            "n_layers": 40, "n_embd": 2048, "n_head": 16, "n_head_kv": 2,
+            "key_length": 256, "full_attn_interval": 4,
+        }
+        # Only 40 // 4 = 10 attention layers keep KV cache, using key_length=256
+        expect = 2 * 16384 * 2 * 256 * 10 * 2
+        self.assertEqual(kv_cache_bytes(hybrid_meta, 16384, "f16"), expect)
+
 
 class Planner(unittest.TestCase):
     META = {"arch": "llama", "n_layers": 28, "n_embd": 1536, "n_head": 12,
@@ -165,6 +174,27 @@ class Planner(unittest.TestCase):
         text = orchestrator.describe(p)
         self.assertIn("ngl=999", text)
         self.assertIn("layers", text)
+
+    def test_qwen4exp_tiered_moe_and_ple_plan(self):
+        meta = {
+            "arch": "qwen4exp", "n_layers": 40, "n_embd": 2048, "n_head": 16,
+            "n_head_kv": 2, "key_length": 256, "full_attn_interval": 4,
+            "ctx_train": 1048576, "file_bytes": int(33.5 * GB),
+            "ple_table_bytes": int(14.0 * GB),
+            "routed_moe_bytes": int(18.0 * GB),
+            "active_core_bytes": int(2.4 * GB),
+        }
+        p = plan("qwen4.gguf", ctx_size=16384, kv_cache_quant="q8_0",
+                 hw=self.hw(11.6, n_gpus=1, cores=16, ram_avail_gb=20), meta=meta)
+        self.assertEqual(p["ngl"], 999)
+        self.assertTrue(p["full_offload"])
+        self.assertEqual(p["lazy_mode"], "on")
+        self.assertEqual(p["override_tensors"], [])
+        self.assertIsNotNone(p["n_cpu_moe"])
+        self.assertGreater(p["n_cpu_moe"], 0)
+        self.assertLess(p["n_cpu_moe"], 40)
+        self.assertEqual(p["batch"], 2048)
+        self.assertIn("ncmoe=", orchestrator.describe(p))
 
 
 if __name__ == "__main__":

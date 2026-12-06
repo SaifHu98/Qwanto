@@ -560,6 +560,57 @@ class MultimodalAdapter(ArchAdapter):
         return graph
 
 
+class Qwen4ExpAdapter(ArchAdapter):
+    """Qwen4 / Qwen4-Exp hybrid Gated-DeltaNet + Sparse Attention + MoE + PLE + HC."""
+    name = "qwen4exp"
+    family = "hybrid"
+    priority = 96
+    arch_patterns = ("qwen4exp", "qwen4_exp", "qwen4_moe", "qwen4expforconditionalgeneration")
+    model_type_patterns = ("qwen4exp", "qwen4_exp")
+
+    def detect(self, metadata, tensors):
+        arch = _gguf_architecture(metadata)
+        mt = _model_type(metadata)
+        ev = []
+        score = 0.0
+        if arch in self.arch_patterns or mt in self.model_type_patterns:
+            score += 0.65
+            ev.append(f"arch={arch or mt}")
+        has_hc = any("hc_attn" in t.name or "hc_ffn" in t.name for t in tensors)
+        has_ple = any("ple_conv1d" in t.name or "per_layer_token_embd" in t.name for t in tensors)
+        has_idx = any("indexer." in t.name for t in tensors)
+        has_ssm = any("ssm_" in t.name for t in tensors)
+        if has_hc:
+            score += 0.15
+            ev.append("hyper_connections=true")
+        if has_ple:
+            score += 0.10
+            ev.append("ple_ngram=true")
+        if has_idx or has_ssm:
+            score += 0.10
+            ev.append("hybrid_gdn_qsa=true")
+        return Confidence(score=min(1.0, score), evidence=ev)
+
+    def build_graph(self, metadata, tensors):
+        heads = int(metadata.get("attention.head_count", metadata.get("num_attention_heads", 16)) or 16)
+        kv_heads = int(metadata.get("attention.head_count_kv", metadata.get("num_key_value_heads", 2)) or 2)
+        hidden = int(metadata.get("embedding_length", metadata.get("hidden_size", 2048)) or 2048)
+        dims = ModelDims(
+            hidden_size=hidden,
+            intermediate_size=int(metadata.get("expert_feed_forward_length", 512) or 512),
+            num_layers=int(metadata.get("block_count", metadata.get("num_hidden_layers", 40)) or 40),
+            num_heads=heads,
+            num_kv_heads=kv_heads,
+            head_dim=int(metadata.get("attention.key_length", 256) or 256),
+            vocab_size=int(metadata.get("vocab_size", 248320) or 248320),
+            num_experts=int(metadata.get("expert_count", 256) or 256),
+            num_experts_per_tok=int(metadata.get("expert_used_count", 8) or 8),
+        )
+        graph = ModelIR(arch=self.name, family=self.family, dims=dims, adapter_name=self.name)
+        graph.nodes = list(tensors)
+        return graph
+
+
 class UnknownAdapter(ArchAdapter):
     """Last-resort classifier.  Picks Q8 / FP16 only; refuses Q2.
 
@@ -614,6 +665,7 @@ class ArchRegistry:
     def __init__(self, adapters: Optional[Sequence[ArchAdapter]] = None) -> None:
         if adapters is None:
             adapters = [
+                Qwen4ExpAdapter(),
                 MoEAdapter(),
                 DenseTransformerAdapter(),
                 HybridSSMAdapter(),
@@ -674,6 +726,7 @@ class ArchRegistry:
 
 __all__ = [
     "ArchAdapter", "ArchRegistry", "RegistryEntry",
+    "Qwen4ExpAdapter",
     "DenseTransformerAdapter", "MoEAdapter", "MambaAdapter",
     "HybridSSMAdapter", "RWKVAdapter", "EmbeddingAdapter",
     "MultimodalAdapter", "UnknownAdapter",

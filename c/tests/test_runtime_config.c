@@ -73,6 +73,11 @@ int main(void) {
     char *sha_bad[] = {"qwnrun", "--expected-sha256", "not-a-valid-sha"};
     if (parse(3, sha_bad, &config, 0)) return 1;
 
+    char *resume_probe[] = {"qwnrun", "--no-resume", "--probe"};
+    if (parse(3, resume_probe, &config, 1) ||
+        expect(config.no_resume == 1 && config.run_probe == 1,
+               "--no-resume and --probe flags stored")) return 1;
+
     puts("typed runtime configuration tests passed");
     return 0;
 }

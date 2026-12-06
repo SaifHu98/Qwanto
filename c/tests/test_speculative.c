@@ -4,6 +4,7 @@
 #include <math.h>
 #include <assert.h>
 #include "../qwn_speculative.h"
+#include "../qwn_paged_kv.h"
 
 static int g_tests_run = 0;
 static int g_tests_passed = 0;
@@ -213,6 +214,59 @@ static void test_product_path_fails_closed_without_draft(void) {
     qwn_speculative_engine_free(&engine);
 }
 
+static void test_flash_gqa_parity(void) {
+    QwnKVBlockPool pool;
+    QwnBlockTable table;
+    const int layers = 1, kv_heads = 2, heads = 8, head_dim = 64;
+    const int T = 85; /* Spans 6 page blocks (block size = 16) */
+    EXPECT_EQ(qwn_kv_pool_init(&pool, 16, layers, kv_heads, head_dim), 0);
+    EXPECT_EQ(qwn_block_table_init(&table, 1, 16), 0);
+
+    float *k_tok = (float *)calloc((size_t)kv_heads * head_dim, sizeof(float));
+    float *v_tok = (float *)calloc((size_t)kv_heads * head_dim, sizeof(float));
+    float *q = (float *)calloc((size_t)heads * head_dim, sizeof(float));
+    float *out_avx2 = (float *)calloc((size_t)heads * head_dim, sizeof(float));
+    float *out_512 = (float *)calloc((size_t)heads * head_dim, sizeof(float));
+    float *out_ref = (float *)calloc((size_t)heads * head_dim, sizeof(float));
+    uint16_t *gather_k = (uint16_t *)calloc((size_t)T * head_dim, sizeof(uint16_t));
+    uint16_t *gather_v = (uint16_t *)calloc((size_t)T * head_dim, sizeof(uint16_t));
+    float *scores = (float *)calloc((size_t)T, sizeof(float));
+
+    for (int t = 0; t < T; t++) {
+        for (int kh = 0; kh < kv_heads; kh++) {
+            for (int d = 0; d < head_dim; d++) {
+                k_tok[kh * head_dim + d] = sinf((float)(t * 17 + kh * 31 + d) * 0.05f);
+                v_tok[kh * head_dim + d] = cosf((float)(t * 13 + kh * 19 + d) * 0.07f);
+            }
+        }
+        EXPECT_EQ(qwn_block_table_append_token(&pool, &table), 0);
+        EXPECT_EQ(qwn_paged_kv_write(&pool, &table, 0, t, k_tok, v_tok), 0);
+    }
+    for (int h = 0; h < heads; h++) {
+        for (int d = 0; d < head_dim; d++)
+            q[h * head_dim + d] = sinf((float)(h * 29 + d) * 0.11f);
+    }
+    qwn_paged_attention_flash_all(&pool, &table, 0, heads, kv_heads, q, out_avx2, 0);
+    qwn_paged_attention_flash_all(&pool, &table, 0, heads, kv_heads, q, out_512, 1);
+
+    const int kv_group = heads / kv_heads;
+    for (int h = 0; h < heads; h++) {
+        int kv_h = h / kv_group;
+        qwn_paged_attention_gather_head(&pool, &table, 0, h, kv_h,
+                                        q + h * head_dim, gather_k, gather_v,
+                                        scores, out_ref + h * head_dim);
+        for (int d = 0; d < head_dim; d++) {
+            EXPECT_NEAR(out_avx2[h * head_dim + d], out_ref[h * head_dim + d], 1e-4f);
+            EXPECT_NEAR(out_512[h * head_dim + d], out_ref[h * head_dim + d], 1e-4f);
+        }
+    }
+
+    free(k_tok); free(v_tok); free(q); free(out_avx2); free(out_512); free(out_ref);
+    free(gather_k); free(gather_v); free(scores);
+    qwn_block_table_free(&pool, &table);
+    qwn_kv_pool_free(&pool);
+}
+
 int main(void) {
     printf("=================================================================\n");
     printf("       Qwanto Saguaro (SSD) Speculative Engine Verification      \n");
@@ -224,6 +278,7 @@ int main(void) {
     test_ring_buffer();
     test_stress_cache_and_rates();
     test_product_path_fails_closed_without_draft();
+    test_flash_gqa_parity();
 
     printf("-----------------------------------------------------------------\n");
     printf("Results: %d passed / %d total assertions\n", g_tests_passed, g_tests_run);

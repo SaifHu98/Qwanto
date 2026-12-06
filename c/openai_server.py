@@ -454,20 +454,16 @@ def _qwn_executable(engine):
 
 
 def _ensure_llama_server(allow_download: bool = False) -> str | None:
-    """Legacy compatibility hook; Qwanto never starts or downloads an external runtime."""
-    print("[qwn-only] External llama-server runtimes are disabled; use a validated .qwn model.", file=sys.stderr)
-    return None
-    # Kept below only for source compatibility with older development tooling;
-    # it is unreachable by design and must never be used by the gateway.
+    """Locate an installed llama-server executable (preferring repo-local c/llama-server)."""
     import shutil
-    # 1. Check PATH
+    # 1. Check project directory first (SHA-256 verified CUDA runtime if staged)
+    local_exe = HERE / ("llama-server.exe" if sys.platform == "win32" else "llama-server")
+    if local_exe.exists():
+        return str(local_exe)
+    # 2. Check PATH
     exe = shutil.which("llama-server")
     if exe:
         return exe
-    # 2. Check project directory
-    local_exe = HERE / "llama-server.exe"
-    if local_exe.exists():
-        return str(local_exe)
     
     # 3. If external downloads are disabled (default local-only profile), fail safely
     if not allow_download and not os.environ.get("QWANTO_ALLOW_EXTERNAL_RUNTIME") == "1":
@@ -626,17 +622,36 @@ def _build_llama_cmd(exe, model_path, ctx_size, threads, server=None, port=8080)
         print(f"[orchestrator] planning failed ({e}); using defaults", file=sys.stderr)
 
     ngl, batch, ubatch, tensor_split = 999, 512, 512, None
+    n_cpu_moe = None
+    lazy_mode = None
+    override_tensors = []
     if plan:
         ngl, batch, ubatch = plan["ngl"], plan["batch"], plan["ubatch"]
         tensor_split = plan.get("tensor_split")
         threads = plan["threads"]
+        n_cpu_moe = plan.get("n_cpu_moe")
+        lazy_mode = plan.get("lazy_mode")
+        override_tensors = plan.get("override_tensors") or []
 
+    parallel = max(1, int(getattr(server, "kv_slots", 1) or 1))
     help_text = _llama_help(exe)
-    cmd = [str(exe), "-m", str(model_path), "--mmap",
-           "--port", str(port), "--host", "0.0.0.0",
-           "--ctx-size", str(ctx_size), "--parallel", "2",
+    cmd = [str(exe), "-m", str(model_path),
+           "--port", str(port), "--host", "127.0.0.1",
+           "--ctx-size", str(ctx_size), "--parallel", str(parallel),
            "-ngl", str(ngl), "-t", str(threads),
            "-b", str(batch), "-ub", str(ubatch)]
+
+    if "--load-mode" in help_text:
+        cmd += ["--load-mode", "mmap"]
+    elif "--mmap" in help_text:
+        cmd += ["--mmap"]
+    if lazy_mode and "--lazy-mode" in help_text:
+        cmd += ["--lazy-mode", str(lazy_mode)]
+    if n_cpu_moe is not None and int(n_cpu_moe) > 0 and "--n-cpu-moe" in help_text:
+        cmd += ["--n-cpu-moe", str(int(n_cpu_moe))]
+    if override_tensors and "--override-tensor" in help_text:
+        for pat, dev in override_tensors:
+            cmd += ["-ot", f"{pat}={dev}"]
 
     if tensor_split and "--tensor-split" in help_text:
         cmd += ["-ts", tensor_split]
@@ -651,12 +666,14 @@ def _build_llama_cmd(exe, model_path, ctx_size, threads, server=None, port=8080)
             cmd += ["-fa", "off"]
 
     # KV cache quantization (V-cache quant requires flash attention)
+    if plan and int(plan.get("ple_table_bytes") or 0) > 0 and kvq == "q4_0":
+        kvq = "q8_0"
     if kvq in ALLOWED_KV_QUANTS and kvq != "f16" and "--cache-type-k" in help_text:
         cmd += ["-ctk", kvq]
         if fa and "--cache-type-v" in help_text:
             cmd += ["-ctv", kvq]
 
-    # Speculative decoding with a small draft model
+    # Speculative decoding: external draft OR draftless self-speculative ngram-mod
     if spec and draft and os.path.exists(draft) and "--model-draft" in help_text:
         cmd += ["-md", draft]
         if "--draft-max" in help_text:
@@ -666,8 +683,46 @@ def _build_llama_cmd(exe, model_path, ctx_size, threads, server=None, port=8080)
         if "--gpu-layers-draft" in help_text:
             cmd += ["-ngld", "999"]
         print(f"[accel] speculative decoding: draft={draft}", file=sys.stderr)
+    elif spec and "--spec-type" in help_text:
+        cmd += ["--spec-type", "ngram-mod"]
+        print("[accel] speculative decoding: ngram-mod", file=sys.stderr)
 
     return cmd
+
+
+def _free_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _spawn_llama_server(exe: str, model_path: str, ctx_size: int, threads: int,
+                        server=None, timeout_s: float = 120.0):
+    port = _free_loopback_port()
+    cmd = _build_llama_cmd(exe, model_path, ctx_size, threads, server=server, port=port)
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        **_hidden_process_kwargs(),
+    )
+    health_url = f"http://127.0.0.1:{port}/health"
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"llama-server exited early (code={proc.returncode})")
+        try:
+            with urllib.request.urlopen(health_url, timeout=1.5) as resp:
+                if resp.status == 200:
+                    return proc, f"http://127.0.0.1:{port}/v1/"
+        except Exception:
+            time.sleep(0.25)
+    try:
+        proc.terminate()
+        proc.wait(timeout=5)
+    except Exception:
+        pass
+    raise RuntimeError(f"llama-server failed health check within {timeout_s:.0f}s")
 
 
 END = b"\x01\x01END\x01\x01\n"
@@ -2416,6 +2471,7 @@ class APIServer(ThreadingHTTPServer):
         self.engine = engine
         self.model_id = model_id
         self.backend = None
+        self.active_backend = None
         self.proxy_url = None
         self.api_key = api_key
         self.max_tokens = max_tokens
@@ -2427,6 +2483,8 @@ class APIServer(ThreadingHTTPServer):
         self.start_time = time.time()
         self.request_count = 0
         self.total_tokens_generated = 0
+        self.total_prefix_reused_tokens = 0
+        self.probe_cache = None
         self.request_history = collections.deque(maxlen=20)
         self.telemetry_lock = threading.Lock()
         self.last_runtime = {}
@@ -2490,17 +2548,22 @@ class APIServer(ThreadingHTTPServer):
             "unsupported_projection_count", "gpu_kernel_ms", "gpu_transfer_ms",
             "gpu_sync_ms", "cuda_kernel_type", "cuda_backend_reason",
             "cuda_dll_sha256", "dispatch_reason", "runtime_ready_ms",
+            "prefix_reused_tokens", "kv_reset_ms",
+            "speculative_status", "speculative_drafted", "speculative_accepted",
         )
         runtime_snapshot = {key: stats[key] for key in runtime_keys if key in stats}
         runtime_snapshot["pid"] = stats.get("pid", pid)
         runtime_snapshot["request_id"] = request_id
+        reused_tokens = int(stats.get("prefix_reused_tokens", 0) or 0)
         with self.telemetry_lock:
             self.request_count += 1
             self.total_tokens_generated += tokens
+            self.total_prefix_reused_tokens += reused_tokens
             self.last_runtime = dict(runtime_snapshot)
             self.request_history.append({
                 "request_id": request_id,
                 "tokens": tokens,
+                "prefix_reused_tokens": reused_tokens,
                 "duration_seconds": round(wall_seconds, 6),
                 "tok_per_sec": round(float(measured_tps), 6) if measured_tps is not None else None,
                 "ttft_ms": round(first_data_ms, 3) if first_data_ms is not None else None,
@@ -2549,10 +2612,18 @@ class APIServer(ThreadingHTTPServer):
                        accel=None, runtime_config=None):
         if backend_type in ("native", "qwn"):
             backend_type = "qwn"
-        if backend_type not in ("qwn", "none"):
+        if backend_type in ("native", "qwn"):
+            backend_type = "qwn"
+        elif backend_type == "llama.cpp":
+            backend_type = "llama-cpp"
+        if backend_type not in ("qwn", "llama-cpp", "none"):
             raise ValueError(
-                "Qwanto Native supports only validated .qwn containers; external model backends are disabled."
+                "Qwanto Native supports only validated .qwn containers or local GGUF models."
             )
+        if backend_type == "llama-cpp" and model_path and not backend_url:
+            candidate = Path(model_path).resolve()
+            if candidate.suffix.lower() != ".gguf" or not candidate.is_file():
+                raise ValueError("llama-cpp backend requires an existing .gguf model file.")
         if backend_type == "qwn":
             candidate = Path(model_path).resolve()
             if candidate.suffix.lower() != ".qwn":
@@ -2628,6 +2699,20 @@ class APIServer(ThreadingHTTPServer):
                                      self.runtime_config, self.ctx_size)
             self.runtime_proc = self.engine
             self.active_backend = NativeBackend("native", self)
+        elif backend_type in ("llama-cpp", "llama.cpp"):
+            if backend_url:
+                self.proxy_url = backend_url
+                self.runtime_proc = None
+            else:
+                allow_dl = os.environ.get("QWANTO_ALLOW_EXTERNAL_RUNTIME") == "1"
+                llama_exe = _ensure_llama_server(allow_download=allow_dl)
+                if not llama_exe:
+                    raise RuntimeError("llama-server executable not found on PATH or in c/")
+                threads = int((self.runtime_config or {}).get("threads") or _default_runtime_threads() or 8)
+                proc, proxy_url = _spawn_llama_server(llama_exe, model_path, self.ctx_size, threads, server=self)
+                self.runtime_proc = proc
+                self.proxy_url = proxy_url
+            self.active_backend = backends.LlamaCppBackend("llama-cpp", self.proxy_url)
         else:
             self.active_backend = NoneBackend("none", self)
         self._save_settings()
@@ -3032,6 +3117,7 @@ class APIHandler(BaseHTTPRequestHandler):
                     "schema_version": GATEWAY_API_VERSION,
                     "request_count": getattr(self.server, "request_count", 0),
                     "total_tokens_generated": getattr(self.server, "total_tokens_generated", 0),
+                    "total_prefix_reused_tokens": getattr(self.server, "total_prefix_reused_tokens", 0),
                     "uptime_seconds": round(uptime, 1),
                     "uptime_formatted": uptime_fmt,
                     "active_backend": self.server.backend or "none",
@@ -3056,6 +3142,15 @@ class APIHandler(BaseHTTPRequestHandler):
                 eng_path = _qwn_executable(Path(__file__).resolve().parent / "qwnrun")
                 report = run_doctor(model=m_path, engine_path=str(eng_path))
                 self.send_json(200, report, request_id)
+                return
+
+            if path == "/v1/qwanto/probe":
+                from doctor import probe_host_rates
+                force_refresh = "refresh=1" in urlsplit(self.path).query
+                if force_refresh or getattr(self.server, "probe_cache", None) is None:
+                    eng_path = _qwn_executable(Path(__file__).resolve().parent / "qwnrun")
+                    self.server.probe_cache = probe_host_rates(eng_path)
+                self.send_json(200, dict(self.server.probe_cache or {"status": "unavailable"}), request_id)
                 return
 
             if path == "/v1/qwanto/benchmarks":
@@ -3242,32 +3337,38 @@ class APIHandler(BaseHTTPRequestHandler):
         backend = self.server.backend
         if backend not in ("llama-cpp", "llama.cpp") or not self.server.model_path:
             return True
-        url = f"{self.server.proxy_url.rstrip('/')}/health" if self.server.proxy_url else "http://127.0.0.1:8080/health"
-        try:
-            import urllib.request
-            urllib.request.urlopen(url, timeout=2)
-            return True
-        except Exception:
-            print(f"[api] llama-server not responding on {url}. Attempting restart...", file=sys.stderr)
-            self.server.reload_backend(self.server.model_path, self.server.backend)
-            if getattr(self.server, "runtime_proc", None) is None:
-                print(f"[api] llama-server restart failed (server not running)", file=sys.stderr)
-                return False
-            import time, urllib.request
-            for _ in range(30):
-                time.sleep(1)
-                try:
-                    urllib.request.urlopen(url, timeout=2)
-                    print(f"[api] llama-server restarted successfully", file=sys.stderr)
-                    return True
-                except Exception:
-                    pass
-            print(f"[api] llama-server restart timed out after 30s", file=sys.stderr)
+        if self.server.proxy_url:
+            parsed = urlsplit(self.server.proxy_url)
+            url = f"{parsed.scheme}://{parsed.netloc}/health"
+        else:
+            url = "http://127.0.0.1:8080/health"
+        proc = getattr(self.server, "runtime_proc", None)
+        proc_dead = proc is not None and hasattr(proc, "poll") and proc.poll() is not None
+        if not proc_dead:
+            try:
+                urllib.request.urlopen(url, timeout=2)
+                return True
+            except Exception:
+                pass
+        print(f"[api] llama-server not responding on {url}. Attempting restart...", file=sys.stderr)
+        self.server.reload_backend(self.server.model_path, self.server.backend)
+        if getattr(self.server, "runtime_proc", None) is None:
+            print(f"[api] llama-server restart failed (server not running)", file=sys.stderr)
             return False
+        if self.server.proxy_url:
+            parsed = urlsplit(self.server.proxy_url)
+            url = f"{parsed.scheme}://{parsed.netloc}/health"
+        for _ in range(30):
+            try:
+                urllib.request.urlopen(url, timeout=2)
+                print(f"[api] llama-server restarted successfully", file=sys.stderr)
+                return True
+            except Exception:
+                time.sleep(1)
+        print(f"[api] llama-server restart timed out after 30s", file=sys.stderr)
+        return False
 
     def _forward_to_backend(self, body, request_id, chat=True):
-        raise APIError(400, "External model backends are disabled; activate a validated .qwn model.", code="qwn_required")
-        # The legacy forwarding implementation below is intentionally unreachable.
         stream = body.get("stream", False)
         backend_name = getattr(self.server.active_backend, 'name', 'unknown') if self.server.active_backend else 'none'
         proxy = getattr(self.server, 'proxy_url', '')
@@ -3279,11 +3380,18 @@ class APIHandler(BaseHTTPRequestHandler):
                 it = self.server.active_backend.chat_completions(body, stream)
             else:
                 it = self.server.active_backend.completions(body, stream)
-                
+
             if stream:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Cache-Control", "no-cache")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+                self.send_header("x-request-id", request_id)
+                self.send_header("Connection", "close")
+                self.close_connection = True
                 self.send_cors_headers()
                 self.end_headers()
                 self._streaming = True
@@ -3586,13 +3694,23 @@ class APIHandler(BaseHTTPRequestHandler):
                     raise APIError(403, "Model path is outside allowed directories.", "model_path")
                 if not p.exists():
                     raise APIError(404, f"Path does not exist: {model_path}", "model_path")
-                if not p.is_file() or p.suffix.lower() != ".qwn":
+                if not p.is_file() or p.suffix.lower() not in (".qwn", ".gguf"):
                     raise APIError(
                         400,
                         "Source artifacts are conversion inputs only. Convert and validate a .qwn container before activation.",
                         "model_path",
                         "qwn_required",
                     )
+                if p.suffix.lower() == ".gguf":
+                    llama_exe = _ensure_llama_server(allow_download=os.environ.get("QWANTO_ALLOW_EXTERNAL_RUNTIME") == "1")
+                    if not llama_exe:
+                        raise APIError(400, "llama-server is not available for GGUF loading.", "model_path", "runtime_unavailable")
+                    runtime_config = dict(body.get("runtime_config") or {})
+                    runtime_config.setdefault("context_size", ctx_size or 16384)
+                    runtime_config.setdefault("max_tokens", body.get("max_tokens", self.server.max_tokens))
+                    self.server.reload_backend(str(p), "llama-cpp", backend_url, ctx_size=runtime_config["context_size"], runtime_config=runtime_config)
+                    self.send_json(200, {"status": "success", "model_id": self.server.model_id, "backend": self.server.backend}, request_id)
+                    return
                 runtime_config = body.get("runtime_config", {})
                 if runtime_config is None:
                     runtime_config = {}
@@ -4047,6 +4165,8 @@ class APIHandler(BaseHTTPRequestHandler):
                 be = self.server.active_backend
                 if be and be.name == "native":
                     self.chat_completion(body, request_id)
+                elif be and isinstance(be, backends.OpenAICompatibleBackend):
+                    self._forward_to_backend(body, request_id, chat=True)
                 elif be:
                     raise APIError(400, "Only a validated .qwn model can serve requests; source artifacts are conversion inputs only.", code="qwn_required")
                 else:
@@ -4055,6 +4175,16 @@ class APIHandler(BaseHTTPRequestHandler):
                 be = self.server.active_backend
                 if be and be.name == "native":
                     self.completion(body, request_id)
+                elif be and isinstance(be, backends.OpenAICompatibleBackend):
+                    self._forward_to_backend(body, request_id, chat=False)
+                elif be:
+                    raise APIError(400, "Only a validated .qwn model can serve requests; source artifacts are conversion inputs only.", code="qwn_required")
+                else:
+                    raise APIError(503, "No active backend loaded. Load a model first.", code="no_backend")
+            elif path == "/v1/messages":
+                be = self.server.active_backend
+                if be and be.name == "native":
+                    self.messages_api(body, request_id)
                 elif be:
                     raise APIError(400, "Only a validated .qwn model can serve requests; source artifacts are conversion inputs only.", code="qwn_required")
                 else:
@@ -4377,8 +4507,12 @@ class APIHandler(BaseHTTPRequestHandler):
     def usage(stats):
         prompt = stats["prompt_tokens"]
         completion = stats["completion_tokens"]
-        return {"prompt_tokens": prompt, "completion_tokens": completion,
-                "total_tokens": prompt + completion}
+        cached = int(stats.get("prefix_reused_tokens", 0) or 0)
+        result = {"prompt_tokens": prompt, "completion_tokens": completion,
+                  "total_tokens": prompt + completion}
+        if cached > 0:
+            result["prompt_tokens_details"] = {"cached_tokens": cached}
+        return result
 
     def chat_completion(self, body, request_id):
         req_thinking_level = _parse_request_thinking_level(body)
@@ -4466,6 +4600,277 @@ class APIHandler(BaseHTTPRequestHandler):
             raise APIError(400, "`prompt` must not be empty.", "prompt")
         self.generation(body, prompt, request_id, False)
 
+    @staticmethod
+    def _anthropic_to_openai_messages(body):
+        raw_messages = body.get("messages")
+        if not isinstance(raw_messages, list) or not raw_messages:
+            raise APIError(400, "`messages` must be a non-empty list.", "messages")
+        messages = []
+        system = body.get("system")
+        if isinstance(system, str) and system:
+            messages.append({"role": "system", "content": system})
+        elif isinstance(system, list):
+            parts = [b.get("text", "") for b in system if isinstance(b, dict) and b.get("type") == "text"]
+            joined = "\n".join(p for p in parts if p)
+            if joined:
+                messages.append({"role": "system", "content": joined})
+        for msg in raw_messages:
+            if not isinstance(msg, dict):
+                raise APIError(400, "Each message must be an object.", "messages")
+            role = msg.get("role")
+            content = msg.get("content")
+            if isinstance(content, str):
+                messages.append({"role": role, "content": content})
+                continue
+            if not isinstance(content, list):
+                messages.append({"role": role, "content": ""})
+                continue
+            text_parts = []
+            tool_calls = []
+            tool_results = []
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                btype = block.get("type")
+                if btype == "text":
+                    text_parts.append(str(block.get("text", "")))
+                elif btype == "tool_use":
+                    tool_calls.append({
+                        "id": str(block.get("id") or f"call_{uuid.uuid4().hex[:12]}"),
+                        "type": "function",
+                        "function": {
+                            "name": str(block.get("name") or ""),
+                            "arguments": json.dumps(block.get("input") or {}, ensure_ascii=False),
+                        },
+                    })
+                elif btype == "tool_result":
+                    rc = block.get("content")
+                    if isinstance(rc, list):
+                        rc_text = "\n".join(str(x.get("text", "")) for x in rc if isinstance(x, dict))
+                    else:
+                        rc_text = "" if rc is None else str(rc)
+                    tool_results.append({
+                        "role": "tool",
+                        "tool_call_id": str(block.get("tool_use_id") or ""),
+                        "content": rc_text,
+                    })
+            if text_parts or tool_calls:
+                entry = {"role": role, "content": "\n".join(text_parts)}
+                if tool_calls:
+                    entry["tool_calls"] = tool_calls
+                messages.append(entry)
+            messages.extend(tool_results)
+        tools = None
+        if isinstance(body.get("tools"), list) and body["tools"]:
+            tools = []
+            for t in body["tools"]:
+                if isinstance(t, dict) and t.get("name"):
+                    tools.append({
+                        "type": "function",
+                        "function": {
+                            "name": t["name"],
+                            "description": t.get("description", ""),
+                            "parameters": t.get("input_schema", {"type": "object", "properties": {}}),
+                        },
+                    })
+        tool_choice = body.get("tool_choice")
+        oai_tool_choice = None
+        if isinstance(tool_choice, dict):
+            tc_type = tool_choice.get("type")
+            if tc_type == "auto":
+                oai_tool_choice = "auto"
+            elif tc_type == "none":
+                oai_tool_choice = "none"
+            elif tc_type == "any":
+                oai_tool_choice = "required"
+            elif tc_type == "tool" and tool_choice.get("name"):
+                oai_tool_choice = {"type": "function", "function": {"name": tool_choice["name"]}}
+        return messages, tools, oai_tool_choice
+
+    def messages_api(self, body, request_id):
+        thinking_level = _parse_request_thinking_level(body)
+        enable_thinking = thinking_level not in (None, "none")
+        if "max_tokens" not in body:
+            body = dict(body, max_tokens=self.server.max_tokens)
+        if body.get("stop_sequences") is not None and body.get("stop") is None:
+            raise APIError(400, "Custom stop sequences are not supported yet.", "stop_sequences", "unsupported_parameter")
+        maximum, temperature, top_p = generation_options(body, self.server.max_tokens)
+        messages, tools, tool_choice = self._anthropic_to_openai_messages(body)
+        if tool_choice == "none":
+            tools = None
+        prompt = render_chat(messages, enable_thinking, thinking_level, tools,
+                             tool_choice, getattr(self.server, "chat_format", "glm"))
+        initial_thinking = prompt.endswith("<think>") or prompt.endswith("<think>\n")
+        stream = bool(body.get("stream", False))
+        msg_id = "msg_" + uuid.uuid4().hex[:24]
+        model_name = self.server.model_id
+
+        with self.server.scheduler.admit(self.client_disconnected, None) as admission:
+            queue_wait, cache_slot = admission
+            queue_headers = {"x-qwanto-queue-wait-ms": str(round(queue_wait * 1000))}
+            generation_started = time.monotonic()
+            first_data_time = [None]
+
+            def observe(chunk):
+                if chunk and first_data_time[0] is None:
+                    first_data_time[0] = time.monotonic()
+
+            if not stream:
+                output = []
+                stats = self.server.engine.generate(
+                    prompt, maximum, temperature, top_p,
+                    lambda c: (observe(c), output.append(c)),
+                    cache_slot, self.client_disconnected, thinking_level=thinking_level,
+                )
+                self.server.record_native_request(request_id, stats, generation_started, first_data_time[0])
+                text = "".join(output)
+                content_str, reasoning, calls = parse_chat_output(
+                    text, tools=tools, initial_thinking=initial_thinking,
+                )
+                blocks = []
+                if reasoning:
+                    blocks.append({"type": "thinking", "thinking": reasoning})
+                if content_str or not calls:
+                    blocks.append({"type": "text", "text": content_str})
+                for call in calls:
+                    fn = call.get("function") or {}
+                    try:
+                        parsed_input = json.loads(fn.get("arguments") or "{}")
+                    except ValueError:
+                        parsed_input = {}
+                    blocks.append({
+                        "type": "tool_use",
+                        "id": call.get("id") or f"toolu_{uuid.uuid4().hex[:12]}",
+                        "name": fn.get("name") or "",
+                        "input": parsed_input,
+                    })
+                cached = int(stats.get("prefix_reused_tokens", 0) or 0)
+                stop_reason = "tool_use" if calls else ("max_tokens" if stats.get("length_limited") else "end_turn")
+                payload = {
+                    "id": msg_id,
+                    "type": "message",
+                    "role": "assistant",
+                    "model": model_name,
+                    "content": blocks,
+                    "stop_reason": stop_reason,
+                    "stop_sequence": None,
+                    "usage": {
+                        "input_tokens": max(0, int(stats.get("prompt_tokens", 0)) - cached),
+                        "cache_creation_input_tokens": 0,
+                        "cache_read_input_tokens": cached,
+                        "output_tokens": int(stats.get("completion_tokens", 0)),
+                    },
+                }
+                self.send_json(200, payload, request_id, queue_headers)
+                return
+
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+            self.send_header("x-request-id", request_id)
+            for name, value in queue_headers.items():
+                self.send_header(name, value)
+            self.send_cors_headers()
+            self.end_headers()
+            connected = True
+
+            def sse_event(name, data_obj):
+                nonlocal connected
+                if not connected:
+                    return
+                encoded = json.dumps(data_obj, ensure_ascii=False, separators=(",", ":"))
+                try:
+                    self.wfile.write(f"event: {name}\ndata: {encoded}\n\n".encode())
+                    self.wfile.flush()
+                except OSError:
+                    connected = False
+
+            sse_event("message_start", {
+                "type": "message_start",
+                "message": {
+                    "id": msg_id, "type": "message", "role": "assistant", "model": model_name,
+                    "content": [], "stop_reason": None, "stop_sequence": None,
+                    "usage": {"input_tokens": 0, "output_tokens": 0},
+                },
+            })
+            parser = StreamParser(_tool_param_types(tools), enable_tools=bool(tools),
+                                  initial_thinking=initial_thinking)
+            active_block_type = [None]
+            block_index = [-1]
+            saw_tools = [False]
+
+            def close_active_block():
+                if active_block_type[0] is not None:
+                    sse_event("content_block_stop", {"type": "content_block_stop", "index": block_index[0]})
+                    active_block_type[0] = None
+
+            def emit_delta_block(kind, text_val):
+                if active_block_type[0] != kind:
+                    close_active_block()
+                    block_index[0] += 1
+                    active_block_type[0] = kind
+                    if kind == "thinking":
+                        sse_event("content_block_start", {"type": "content_block_start", "index": block_index[0], "content_block": {"type": "thinking", "thinking": ""}})
+                    else:
+                        sse_event("content_block_start", {"type": "content_block_start", "index": block_index[0], "content_block": {"type": "text", "text": ""}})
+                delta_obj = ({"type": "thinking_delta", "thinking": text_val}
+                             if kind == "thinking" else {"type": "text_delta", "text": text_val})
+                sse_event("content_block_delta", {"type": "content_block_delta", "index": block_index[0], "delta": delta_obj})
+
+            def process_delta(delta):
+                if delta.get("reasoning_content"):
+                    emit_delta_block("thinking", delta["reasoning_content"])
+                if delta.get("content"):
+                    emit_delta_block("text", delta["content"])
+                if delta.get("tool_calls"):
+                    saw_tools[0] = True
+                    for tc in delta["tool_calls"]:
+                        close_active_block()
+                        block_index[0] += 1
+                        fn = tc.get("function") or {}
+                        sse_event("content_block_start", {
+                            "type": "content_block_start", "index": block_index[0],
+                            "content_block": {"type": "tool_use", "id": tc.get("id") or f"toolu_{uuid.uuid4().hex[:12]}",
+                                              "name": fn.get("name") or "", "input": {}},
+                        })
+                        if fn.get("arguments"):
+                            sse_event("content_block_delta", {
+                                "type": "content_block_delta", "index": block_index[0],
+                                "delta": {"type": "input_json_delta", "partial_json": fn["arguments"]},
+                            })
+                        sse_event("content_block_stop", {"type": "content_block_stop", "index": block_index[0]})
+
+            def handle_chunk(chunk):
+                observe(chunk)
+                for delta in parser.add_chunk(chunk):
+                    process_delta(delta)
+
+            stats = self.server.engine.generate(
+                prompt, maximum, temperature, top_p, handle_chunk, cache_slot,
+                lambda: not connected, thinking_level=thinking_level,
+            )
+            for delta in parser.finalize():
+                process_delta(delta)
+            close_active_block()
+            self.server.record_native_request(request_id, stats, generation_started, first_data_time[0])
+            cached = int(stats.get("prefix_reused_tokens", 0) or 0)
+            stop_reason = "tool_use" if saw_tools[0] else ("max_tokens" if stats.get("length_limited") else "end_turn")
+            sse_event("message_delta", {
+                "type": "message_delta",
+                "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+                "usage": {
+                    "input_tokens": max(0, int(stats.get("prompt_tokens", 0)) - cached),
+                    "cache_read_input_tokens": cached,
+                    "output_tokens": int(stats.get("completion_tokens", 0)),
+                },
+            })
+            sse_event("message_stop", {"type": "message_stop"})
+            self.close_connection = True
+
 
 def detect_chat_format(model_path):
     """Read the native container config and tokenizer markers; never infer from filename."""
@@ -4540,24 +4945,25 @@ def serve(model, host="127.0.0.1", port=8000, model_id=None, api_key=None,
         backend = "auto"
     if backend == "native":
         backend = "qwn"
-    if backend not in ("auto", "qwn", "none"):
-        raise ValueError("Qwanto Native gateway accepts only backend=auto, qwn, or none.")
+    if backend not in ("auto", "qwn", "none", "llama-cpp", "llama.cpp"):
+        raise ValueError("Qwanto Native gateway accepts only backend=auto, qwn, llama-cpp, or none.")
 
-    # Auto detection deliberately recognizes only native containers. Source
-    # formats remain visible to the model manager, but never become runtime
-    # candidates or external-backend fallbacks.
     if backend == "auto":
-        detected = "qwn" if model and model_exists and model.lower().endswith(".qwn") else "none"
+        if model and model_exists and model.lower().endswith(".qwn"):
+            detected = "qwn"
+        elif model and model_exists and model.lower().endswith(".gguf") and _ensure_llama_server(allow_download=False):
+            detected = "llama-cpp"
+        else:
+            detected = "none"
     else:
-        detected = backend
+        detected = "llama-cpp" if backend == "llama.cpp" else backend
 
     if detected == "qwn" and not model_exists:
         print(f"Warning: Model path '{model}' not found. Starting in standby mode with no active model.", file=sys.stderr)
         detected = "none"
-    if model and model_exists and not model.lower().endswith(".qwn"):
+    if model and model_exists and detected == "none":
         print("Model Required — add or convert a compatible model to Qwanto Native .qwn before starting inference.", file=sys.stderr)
         model = ""
-        detected = "none"
 
     origins = DEFAULT_CORS_ORIGINS if cors_origins is None else tuple(cors_origins)
     server = APIServer((host, port), None, model_id, api_key, max_tokens, origins,
@@ -4628,6 +5034,15 @@ def serve(model, host="127.0.0.1", port=8000, model_id=None, api_key=None,
                                  kv_slots, server.runtime_config, server.ctx_size)
             server.engine = runtime
             server.active_backend = NativeBackend("native", server)
+        elif detected == "llama-cpp":
+            allow_dl = os.environ.get("QWANTO_ALLOW_EXTERNAL_RUNTIME") == "1"
+            llama_exe = _ensure_llama_server(allow_download=allow_dl)
+            if not llama_exe:
+                raise RuntimeError("llama-server executable is required for GGUF serving")
+            threads = _default_runtime_threads() or 8
+            runtime, proxy_url = _spawn_llama_server(llama_exe, model, server.ctx_size, threads, server=server)
+            server.proxy_url = proxy_url
+            server.active_backend = backends.LlamaCppBackend("llama-cpp", proxy_url)
                     
         server.runtime_proc = runtime
         server._save_settings()
@@ -4639,7 +5054,14 @@ def serve(model, host="127.0.0.1", port=8000, model_id=None, api_key=None,
         server.scheduler.close()
         server.server_close()
         if runtime is not None:
-            runtime.close()
+            if hasattr(runtime, "close"):
+                runtime.close()
+            elif hasattr(runtime, "terminate"):
+                try:
+                    runtime.terminate()
+                    runtime.wait(timeout=5)
+                except Exception:
+                    pass
 
 
 def main():
@@ -4658,8 +5080,8 @@ def main():
     parser.add_argument("--queue-timeout", type=float,
                         default=float(os.environ.get("QWANTO_QUEUE_TIMEOUT", "300")))
     parser.add_argument("--kv-slots", type=int, default=int(os.environ.get("QWANTO_KV_SLOTS", "1")))
-    parser.add_argument("--backend", choices=("qwn", "native", "none", "auto"), default="auto",
-                        help="Native runtime selection; only validated .qwn containers are executable")
+    parser.add_argument("--backend", choices=("qwn", "native", "llama-cpp", "none", "auto"), default="auto",
+                        help="Runtime selection (native .qwn via qwnrun or local .gguf via llama-server)")
     parser.add_argument("--ready-file", default=os.environ.get("QWANTO_READY_FILE"),
                         help="Write the structured readiness payload to this path")
     args = parser.parse_args()

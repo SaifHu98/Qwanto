@@ -33,6 +33,15 @@ static void emit(const char *s,int n,void *opaque){(void)opaque;fwrite(s,1,(size
 static double wall_seconds(void);
 static const char *g_executable_path = NULL;
 
+static int qwn_stderr_tty(void) {
+    if (getenv("NO_COLOR")) return 0;
+#ifdef _WIN32
+    return _isatty(_fileno(stderr)) != 0;
+#else
+    return isatty(STDERR_FILENO) != 0;
+#endif
+}
+
 typedef struct {
     double started;
     double first_token;
@@ -274,13 +283,14 @@ static void print_runtime_info(const QwnDecoder *decoder) {
                 startup->first_tensor_touch_ms, startup->first_real_forward_ms);
     }
     fprintf(stderr, "qwnrun runtime: backend=%s cuda_compiled=versioned-abi-source "
-            "cuda_dll_loaded=%s memory_backend=mmap prefetch_enabled=true "
+            "cuda_dll_loaded=%s memory_backend=mmap prefetch_enabled=%s "
             "planned_gpu_bytes=%llu planned_ram_bytes=%llu "
             "planned_nvme_bytes=%llu prefetch_calls=%llu gpu_matmul_count=%llu "
             "cpu_fallback_count=%llu cuda_f32_gemv_count=%llu "
             "cuda_f32_router_gemv_count=%llu gpu_resident_bytes=%llu\n",
             metrics && metrics->backend[0] ? metrics->backend : "CPU",
             decoder->qwn_cuda.available ? "true" : "false",
+            decoder->runtime_config.no_prefetch ? "false" : "true",
             (unsigned long long)decoder->residency.gpu_bytes,
             (unsigned long long)decoder->residency.ram_bytes,
             (unsigned long long)decoder->residency.nvme_bytes,
@@ -381,11 +391,6 @@ static int serve_mode(const char *model, const QwnRuntimeConfig *runtime_config)
     double model_load_started = serve_started;
     QwnDecoder d;const char *error=NULL;
     if(qwn_decoder_open_with_config(&d,model,&config,&error)!=0){fprintf(stderr,"qwnrun: %s\n",error?error:"open");return 1;}
-    if (config.speculative_decoding && !qwn_decoder_has_native_mtp(&d)) {
-        fprintf(stderr, "qwnrun: --speculative requires a native MTP head in the selected QWN model\n");
-        qwn_decoder_close(&d);
-        return 2;
-    }
     if (config.speculative_decoding && strcmp(config.thinking_mode, "none") != 0) {
         fprintf(stderr, "qwnrun: --speculative cannot be combined with thinking mode\n");
         qwn_decoder_close(&d);
@@ -413,6 +418,8 @@ static int serve_mode(const char *model, const QwnRuntimeConfig *runtime_config)
                config.kv_cache_mode, config.quantization, config.kernel);
         fflush(stdout);
     }
+    QwnPrefixAnchor prefix_anchor;
+    qwn_prefix_anchor_init(&d, &prefix_anchor);
     char line[512];
     while(fgets(line,sizeof(line),stdin)){
         char id[64];int slot=0,bytes=0,max_tokens=config.max_tokens;float temp=0,top_p=1;int token_fwd=0;
@@ -420,10 +427,27 @@ static int serve_mode(const char *model, const QwnRuntimeConfig *runtime_config)
         char think_level[16]={0};
         if(strncmp(line,"PING",4)==0){
             printf("PONG\n");fflush(stdout);
+        }else if(strncmp(line,"PROBE",5)==0){
+            QwnHardwareProbe pr;
+            if (qwn_run_hardware_probe(config.cpu_threads, &pr) == 0) {
+                printf("PROBE begin rates v1\n");
+                printf("isa=%s q8_kernel=%s physical_cores=%d optimal_threads=%d "
+                       "q4_gb_s=%.2f q8_gb_s=%.2f st_q4_gb_s=%.2f "
+                       "est_7b_q4_tps=%.2f est_27b_q4_tps=%.2f probe_ms=%.1f\n",
+                       pr.isa_name, pr.q8_kernel_name, pr.physical_cores, pr.optimal_threads,
+                       pr.best_q4_0_gb_s, pr.best_q8_0_gb_s, pr.single_thread_q4_0_gb_s,
+                       pr.peak_tok_per_sec_est_7b_q4, pr.peak_tok_per_sec_est_27b_q4,
+                       pr.probe_duration_ms);
+                printf("PROBE end\n");
+            } else {
+                printf("ERROR probe-failed\n");
+            }
+            fflush(stdout);
         }else if(strncmp(line,"CONFIG",6)==0){
             printf("CONFIG dim=%d vocab=%d layers=%d head_dim=%d rope_dim=%d ssm_inner=%d ssm_groups=%d\n",d.cfg.hidden,d.cfg.vocab,d.cfg.layers,d.cfg.head_dim,d.cfg.rope_dim,d.cfg.ssm_inner,d.cfg.ssm_groups);fflush(stdout);
         }else if(strncmp(line,"RESET",5)==0){
             qwn_decoder_reset(&d);
+            prefix_anchor.cp.is_valid=0;prefix_anchor.token_count=0;prefix_anchor.next_capture_pos=0;
             printf("RESET\n");fflush(stdout);
         }else if(sscanf(line,"BATCH %d",&token_fwd)==1){
             int requested = token_fwd < 0 ? 0 : token_fwd;
@@ -597,8 +621,9 @@ static int serve_mode(const char *model, const QwnRuntimeConfig *runtime_config)
                 continue;
             }
             if(d.cfg.bos_id>=0&&count<effective_ctx){memmove(ids+1,ids,(size_t)count*sizeof(int));ids[0]=d.cfg.bos_id;count++;}
+            int reused_prefix = 0;
             double reset_started = wall_seconds();
-            qwn_decoder_reset(&d);
+            qwn_decoder_prepare_prefix_resume(&d, ids, count, &prefix_anchor, &reused_prefix);
             double kv_reset_ms = (wall_seconds() - reset_started) * 1000.0;
             ServeOut out={id};
             if (max_tokens <= 0 || max_tokens > config.max_tokens) max_tokens = config.max_tokens;
@@ -607,22 +632,28 @@ static int serve_mode(const char *model, const QwnRuntimeConfig *runtime_config)
             memset(&speculative_counters, 0, sizeof(speculative_counters));
             if (config.speculative_decoding) {
                 QwnSpecContext speculative;
-                if (qwn_speculative_mtp_init(&speculative, &d,
-                                             config.speculative_draft_length) != QWN_SPEC_OK) {
+                int spec_rc = qwn_decoder_has_native_mtp(&d)
+                    ? qwn_speculative_mtp_init(&speculative, &d,
+                                               config.speculative_draft_length)
+                    : qwn_speculative_self_init(&speculative, &d,
+                                                config.speculative_draft_length);
+                if (spec_rc != QWN_SPEC_OK) {
                     generated = -1;
                 } else {
-                    generated = qwn_speculative_generate(&speculative, ids, count, max_tokens,
-                                                         temp, top_p, emit_mux, &out);
+                    d.pending_anchor = &prefix_anchor;
+                    generated = qwn_speculative_generate_resumed(&speculative, ids, count, max_tokens,
+                                                                 temp, top_p, reused_prefix, emit_mux, &out);
+                    d.pending_anchor = NULL;
                     speculative_counters = *qwn_speculative_counters(&speculative);
                     qwn_speculative_free(&speculative);
                 }
             } else if (strcmp(req_thinking, "none") == 0) {
-                generated=qwn_decoder_generate(&d,ids,count,max_tokens,temp,top_p,emit_mux,&out);
+                generated=qwn_decoder_generate_resumed(&d,ids,count,reused_prefix,max_tokens,temp,top_p,&prefix_anchor,emit_mux,&out);
             } else {
                 QwnThinkingLevel level = qwn_thinking_parse_level(req_thinking);
                 QwnThinkingConfig thinking = qwn_thinking_default_config(level);
-                generated=qwn_decoder_generate_thinking(&d,ids,count,max_tokens,temp,top_p,
-                                                        &thinking,emit_mux,&out);
+                generated=qwn_decoder_generate_thinking_resumed(&d,ids,count,reused_prefix,max_tokens,temp,top_p,
+                                                                &thinking,&prefix_anchor,emit_mux,&out);
             }
             free(ids);
             if(generated<0){
@@ -638,7 +669,7 @@ static int serve_mode(const char *model, const QwnRuntimeConfig *runtime_config)
             printf("DONE %s STAT %d %.6f 0 0 %d %d "
                    "prefill_ms=%.3f prefill_tok_per_sec=%.6f "
                    "first_token_ms=%.3f decode_wall_ms=%.3f "
-                   "decode_tok_per_sec=%.6f sampling_ms=%.3f kv_reset_ms=%.3f pid=%lu actual_device=%d backend_actual=%s "
+                   "decode_tok_per_sec=%.6f sampling_ms=%.3f prefix_reused_tokens=%d kv_reset_ms=%.3f pid=%lu actual_device=%d backend_actual=%s "
                    "kernel=%s cuda_dll_sha256=%s gpu_matmul_count=%llu cpu_fallback_count=%llu "
                    "cuda_f32_gemv_count=%llu cuda_f32_router_gemv_count=%llu "
                    "gpu_kernel_launch_count=%llu gpu_projection_count=%llu "
@@ -677,7 +708,7 @@ static int serve_mode(const char *model, const QwnRuntimeConfig *runtime_config)
                    generation ? generation->prefill_ms : 0.0, prefill_tps,
                    generation ? generation->first_token_ms : 0.0,
                    generation ? generation->decode_wall_ms : 0.0, decode_tps,
-                   generation ? generation->sampling_ms : 0.0, kv_reset_ms,
+                   generation ? generation->sampling_ms : 0.0, reused_prefix, kv_reset_ms,
                    qwn_process_id(),
                    strcmp(d.runtime_metrics.backend, "cuda") == 0 ?
                        d.runtime_metrics.cuda_device : -1,
@@ -769,6 +800,7 @@ static int serve_mode(const char *model, const QwnRuntimeConfig *runtime_config)
             printf("ERROR %s CANCELLED\n",id);fflush(stdout);
         }
     }
+    qwn_prefix_anchor_free(&prefix_anchor);
     qwn_decoder_close(&d);return 0;
 }
 
@@ -807,7 +839,7 @@ static void print_usage(void) {
         "usage:\n"
         "  qwnrun model.qwn 'prompt' [max_tokens] [ctx] [options]\n"
         "  qwnrun model.qwn --serve [options]\n"
-        "  qwnrun --build-info [--json] | --list-gpus | --version\n\n"
+        "  qwnrun --build-info [--json] | --probe [--json] | --list-gpus | --version\n\n"
         "options:\n"
         "  --backend auto|cpu|cuda    Compute backend (default: auto)\n"
         "  --gpu                      Shorthand for --backend cuda\n"
@@ -823,8 +855,56 @@ static void print_usage(void) {
         "  --kv-cache fp16|q8|turboquant-q4|turboquant-paper|auto\n"
         "  --kernel auto|scalar|avx2|vnni\n"
         "  --prefill-batch N          Batched prefill chunk size (0..128, default: 64)\n"
-        "  --speculative              Use native MTP speculative decoding\n"
+        "  --speculative              Use batched MTP or lossless self-speculative N-gram decoding\n"
+        "  --no-resume                Disable cross-request KV/SSM prefix resume\n"
+        "  --no-prefetch              Disable async and advisory page prefetching\n"
+        "  --probe                    Measure live DRAM GEMV rates and optimal thread count\n"
         "  --ppl                      Evaluate perplexity on the prompt\n");
+}
+
+static void print_probe_info(const QwnRuntimeConfig *config, int json) {
+    QwnHardwareProbe pr;
+    int req_threads = config && config->cpu_threads > 0 ? config->cpu_threads : 0;
+    if (qwn_run_hardware_probe(req_threads, &pr) != 0) {
+        if (json) printf("{\"status\":\"error\"}\n");
+        else fprintf(stderr, "qwnrun: hardware probe failed\n");
+        return;
+    }
+    if (json) {
+        printf("{\"status\":\"ok\",\"isa\":\"%s\",\"q8_kernel\":\"%s\","
+               "\"physical_cores\":%d,\"optimal_threads\":%d,"
+               "\"q4_0_gb_s\":%.2f,\"q8_0_gb_s\":%.2f,\"single_thread_q4_0_gb_s\":%.2f,"
+               "\"est_7b_q4_tok_s\":%.2f,\"est_27b_q4_tok_s\":%.2f,"
+               "\"probe_ms\":%.1f,\"sweeps\":[",
+               pr.isa_name, pr.q8_kernel_name, pr.physical_cores, pr.optimal_threads,
+               pr.best_q4_0_gb_s, pr.best_q8_0_gb_s, pr.single_thread_q4_0_gb_s,
+               pr.peak_tok_per_sec_est_7b_q4, pr.peak_tok_per_sec_est_27b_q4,
+               pr.probe_duration_ms);
+        for (int i = 0; i < pr.tested_count; i++) {
+            printf("%s{\"threads\":%d,\"q4_gb_s\":%.2f,\"q8_gb_s\":%.2f}",
+                   i ? "," : "", pr.tested_threads[i],
+                   pr.q4_gb_s_by_thread[i], pr.q8_gb_s_by_thread[i]);
+        }
+        printf("]}\n");
+    } else {
+        printf("qwnrun probe (Basalt-style hardware rates, %.1f ms)\n"
+               "  ISA / Kernels    : %s (Q8=%s)\n"
+               "  Cores / Optimal  : %d physical -> optimal_threads=%d\n"
+               "  Peak DRAM Q4_0   : %.2f GB/s (1T=%.2f GB/s)\n"
+               "  Peak DRAM Q8_0   : %.2f GB/s\n"
+               "  Dense Ceiling    : ~%.1f tok/s (7B Q4_0) | ~%.1f tok/s (27B Q4_0)\n",
+               pr.probe_duration_ms, pr.isa_name, pr.q8_kernel_name,
+               pr.physical_cores, pr.optimal_threads,
+               pr.best_q4_0_gb_s, pr.single_thread_q4_0_gb_s, pr.best_q8_0_gb_s,
+               pr.peak_tok_per_sec_est_7b_q4, pr.peak_tok_per_sec_est_27b_q4);
+        printf("  Thread sweep     :");
+        for (int i = 0; i < pr.tested_count; i++) {
+            printf(" [%dT: Q4=%.1f / Q8=%.1f GB/s]",
+                   pr.tested_threads[i], pr.q4_gb_s_by_thread[i], pr.q8_gb_s_by_thread[i]);
+        }
+        printf("\n");
+    }
+    fflush(stdout);
 }
 
 static int run_register_command(const char *model_path, int argc, char **argv, int start_idx) {
@@ -846,6 +926,36 @@ static int run_register_command(const char *model_path, int argc, char **argv, i
 }
 
 int main(int argc,char **argv){
+    /* Keep OpenMP threads warm between per-layer barriers during inference
+     * while releasing CPU automatically after 50 ms of idle wait. */
+    if (!getenv("OMP_WAIT_POLICY")) {
+#ifdef _WIN32
+        _putenv("OMP_WAIT_POLICY=ACTIVE");
+#else
+        setenv("OMP_WAIT_POLICY", "ACTIVE", 0);
+#endif
+    }
+    if (!getenv("KMP_BLOCKTIME")) {
+#ifdef _WIN32
+        _putenv("KMP_BLOCKTIME=50");
+#else
+        setenv("KMP_BLOCKTIME", "50", 0);
+#endif
+    }
+    if (!getenv("OMP_PLACES")) {
+#ifdef _WIN32
+        _putenv("OMP_PLACES=cores");
+#else
+        setenv("OMP_PLACES", "cores", 0);
+#endif
+    }
+    if (!getenv("OMP_PROC_BIND")) {
+#ifdef _WIN32
+        _putenv("OMP_PROC_BIND=SPREAD");
+#else
+        setenv("OMP_PROC_BIND", "SPREAD", 0);
+#endif
+    }
 #ifdef _WIN32
     int utf8_argc=0;
     char **utf8_argv=qwn_utf8_argv(&utf8_argc);
@@ -864,6 +974,19 @@ int main(int argc,char **argv){
     }
     if (argc >= 2 && (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-v") == 0)) {
         printf("qwnrun (Qwanto Native Engine)\n");
+        return 0;
+    }
+    if (argc >= 2 && strcmp(argv[1], "--probe") == 0) {
+        QwnRuntimeConfig config;
+        char config_error[256];
+        if (qwn_runtime_config_parse(&config, argc, argv, 2,
+                                     config_error, sizeof(config_error)) != 0) {
+            fprintf(stderr, "qwnrun: %s\n", config_error);
+            return 2;
+        }
+        int json = 0;
+        for (int i = 2; i < argc; i++) if (strcmp(argv[i], "--json") == 0) json = 1;
+        print_probe_info(&config, json);
         return 0;
     }
     if (argc >= 2 && strcmp(argv[1], "--build-info") == 0) {
@@ -1003,10 +1126,6 @@ int main(int argc,char **argv){
     if(qwn_decoder_open_with_config(&decoder,model_path,&runtime_config,&error)!=0){
         fprintf(stderr,"qwnrun open error: %s\n",error?error:"open failed");return 1;
     }
-    if (runtime_config.speculative_decoding && !qwn_decoder_has_native_mtp(&decoder)) {
-        fprintf(stderr, "qwnrun: --speculative requires a native MTP head in the selected QWN model\n");
-        qwn_decoder_close(&decoder); return 2;
-    }
     if (runtime_config.speculative_decoding && strcmp(runtime_config.thinking_mode, "none") != 0) {
         fprintf(stderr, "qwnrun: --speculative cannot be combined with thinking mode\n");
         qwn_decoder_close(&decoder); return 2;
@@ -1092,6 +1211,13 @@ int main(int argc,char **argv){
         return 0;
     }
 
+    if (qwn_stderr_tty()) {
+        fprintf(stderr, "\x1b[36m[qwanto]\x1b[0m arch=%s kernel=%s threads=%d kv=%s ctx=%d spec=%s\n",
+                decoder.cfg.is_qwen35 ? "qwen35-hybrid" : (decoder.layer_cache && decoder.layer_cache[0].is_moe ? "moe" : "dense"),
+                qwn_cpu_kernel_name(), runtime_config.cpu_threads,
+                runtime_config.kv_cache_mode, decoder.cfg.max_ctx,
+                runtime_config.speculative_decoding ? "on" : "off");
+    }
     printf("Prompt tokens: %d, generating up to %d tokens...\n", valid_count, max_tokens); fflush(stdout);
     TimedOutput timing = {wall_seconds(), 0.0, 0};
     const char *temp_text = getenv("QWANTO_TEMP");
@@ -1116,8 +1242,12 @@ int main(int argc,char **argv){
     memset(&speculative_counters, 0, sizeof(speculative_counters));
     if (runtime_config.speculative_decoding) {
         QwnSpecContext speculative;
-        if (qwn_speculative_mtp_init(&speculative, &decoder,
-                                     runtime_config.speculative_draft_length) != QWN_SPEC_OK) {
+        int spec_rc = qwn_decoder_has_native_mtp(&decoder)
+            ? qwn_speculative_mtp_init(&speculative, &decoder,
+                                       runtime_config.speculative_draft_length)
+            : qwn_speculative_self_init(&speculative, &decoder,
+                                        runtime_config.speculative_draft_length);
+        if (spec_rc != QWN_SPEC_OK) {
             rc = -1;
         } else {
             rc = qwn_speculative_generate(&speculative, ids, valid_count, max_tokens,
@@ -1142,6 +1272,13 @@ int main(int argc,char **argv){
                       generation->first_token_ms : (timing.first_token > 0.0 ?
                       (timing.first_token - timing.started) * 1000.0 : 0.0);
         double tps = elapsed > 0.0 ? (double)rc / elapsed : 0.0;
+        const QwnRuntimeMetrics *metrics = qwn_decoder_metrics(&decoder);
+        if (qwn_stderr_tty()) {
+            fprintf(stderr, "\x1b[32m[qwanto]\x1b[0m %d tok @ \x1b[1;36m%.2f tok/s\x1b[0m · ttft %.1f ms · backend=%s · spec=%s\n",
+                    rc, tps, ttft,
+                    metrics ? metrics->backend : "cpu",
+                    runtime_config.speculative_decoding ? speculative_counters.status : "off");
+        }
         fprintf(stderr,"qwnrun result: status=ok tokens=%d wall_seconds=%.6f "
                 "ttft_ms=%.3f tok_per_sec=%.6f thinking_level=%s "
                 "speculative_status=%s speculative_drafted=%llu speculative_accepted=%llu "
@@ -1153,7 +1290,6 @@ int main(int argc,char **argv){
                 (unsigned long long)speculative_counters.rejected_tokens,
                 (unsigned long long)speculative_counters.target_passes);
 
-        const QwnRuntimeMetrics *metrics = qwn_decoder_metrics(&decoder);
         const QwnStartupMetrics *startup = qwn_decoder_startup_metrics(&decoder);
         fprintf(stderr, "qwnrun result detail: backend=%s kernel=%s gpu_matmul_count=%llu "
                 "cpu_fallback_count=%llu cuda_f32_gemv_count=%llu "

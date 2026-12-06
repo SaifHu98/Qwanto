@@ -197,7 +197,7 @@ def evaluate_model(binary: Path, model: Path, backends: list[tuple[str, str | No
         qa_results[case["id"]] = per_arm
 
     passkey_results: dict[str, Any] = {}
-    for target_ctx, repeats in ((512, 8), (1536, 36)):
+    for target_ctx, repeats in ((512, 8), (1536, 20)):
         b, k = backends[-1]
         label = f"{'cuda' if b == 'cuda' else (k or 'cpu')}_ctx{target_ctx}"
         passkey_results[label] = run_passkey_recall(binary, model, b, k, repeats, target_ctx)

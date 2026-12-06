@@ -860,6 +860,133 @@ class ThinkingLevelAndChatFormatTest(unittest.TestCase):
             server.scheduler.close()
             server.shutdown(); server.server_close(); t.join(timeout=2)
 
+    def test_anthropic_messages_api_and_cached_token_telemetry(self):
+        class CachedPrefixEngine:
+            def generate(self, prompt, maximum, temperature, top_p, on_text, cache_slot=0,
+                         cancelled=None, thinking_level=None):
+                on_text("Hello from Qwanto")
+                return {
+                    "prompt_tokens": 120,
+                    "completion_tokens": 4,
+                    "prefix_reused_tokens": 96,
+                    "kv_reset_ms": 0.12,
+                    "length_limited": False,
+                }
+
+        server = APIServer(("127.0.0.1", 0), CachedPrefixEngine(), "test-model", max_tokens=64, max_queue=4)
+        server.active_backend = NativeBackend("native", server)
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        try:
+            # 1. OpenAI chat completion includes prompt_tokens_details.cached_tokens when > 0
+            req_oai = Request(
+                base + "/v1/chat/completions",
+                data=json.dumps({
+                    "model": "test-model",
+                    "messages": [{"role": "user", "content": "Hi"}],
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(req_oai, timeout=5) as r:
+                oai_body = json.load(r)
+            self.assertEqual(oai_body["usage"]["prompt_tokens_details"]["cached_tokens"], 96)
+
+            # 2. Anthropic /v1/messages non-streaming JSON
+            req_ant = Request(
+                base + "/v1/messages",
+                data=json.dumps({
+                    "model": "test-model",
+                    "system": "Be brief.",
+                    "max_tokens": 32,
+                    "messages": [{"role": "user", "content": [{"type": "text", "text": "Hello"}]}],
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(req_ant, timeout=5) as r:
+                ant_body = json.load(r)
+            self.assertEqual(ant_body["type"], "message")
+            self.assertEqual(ant_body["role"], "assistant")
+            self.assertEqual(ant_body["content"][0]["text"], "Hello from Qwanto")
+            self.assertEqual(ant_body["usage"]["cache_read_input_tokens"], 96)
+            self.assertEqual(ant_body["usage"]["input_tokens"], 24)
+            self.assertEqual(ant_body["usage"]["output_tokens"], 4)
+
+            # 3. Anthropic /v1/messages streaming SSE
+            req_stream = Request(
+                base + "/v1/messages",
+                data=json.dumps({
+                    "model": "test-model",
+                    "max_tokens": 32,
+                    "stream": True,
+                    "messages": [{"role": "user", "content": "Stream"}],
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(req_stream, timeout=5) as r:
+                sse_text = r.read().decode("utf-8")
+            self.assertIn("event: message_start", sse_text)
+            self.assertIn("event: content_block_delta", sse_text)
+            self.assertIn("Hello from Qwanto", sse_text)
+            self.assertIn("event: message_delta", sse_text)
+            self.assertIn("event: message_stop", sse_text)
+
+            # 4. Telemetry exposes cumulative prefix reuse counter
+            with urlopen(base + "/v1/qwanto/telemetry", timeout=5) as r:
+                tele = json.load(r)
+            self.assertEqual(tele["total_prefix_reused_tokens"], 96 * 3)
+
+            # 5. thinking_level=low rejected on /v1/messages as HTTP 400
+            with self.assertRaises(HTTPError) as ctx:
+                urlopen(Request(
+                    base + "/v1/messages",
+                    data=json.dumps({
+                        "model": "test-model",
+                        "max_tokens": 16,
+                        "thinking": {"level": "low"},
+                        "messages": [{"role": "user", "content": "No"}],
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                ), timeout=5)
+            self.assertEqual(ctx.exception.code, 400)
+        finally:
+            server.scheduler.close()
+            server.shutdown(); server.server_close(); t.join(timeout=2)
+
+    def test_apiserver_defaults_active_backend_none_and_qwen4_llama_cmd(self):
+        import openai_server
+        server = APIServer(("127.0.0.1", 0), None, "empty-model", max_tokens=16, max_queue=2)
+        self.assertIsNone(server.active_backend)
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            with urlopen(f"http://127.0.0.1:{server.server_port}/v1/models", timeout=5) as r:
+                self.assertEqual(r.status, 200)
+                body = json.load(r)
+            self.assertEqual(body["data"], [])
+        finally:
+            server.scheduler.close()
+            server.shutdown(); server.server_close(); t.join(timeout=2)
+
+        fake_help = "--load-mode --lazy-mode --n-cpu-moe --flash-attn on|off|auto --cache-type-k --cache-type-v"
+        fake_plan = {
+            "ngl": 999, "batch": 2048, "ubatch": 512, "threads": 16,
+            "tensor_split": None, "n_cpu_moe": 24, "lazy_mode": "on",
+            "override_tensors": [], "ple_table_bytes": 14 << 30,
+            "n_layers": 40, "model_bytes": 33 << 30, "kv_cache_bytes": 128 << 20,
+            "notes": [],
+        }
+        with patch.object(openai_server, "_llama_help", return_value=fake_help), \
+             patch.object(openai_server.orchestrator, "plan", return_value=fake_plan):
+            cmd = openai_server._build_llama_cmd("llama-server.exe", "qwen4.gguf", 16384, 16, port=19090)
+        self.assertIn("--load-mode", cmd)
+        self.assertIn("--lazy-mode", cmd)
+        self.assertIn("on", cmd)
+        self.assertIn("--n-cpu-moe", cmd)
+        self.assertIn("24", cmd)
+        self.assertIn("q8_0", cmd)
+        self.assertNotIn("-ot", cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

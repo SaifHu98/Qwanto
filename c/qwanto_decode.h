@@ -304,6 +304,12 @@ typedef struct QwnDecoder {
     QwnGenerationMetrics generation_metrics;
     QwnStartupMetrics startup_metrics;
     double startup_started_seconds;
+    int *token_history;
+    int token_history_cap;
+    int prefix_complete_len;
+    int pending_resume_offset;
+    void *pending_anchor;
+    void *prefetch_worker;
 #ifdef COLI_CUDA
     int cuda_devices[COLI_CUDA_MAX_DEVICES];
     int cuda_device_count;
@@ -351,10 +357,56 @@ int qwn_decoder_has_native_mtp(const QwnDecoder *d);
 int qwn_decoder_forward_thinking(QwnDecoder *d, int token, const float **logits,
                                 QwnThinkingConfig *config);
 
-/* Greedy decode. callback receives each decoded byte chunk. */
+/* Greedy / sampled decode. callback receives each decoded byte chunk. */
 int qwn_decoder_generate(QwnDecoder *d, const int *prompt, int prompt_count,
                          int max_new_tokens, float temperature, float top_p,
                          void (*callback)(const char *, int, void *), void *opaque);
+
+/* Lightweight transactional checkpoint and batched multi-token verification for
+ * speculative / prompt-lookup decoding. Non-SSM models roll back in O(1);
+ * hybrid DeltaNet models store per-step recurrence inputs for zero-matmul replay. */
+typedef struct {
+    int position;
+    int paged_num_tokens;
+    float *ssm_states;
+    float *ssm_conv_states;
+    size_t ssm_state_bytes;
+    size_t ssm_conv_bytes;
+    int is_valid;
+} QwnDecoderCheckpoint;
+
+int qwn_decoder_checkpoint_init(const QwnDecoder *d, QwnDecoderCheckpoint *cp);
+void qwn_decoder_checkpoint_free(QwnDecoderCheckpoint *cp);
+void qwn_decoder_checkpoint_save(const QwnDecoder *d, QwnDecoderCheckpoint *cp);
+void *qwn_decoder_ssm_replay_alloc(const QwnDecoder *d, int max_steps);
+void qwn_decoder_ssm_replay_free(void *replay);
+int qwn_decoder_checkpoint_restore_prefix(QwnDecoder *d,
+                                          const QwnDecoderCheckpoint *cp,
+                                          const void *ssm_replay,
+                                          int keep_tokens);
+int qwn_decoder_verify_batch(QwnDecoder *d, const int *tokens, int count,
+                             float *logits_out, void *ssm_replay);
+
+typedef struct {
+    QwnDecoderCheckpoint cp;
+    int *tokens;
+    int token_count;
+    int cap;
+    int next_capture_pos;
+} QwnPrefixAnchor;
+
+int qwn_prefix_anchor_init(const QwnDecoder *d, QwnPrefixAnchor *anchor);
+void qwn_prefix_anchor_free(QwnPrefixAnchor *anchor);
+void qwn_prefix_anchor_capture(const QwnDecoder *d, QwnPrefixAnchor *anchor);
+int qwn_decoder_prepare_prefix_resume(QwnDecoder *d,
+                                      const int *prompt, int prompt_count,
+                                      QwnPrefixAnchor *anchor,
+                                      int *out_reused_tokens);
+int qwn_decoder_generate_resumed(QwnDecoder *d, const int *prompt, int prompt_count,
+                                 int resume_reused,
+                                 int max_new_tokens, float temperature, float top_p,
+                                 QwnPrefixAnchor *anchor,
+                                 void (*callback)(const char *, int, void *), void *opaque);
 
 /* Monotonic wall-clock helper shared with thinking and speculative modules. */
 double qwn_decode_wall_seconds(void);

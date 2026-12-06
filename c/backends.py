@@ -194,8 +194,8 @@ class OllamaBackend(OpenAICompatibleBackend):
         return cap
 
 class LlamaCppBackend(OpenAICompatibleBackend):
-    def __init__(self, name: str = "llama-cpp", base_url: str = "http://localhost:8080/v1/"):
-        super().__init__(name, base_url, timeout=30.0)
+    def __init__(self, name: str = "llama-cpp", base_url: str = "http://localhost:8080/v1/", timeout: float = 300.0):
+        super().__init__(name, base_url, timeout=timeout)
 
     def health_check(self) -> bool:
         try:

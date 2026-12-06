@@ -112,12 +112,22 @@ int qwn_matmul_q8_0_f32(const QwnModel *m, const QwnTensorDesc *weights,
  * existing tail path. */
 const char *qwn_q8_0_kernel_name(void);
 
-/* Batched Q8_0 projection for chunked prefill: output rows are the outer loop
- * and tokens the inner loop, so each weight chunk is fetched once per batch.
- * Bit-identical to qwn_matmul_q8_0_f32 for every (token, row). */
+/* Batched Q8_0 / Q4_0 and fused grouped-projection helpers:
+ * - Batch helpers stream each weight chunk once across multiple tokens (prefill
+ *   and batched speculative verification).
+ * - Grouped projection fuses 2-4 projections sharing the same input vector (e.g.
+ *   gate+up, Q+K+V, DeltaNet QKV+gate+alpha+beta) into a single OpenMP parallel
+ *   region and single activation quantization pass. */
 int qwn_matmul_q8_0_f32_batch(const QwnModel *m, const QwnTensorDesc *weights,
                               const float *x, int M, int K, int N,
                               QwnScratch *scratch, float *y);
+int qwn_matmul_q4_0_f32_batch(const QwnModel *m, const QwnTensorDesc *weights,
+                              const float *x, int M, int K, int N,
+                              QwnScratch *scratch, float *y);
+int qwn_matmul_group_f32(const QwnModel *m, int count,
+                         const QwnTensorDesc *const *weights, const int *Ns,
+                         const float *x, int M, int K,
+                         QwnScratch *scratch, float *const *ys);
 
 /* HyperVSQ-2 GEMV kernels */
 typedef struct {
@@ -127,6 +137,9 @@ typedef struct {
     int has_vnni;       /* AVX-VNNI or AVX512-VNNI */
     int has_avx512f;
     int forced_mode;    /* 0=auto, 1=scalar, 2=avx2, 3=vnni */
+    int has_avx512bw;
+    int has_avx512vl;
+    int has_avx512_vnni;
 } QwnCpuFeatures;
 
 const QwnCpuFeatures *qwn_get_cpu_features(void);
@@ -194,6 +207,28 @@ int qwn_matmul_hypervsq2_f32(const QwnModel *m,
 /* Decode one tensor row to float32 (embedding lookup / tied LM head). */
 int qwn_row_f32(const QwnModel *m, const QwnTensorDesc *tensor,
                 int row, float *out, int width);
+
+/* Hardware rate probe (`--probe` / `PROBE rates`): measures host DRAM Q4_0 and
+ * Q8_0 GEMV bandwidth across candidate OpenMP thread counts without loading
+ * a full model file. */
+typedef struct {
+    char isa_name[32];
+    char q8_kernel_name[32];
+    int physical_cores;
+    int optimal_threads;
+    double best_q4_0_gb_s;
+    double best_q8_0_gb_s;
+    double single_thread_q4_0_gb_s;
+    double peak_tok_per_sec_est_7b_q4;
+    double peak_tok_per_sec_est_27b_q4;
+    double probe_duration_ms;
+    int tested_threads[8];
+    double q4_gb_s_by_thread[8];
+    double q8_gb_s_by_thread[8];
+    int tested_count;
+} QwnHardwareProbe;
+
+int qwn_run_hardware_probe(int max_threads, QwnHardwareProbe *out);
 
 #ifdef __cplusplus
 }

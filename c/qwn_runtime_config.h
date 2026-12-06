@@ -50,6 +50,9 @@ typedef struct {
     float top_p;
     int temperature_set;
     int top_p_set;
+    int no_resume;
+    int no_prefetch;
+    int run_probe;
 } QwnRuntimeConfig;
 
 void qwn_runtime_config_default(QwnRuntimeConfig *config);

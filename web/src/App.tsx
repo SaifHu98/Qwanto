@@ -274,6 +274,7 @@ export default function App() {
         ttftMs: result.ttftMs,
         tokensPerSecond: result.tokensPerSecond,
         contextUse: null,
+        cachedTokens: result.usage?.prompt_tokens_details?.cached_tokens ?? null,
         toolCalls: 0,
         queueState: result.queueWaitMs != null && result.queueWaitMs > 0 ? `waited ${Math.round(result.queueWaitMs)} ms` : "complete",
       })

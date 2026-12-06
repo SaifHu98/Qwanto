@@ -269,5 +269,22 @@ def format_doctor(report):
     return "\n".join(lines)
 
 
+def probe_host_rates(engine_path, timeout_seconds=8):
+    """Run read-only `--probe --json` against qwnrun to measure live DRAM bandwidth."""
+    engine = Path(engine_path)
+    if not engine.is_file():
+        return {"status": "unavailable", "reason": "engine binary missing"}
+    try:
+        res = subprocess.run(
+            [str(engine), "--probe", "--json"],
+            capture_output=True, text=True, timeout=timeout_seconds, check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return json.loads(res.stdout.strip().splitlines()[-1])
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        return {"status": "error", "reason": str(exc)}
+    return {"status": "unavailable", "reason": "probe exited non-zero"}
+
+
 def exit_code(report):
     return 1 if report["status"] == "error" else 0

@@ -410,10 +410,18 @@ def stream_turn(p, sentinel, on_bytes):
             on_bytes(out)
 
 def detect_backend(model_path, backend_option="auto"):
-    if backend_option not in ("auto", "native", "qwn"):
+    if backend_option not in ("auto", "native", "qwn", "llama-cpp"):
         return "unsupported"
-    if model_path and model_path.lower().endswith(".qwn") and os.path.isfile(model_path):
-        return "qwn"
+    if model_path and os.path.isfile(model_path):
+        low = model_path.lower()
+        if low.endswith(".qwn") and backend_option in ("auto", "native", "qwn"):
+            return "qwn"
+        if low.endswith(".gguf") and backend_option in ("auto", "llama-cpp"):
+            local_srv = os.path.join(HERE, "llama-server" + _EXE)
+            if os.path.isfile(local_srv) or shutil.which("llama-server"):
+                return "llama-cpp"
+            if backend_option == "llama-cpp":
+                return "llama-cpp"
     return "source" if model_path else "none"
 
 # ---------- comandi ----------
@@ -580,23 +588,26 @@ def cmd_chat_generic(a, backend):
             print(f"  {C.grn}✓{C.r} Found existing llama-server running on port 8080")
         except Exception:
             try:
+                from openai_server import _ensure_llama_server, _build_llama_cmd
                 from resource_plan import physical_cpu_count
+                exe = _ensure_llama_server(allow_download=False) or "llama-server"
                 num_threads = physical_cpu_count()
-                print(f"  {C.dim}Starting llama-server for GGUF model: {model} ({num_threads} threads)...{C.r}")
-                cmd = ["llama-server", "-m", model, "-ngl", "999", "--mmap", "--port", "8080", "--host", "127.0.0.1", "-t", str(num_threads), "-b", "512", "-ub", "512", "--ctx-size", "4096", "--parallel", "2"]
+                ctx = a.ctx or 16384
+                print(f"  {C.dim}Starting tiered llama-server for GGUF model: {model} ({num_threads} threads)...{C.r}")
+                cmd = _build_llama_cmd(exe, model, ctx, num_threads, server=None, port=8080)
                 subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                for _ in range(30):
-                    time.sleep(1)
+                for _ in range(120):
+                    time.sleep(0.5)
                     try:
-                        urllib.request.urlopen("http://127.0.0.1:8080/v1/models", timeout=1)
+                        urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=1)
                         print(f"  {C.grn}✓{C.r} llama-server started successfully")
                         break
                     except Exception:
                         pass
                 else:
-                    sys.exit(f"{C.yel}Error: llama-server started but did not respond. Is it on your PATH?{C.r}")
+                    sys.exit(f"{C.yel}Error: llama-server started but did not respond.{C.r}")
             except Exception as e:
-                sys.exit(f"{C.yel}Error: Could not spawn llama-server: {e}\n  Make sure llama-server (from llama.cpp) is installed and in your PATH.{C.r}")
+                sys.exit(f"{C.yel}Error: Could not spawn llama-server: {e}\n  Make sure llama-server (from llama.cpp) is installed in c/ or PATH.{C.r}")
 
     print(f"  {C.dim}type and press Enter · Ctrl-C stops the answer · :reset clears memory · :q exits{C.r}\n")
     w = term_w() - 4
@@ -702,13 +713,38 @@ def cmd_run(a):
         qwn=_here_qwn if os.path.exists(_here_qwn) else os.path.join(_LIBEXEC,"qwnrun"+_EXE)
         if not os.path.exists(qwn): sys.exit(f"{C.yel}qwnrun is not built. Run: make -C c qwnrun{C.r}")
         sys.exit(subprocess.call([qwn,a.model,prompt,str(a.ngen),str(a.ctx or 4096)]))
+    if backend == "llama-cpp":
+        prompt=" ".join(a.prompt) if a.prompt else sys.exit('usage: qwanto run "your prompt"')
+        from openai_server import _ensure_llama_server, _spawn_llama_server
+        from resource_plan import physical_cpu_count
+        import urllib.request
+        exe = _ensure_llama_server(allow_download=False)
+        if not exe: sys.exit(f"{C.yel}llama-server is not available.{C.r}")
+        proc, proxy_url = _spawn_llama_server(exe, a.model, a.ctx or 16384, physical_cpu_count())
+        try:
+            payload = {"model": os.path.basename(a.model), "messages": [{"role": "user", "content": prompt}],
+                       "stream": False, "temperature": a.temp if a.temp is not None else 0.7, "max_tokens": a.ngen}
+            req = urllib.request.Request(f"{proxy_url}chat/completions", data=json.dumps(payload).encode("utf-8"),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=300) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                msg = data["choices"][0]["message"]
+                print((msg.get("content") or msg.get("reasoning_content") or "").strip())
+        finally:
+            try:
+                proc.terminate(); proc.wait(timeout=5)
+            except Exception: pass
+        return
     if backend != "qwn":
-        sys.exit("Only validated .qwn containers can be executed; source artifacts must be converted first.")
+        sys.exit("Only validated .qwn containers or supported .gguf models can be executed.")
 
 def cmd_chat(a):
     if a.model and not os.path.exists(a.model):
         sys.exit(f"{C.yel}model not found:{C.r} {a.model}\n  set QWANTO_MODEL or use --model")
     backend = detect_backend(a.model, a.backend)
+    if backend == "llama-cpp":
+        cmd_chat_generic(a, "llama-cpp")
+        return
     if backend == "qwn":
         qwn=_here_qwn if os.path.exists(_here_qwn) else os.path.join(_LIBEXEC,"qwnrun"+_EXE)
         if not os.path.exists(qwn): sys.exit(f"{C.yel}qwnrun is not built. Run: make -C c qwnrun{C.r}")
@@ -857,21 +893,22 @@ def cmd_chat(a):
 def cmd_serve(a):
     backend = detect_backend(a.model, a.backend)
     if backend == "source":
-        sys.exit("Only validated .qwn containers can be served; source artifacts must be converted first.")
+        sys.exit("Only validated .qwn containers or supported .gguf models can be served.")
     if backend == "unsupported":
-        sys.exit("Qwanto Native supports only the qwn backend; external runtimes are disabled.")
+        sys.exit("Unsupported backend option; use auto, qwn, native, or llama-cpp.")
     from openai_server import serve
+    srv_backend = backend if backend in ("qwn", "llama-cpp") else "none"
     serve(a.model, a.host, a.port, a.model_id, a.api_key,
           a.cap,a.ngen,GLM,env_for(a),a.cors_origin,
-          a.max_queue,a.queue_timeout,a.kv_slots, backend="qwn" if backend == "qwn" else "none")
+          a.max_queue,a.queue_timeout,a.kv_slots, backend=srv_backend)
 
 def cmd_web(a):
     """serve + open the dashboard in the browser once the API answers."""
     backend = detect_backend(a.model, a.backend)
     if backend == "source":
-        sys.exit("Only validated .qwn containers can be served; source artifacts must be converted first.")
+        sys.exit("Only validated .qwn containers or supported .gguf models can be served.")
     if backend == "unsupported":
-        sys.exit("Qwanto Native supports only the qwn backend; external runtimes are disabled.")
+        sys.exit("Unsupported backend option; use auto, qwn, native, or llama-cpp.")
     dist = os.path.join(os.path.dirname(os.path.abspath(HERE)), "web", "dist")
     if not os.path.exists(os.path.join(dist, "index.html")):
         print(f"{C.yel}web UI not built:{C.r} run  cd web && npm install && npm run build  first;")
@@ -989,7 +1026,7 @@ def cmd_register(a):
 def main():
     common=argparse.ArgumentParser(add_help=False)
     common.add_argument("--model", default=DEF_MODEL); common.add_argument("--ram", type=int, default=0)  # 0 = auto (il motore usa l'88% della RAM disponibile)
-    common.add_argument("--backend", choices=("native", "qwn", "auto"), default="auto")
+    common.add_argument("--backend", choices=("native", "qwn", "llama-cpp", "auto"), default="auto")
     common.add_argument("--auto-tier",action="store_true",help="automatically apply the RAM/VRAM plan")
     common.add_argument("--ctx",type=int,default=0)
     common.add_argument("--gpu",default=None,help="auto, none, or a device list such as 0,1")

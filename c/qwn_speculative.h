@@ -86,6 +86,7 @@ typedef struct {
     QwnDecoder *target;
     QwnDecoder *draft;
     int native_mtp;
+    int self_ngram;
     int gamma;
     int total_drafted;
     int total_accepted;
@@ -102,6 +103,21 @@ typedef struct {
     size_t probs_capacity;
     float *mtp_state_snapshots;
     size_t mtp_snapshot_capacity;
+    float *verify_logits;
+    size_t verify_logits_capacity;
+    QwnDecoderCheckpoint verify_cp;
+    void *verify_replay;
+    int *ngram3_pos;
+    int *ngram2_pos;
+    int *ngram6_pos;
+    double adapt_ms[9];
+    int adapt_n[9];
+    uint8_t adapt_hist_d[48];
+    uint8_t adapt_hist_a[48];
+    int adapt_hist_head;
+    int adapt_hist_count;
+    int adapt_steps;
+    SpeculationCache pattern_cache;
     QwnSpecCounters counters;
 } QwnSpecContext;
 
@@ -114,12 +130,22 @@ int qwn_speculative_init(QwnSpecContext *ctx, QwnDecoder *target,
  * transactional MTP-state checkpoints for each proposed token. */
 int qwn_speculative_mtp_init(QwnSpecContext *ctx, QwnDecoder *target,
                              int gamma);
+/* Zero-draft-model lossless Prompt-Lookup / N-gram self-speculative path with
+ * batched target verification and transactional KV/SSM rollback. */
+int qwn_speculative_self_init(QwnSpecContext *ctx, QwnDecoder *target,
+                              int gamma);
 void qwn_speculative_free(QwnSpecContext *ctx);
 int qwn_speculative_generate(QwnSpecContext *ctx,
                              const int *prompt, int prompt_count,
                              int max_new_tokens, float temperature, float top_p,
                              void (*callback)(const char *, int, void *),
                              void *opaque);
+int qwn_speculative_generate_resumed(QwnSpecContext *ctx,
+                                     const int *prompt, int prompt_count,
+                                     int max_new_tokens, float temperature, float top_p,
+                                     int resume_reused,
+                                     void (*callback)(const char *, int, void *),
+                                     void *opaque);
 float qwn_speculative_acceptance_rate(const QwnSpecContext *ctx);
 const QwnSpecCounters *qwn_speculative_counters(const QwnSpecContext *ctx);
 

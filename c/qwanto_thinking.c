@@ -122,6 +122,29 @@ float qwn_thinking_compute_confidence(const float *logits, int vocab, float temp
     return confidence;
 }
 
+int qwn_decoder_generate_thinking_resumed(
+    QwnDecoder *d,
+    const int *prompt,
+    int prompt_count,
+    int resume_reused,
+    int max_new_tokens,
+    float temperature,
+    float top_p,
+    QwnThinkingConfig *config,
+    void *anchor,
+    void (*callback)(const char *chunk, int len, void *opaque),
+    void *opaque
+) {
+    if (!d) return -1;
+    d->pending_resume_offset = resume_reused > 0 ? resume_reused : 0;
+    d->pending_anchor = anchor;
+    int rc = qwn_decoder_generate_thinking(d, prompt, prompt_count, max_new_tokens,
+                                           temperature, top_p, config, callback, opaque);
+    d->pending_resume_offset = 0;
+    d->pending_anchor = NULL;
+    return rc;
+}
+
 /* -------------------------------------------------------------------------
  * Generation Dispatcher
  * ------------------------------------------------------------------------- */

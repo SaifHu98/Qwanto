@@ -117,6 +117,9 @@ void qwn_runtime_config_default(QwnRuntimeConfig *config) {
     config->top_p = 1.0f;
     config->temperature_set = 0;
     config->top_p_set = 0;
+    config->no_resume = 0;
+    config->no_prefetch = 0;
+    config->run_probe = 0;
 }
 
 const char *qwn_runtime_backend_name(QwnRuntimeBackend backend) {
@@ -402,6 +405,12 @@ int qwn_runtime_config_parse(QwnRuntimeConfig *config, int argc, char **argv,
                                                "--maximum-rollback", error, error_size) != 0) return -1;
         } else if (strcmp(arg, "--no-adaptive-draft-length") == 0) {
             config->adaptive_draft_length = 0;
+        } else if (strcmp(arg, "--no-resume") == 0) {
+            config->no_resume = 1;
+        } else if (strcmp(arg, "--no-prefetch") == 0) {
+            config->no_prefetch = 1;
+        } else if (strcmp(arg, "--probe") == 0) {
+            config->run_probe = 1;
         } else if (strcmp(arg, "--ppl") == 0 || strcmp(arg, "--eval-ppl") == 0) {
             config->eval_perplexity = 1;
         } else if (strcmp(arg, "--temp") == 0 || strcmp(arg, "--temperature") == 0) {

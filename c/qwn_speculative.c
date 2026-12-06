@@ -311,6 +311,89 @@ int qwn_speculative_mtp_init(QwnSpecContext *ctx, QwnDecoder *target, int gamma)
     return QWN_SPEC_OK;
 }
 
+#define QWN_SPEC_NGRAM_TABLE_SIZE 32768
+#define QWN_SPEC_NGRAM_MASK (QWN_SPEC_NGRAM_TABLE_SIZE - 1)
+
+static inline uint32_t spec_hash3(int a, int b, int c) {
+    uint64_t h = 14695981039346656037ULL;
+    h = (h ^ (uint64_t)(uint32_t)a) * 1099511628211ULL;
+    h = (h ^ (uint64_t)(uint32_t)b) * 1099511628211ULL;
+    h = (h ^ (uint64_t)(uint32_t)c) * 1099511628211ULL;
+    return (uint32_t)((h ^ (h >> 23)) & QWN_SPEC_NGRAM_MASK);
+}
+
+static inline uint32_t spec_hash2(int a, int b) {
+    uint64_t h = 14695981039346656037ULL;
+    h = (h ^ (uint64_t)(uint32_t)a) * 1099511628211ULL;
+    h = (h ^ (uint64_t)(uint32_t)b) * 1099511628211ULL;
+    return (uint32_t)((h ^ (h >> 23)) & QWN_SPEC_NGRAM_MASK);
+}
+
+static inline uint32_t spec_hash6(const int *t) {
+    uint64_t h = 14695981039346656037ULL;
+    for (int i = 0; i < 6; i++)
+        h = (h ^ (uint64_t)(uint32_t)t[i]) * 1099511628211ULL;
+    return (uint32_t)((h ^ (h >> 23)) & QWN_SPEC_NGRAM_MASK);
+}
+
+static int spec_argmax_logits(const float *logits, int vocab) {
+    if (!logits || vocab <= 0) return 0;
+    int best = 0;
+    float max_val = logits[0];
+    for (int i = 1; i < vocab; i++) {
+        if (logits[i] > max_val) {
+            max_val = logits[i];
+            best = i;
+        }
+    }
+    return best;
+}
+
+static void spec_emit_decoded(const QwnDecoder *decoder, int token,
+                              void (*callback)(const char *, int, void *),
+                              void *opaque) {
+    if (!callback || !decoder || token < 0 || token >= decoder->tokenizer.n_ids) return;
+    char text[512];
+    int n = tok_decode((Tok *)&decoder->tokenizer, &token, 1, text, (int)sizeof(text) - 1);
+    if (n > 0) {
+        callback(text, n, opaque);
+        return;
+    }
+    if (decoder->tokenizer.id2str && decoder->tokenizer.id2str[token]) {
+        const char *s = decoder->tokenizer.id2str[token];
+        callback(s, (int)strlen(s), opaque);
+    }
+}
+
+int qwn_speculative_self_init(QwnSpecContext *ctx, QwnDecoder *target, int gamma) {
+    int rc;
+    if (!ctx || !target) return QWN_SPEC_INVALID_ARGUMENT;
+    int eff_gamma = (gamma > 0 && gamma <= QWN_SPEC_MAX_GAMMA) ? gamma : 6;
+    rc = spec_context_alloc(ctx, target, NULL, eff_gamma, 0);
+    if (rc != QWN_SPEC_OK) return rc;
+    ctx->self_ngram = 1;
+    ctx->verify_logits_capacity = (size_t)(QWN_SPEC_MAX_GAMMA + 1) * (size_t)target->cfg.vocab;
+    ctx->verify_logits = (float *)malloc(ctx->verify_logits_capacity * sizeof(float));
+    ctx->ngram3_pos = (int *)malloc(4u * QWN_SPEC_NGRAM_TABLE_SIZE * sizeof(int));
+    ctx->ngram2_pos = (int *)malloc(4u * QWN_SPEC_NGRAM_TABLE_SIZE * sizeof(int));
+    ctx->ngram6_pos = (int *)malloc(4u * QWN_SPEC_NGRAM_TABLE_SIZE * sizeof(int));
+    ctx->pattern_cache.capacity = QWN_SPEC_DEFAULT_CACHE_SIZE;
+    ctx->pattern_cache.entries = (SpeculationCacheEntry *)calloc(
+        (size_t)ctx->pattern_cache.capacity, sizeof(SpeculationCacheEntry));
+    if (!ctx->verify_logits || !ctx->ngram3_pos || !ctx->ngram2_pos ||
+        !ctx->ngram6_pos || !ctx->pattern_cache.entries ||
+        qwn_decoder_checkpoint_init(target, &ctx->verify_cp) != 0) {
+        qwn_speculative_free(ctx);
+        return QWN_SPEC_INVALID_ARGUMENT;
+    }
+    memset(ctx->ngram3_pos, 0xff, 4u * QWN_SPEC_NGRAM_TABLE_SIZE * sizeof(int));
+    memset(ctx->ngram2_pos, 0xff, 4u * QWN_SPEC_NGRAM_TABLE_SIZE * sizeof(int));
+    memset(ctx->ngram6_pos, 0xff, 4u * QWN_SPEC_NGRAM_TABLE_SIZE * sizeof(int));
+    ctx->verify_replay = qwn_decoder_ssm_replay_alloc(target, QWN_SPEC_MAX_GAMMA + 1);
+    snprintf(ctx->counters.status, sizeof(ctx->counters.status), "SELF_NGRAM_READY");
+    return QWN_SPEC_OK;
+}
+
 void qwn_speculative_free(QwnSpecContext *ctx) {
     if (!ctx) return;
     free(ctx->history);
@@ -318,6 +401,13 @@ void qwn_speculative_free(QwnSpecContext *ctx) {
     free(ctx->draft_probs);
     free(ctx->target_probs);
     free(ctx->mtp_state_snapshots);
+    free(ctx->verify_logits);
+    free(ctx->ngram3_pos);
+    free(ctx->ngram2_pos);
+    free(ctx->ngram6_pos);
+    free(ctx->pattern_cache.entries);
+    qwn_decoder_checkpoint_free(&ctx->verify_cp);
+    qwn_decoder_ssm_replay_free(ctx->verify_replay);
     memset(ctx, 0, sizeof(*ctx));
 }
 
@@ -548,11 +638,357 @@ done:
     return generated;
 }
 
+static void spec_ngram_ring_push(int *slot4, int pos) {
+    slot4[3] = slot4[2];
+    slot4[2] = slot4[1];
+    slot4[1] = slot4[0];
+    slot4[0] = pos;
+}
+
+static void spec_ngram_index_append(QwnSpecContext *ctx, int token) {
+    if (ctx->history_count >= ctx->history_capacity) return;
+    int pos = ctx->history_count;
+    ctx->history[ctx->history_count++] = token;
+    if (ctx->ngram2_pos && pos >= 1) {
+        size_t slot = (size_t)spec_hash2(ctx->history[pos - 1], token) * 4u;
+        spec_ngram_ring_push(ctx->ngram2_pos + slot, pos);
+    }
+    if (ctx->ngram3_pos && pos >= 2) {
+        size_t slot = (size_t)spec_hash3(ctx->history[pos - 2], ctx->history[pos - 1], token) * 4u;
+        spec_ngram_ring_push(ctx->ngram3_pos + slot, pos);
+    }
+    if (ctx->ngram6_pos && pos >= 5) {
+        size_t slot = (size_t)spec_hash6(ctx->history + pos - 5) * 4u;
+        spec_ngram_ring_push(ctx->ngram6_pos + slot, pos);
+    }
+}
+
+static int spec_ngram_propose(QwnSpecContext *ctx, int max_draft, int *draft_out) {
+    int n = ctx->history_count;
+    if (n < 2 || max_draft <= 0) return 0;
+    if (max_draft > QWN_SPEC_MAX_GAMMA) max_draft = QWN_SPEC_MAX_GAMMA;
+
+    /* 1. Basalt SuffixDrafter: check 4-way 6-gram long suffix + 4-way 3-gram slots;
+     * longest exact backward match (up to 32 tokens) wins, ties break newest. */
+    const int cur = n - 1;
+    int best_end = -1;
+    int best_len = 0;
+    const int *tables[2] = { ctx->ngram6_pos, ctx->ngram3_pos };
+    size_t slots[2] = { 0, 0 };
+    int active[2] = { 0, 0 };
+    if (ctx->ngram6_pos && n >= 6) {
+        slots[0] = (size_t)spec_hash6(ctx->history + cur - 5) * 4u;
+        active[0] = 1;
+    }
+    if (ctx->ngram3_pos && n >= 3) {
+        slots[1] = (size_t)spec_hash3(ctx->history[cur - 2], ctx->history[cur - 1], ctx->history[cur]) * 4u;
+        active[1] = 1;
+    }
+    for (int ti = 0; ti < 2; ti++) {
+        if (!active[ti]) continue;
+        const int *cand = tables[ti] + slots[ti];
+        for (int w = 0; w < 4; w++) {
+            int p = cand[w];
+            if (p < 2 || p >= cur) continue;
+            int len = 0;
+            while (len < 32 && len <= p && ctx->history[p - len] == ctx->history[cur - len])
+                len++;
+            if (len >= 3 && (len > best_len || (len == best_len && p > best_end))) {
+                best_len = len;
+                best_end = p;
+            }
+        }
+    }
+    if (best_end >= 0 && best_len >= 3) {
+        int avail = cur - best_end;
+        int k = avail < max_draft ? avail : max_draft;
+        for (int i = 0; i < k; i++) draft_out[i] = ctx->history[best_end + 1 + i];
+        return k;
+    }
+    /* 2. Check pattern LRU cache for repeated multi-token idioms. */
+    uint64_t ch = qwn_speculative_hash_context(ctx->history, n);
+    int cached = qwn_speculative_cache_lookup(&ctx->pattern_cache, ch, draft_out, NULL, max_draft);
+    if (cached > 0) return cached;
+    /* 3. Fallback: 4-way 2-gram match (strictly capped to <= 2 tokens). */
+    if (ctx->ngram2_pos && n >= 2) {
+        size_t slot = (size_t)spec_hash2(ctx->history[cur - 1], ctx->history[cur]) * 4u;
+        const int *cand = ctx->ngram2_pos + slot;
+        for (int w = 0; w < 4; w++) {
+            int p = cand[w];
+            if (p >= 1 && p < cur &&
+                ctx->history[p - 1] == ctx->history[cur - 1] &&
+                ctx->history[p] == ctx->history[cur]) {
+                int avail = cur - p;
+                int cap2 = max_draft < 2 ? max_draft : 2;
+                int k = avail < cap2 ? avail : cap2;
+                for (int i = 0; i < k; i++) draft_out[i] = ctx->history[p + 1 + i];
+                return k;
+            }
+        }
+    }
+    return 0;
+}
+
+static void spec_adapt_record(QwnSpecContext *ctx, int drafted, int accepted, double ms) {
+    int di = drafted < 0 ? 0 : (drafted > 8 ? 8 : drafted);
+    ctx->adapt_ms[di] = ctx->adapt_n[di] == 0 ? ms : 0.8 * ctx->adapt_ms[di] + 0.2 * ms;
+    ctx->adapt_n[di]++;
+    if (drafted > 0) {
+        int idx = ctx->adapt_hist_head;
+        ctx->adapt_hist_d[idx] = (uint8_t)drafted;
+        ctx->adapt_hist_a[idx] = (uint8_t)accepted;
+        ctx->adapt_hist_head = (idx + 1) % 48;
+        if (ctx->adapt_hist_count < 48) ctx->adapt_hist_count++;
+    }
+}
+
+/* openset-llm ADAPT throughput-expected-value selector for self-speculation. */
+static int spec_adapt_choose(QwnSpecContext *ctx, int max_gamma) {
+    int dmax = max_gamma < 0 ? 0 : (max_gamma > 8 ? 8 : max_gamma);
+    if (dmax <= 0) return 0;
+    ctx->adapt_steps++;
+    /* Warm-start first 2 steps at max depth so suffix matches don't stall on d=0. */
+    if (ctx->adapt_steps <= 2) return dmax;
+
+    double q[8];
+    for (int i = 0; i < dmax; i++) {
+        double acc = 1.2, tri = 2.0; /* Beta prior mean 0.6 */
+        for (int j = 0; j < ctx->adapt_hist_count; j++) {
+            int hd = (int)ctx->adapt_hist_d[j];
+            int ha = (int)ctx->adapt_hist_a[j];
+            if (hd > i && ha >= i) {
+                tri += 1.0;
+                if (ha > i) acc += 1.0;
+            }
+        }
+        q[i] = acc / tri;
+    }
+    const double kappa = 0.08;
+    double T[9];
+    int ref = -1;
+    for (int d = 0; d <= dmax; d++) {
+        if (ctx->adapt_n[d] > 0 && (ref < 0 || ctx->adapt_n[d] > ctx->adapt_n[ref]))
+            ref = d;
+    }
+    for (int d = 0; d <= dmax; d++) {
+        if (ctx->adapt_n[d] > 0) T[d] = ctx->adapt_ms[d];
+        else if (ref >= 0) T[d] = ctx->adapt_ms[ref] * (1.0 + kappa * d) / (1.0 + kappa * ref);
+        else T[d] = 1.0 + kappa * d;
+        if (T[d] < 0.01) T[d] = 0.01;
+    }
+    int best = 0;
+    double bestv = -1.0;
+    double e = 1.0, chain = 1.0;
+    for (int d = 0; d <= dmax; d++) {
+        if (d > 0) {
+            chain *= q[d - 1];
+            e += chain;
+        }
+        double v = e / T[d];
+        if (bestv < 0.0 || v > bestv * 1.02) {
+            bestv = v;
+            best = d;
+        }
+    }
+    /* Periodic neighbor exploration so phase shifts (text -> code/JSON) recover fast. */
+    if (ctx->adapt_steps % 16 == 8 && best + 1 <= dmax) best++;
+    else if (ctx->adapt_steps % 16 == 0 && best - 1 >= 0) best--;
+    return best;
+}
+
+static int spec_self_generate(QwnSpecContext *ctx, const int *prompt,
+                              int prompt_count, int max_new_tokens,
+                              float temperature, float top_p,
+                              int resume_reused,
+                              void (*callback)(const char *, int, void *),
+                              void *opaque) {
+    if (!ctx || !ctx->self_ngram || !ctx->target || !prompt ||
+        prompt_count <= 0 || max_new_tokens <= 0 ||
+        prompt_count + max_new_tokens > ctx->history_capacity)
+        return QWN_SPEC_INVALID_ARGUMENT;
+
+    QwnDecoder *target = ctx->target;
+    const int vocab = target->cfg.vocab;
+    double request_started = spec_now();
+    memset(&target->generation_metrics, 0, sizeof(target->generation_metrics));
+    target->generation_metrics.prompt_tokens = prompt_count;
+
+    if (resume_reused <= 0 || resume_reused >= prompt_count) {
+        qwn_decoder_reset(target);
+        resume_reused = 0;
+    }
+    ctx->history_count = 0;
+    ctx->temperature = temperature;
+    ctx->top_p = top_p;
+    memset(&ctx->counters, 0, sizeof(ctx->counters));
+    memset(ctx->ngram3_pos, 0xff, 4u * QWN_SPEC_NGRAM_TABLE_SIZE * sizeof(int));
+    memset(ctx->ngram2_pos, 0xff, 4u * QWN_SPEC_NGRAM_TABLE_SIZE * sizeof(int));
+    memset(ctx->ngram6_pos, 0xff, 4u * QWN_SPEC_NGRAM_TABLE_SIZE * sizeof(int));
+    memset(ctx->adapt_ms, 0, sizeof(ctx->adapt_ms));
+    memset(ctx->adapt_n, 0, sizeof(ctx->adapt_n));
+    ctx->adapt_hist_head = 0;
+    ctx->adapt_hist_count = 0;
+    ctx->adapt_steps = 0;
+    snprintf(ctx->counters.status, sizeof(ctx->counters.status), "SELF_NGRAM_RUNNING");
+
+    if (qwn_decoder_prefill(target, prompt + resume_reused, prompt_count - resume_reused) != 0)
+        return QWN_SPEC_CONTEXT_LIMIT;
+    for (int i = 0; i < prompt_count; i++) spec_ngram_index_append(ctx, prompt[i]);
+
+    double decode_started = spec_now();
+    target->generation_metrics.prefill_ms = (decode_started - request_started) * 1000.0;
+    double first_token_at = 0.0;
+
+    int generated = 0;
+    int draft_tokens[QWN_SPEC_MAX_GAMMA];
+    int cur_tok = spec_argmax_logits(target->logits, vocab);
+    if (temperature > 0.0f) {
+        spec_softmax(target->logits, ctx->target_probs, vocab, temperature);
+        cur_tok = spec_sample(ctx, ctx->target_probs, vocab);
+    }
+
+    int max_gamma = ctx->gamma > 0 ? ctx->gamma : 8;
+    if (max_gamma > 8) max_gamma = 8;
+    while (generated < max_new_tokens) {
+        if (qwn_is_stop_token(&target->cfg, cur_tok)) break;
+        if (first_token_at == 0.0) first_token_at = spec_now();
+        spec_emit_decoded(target, cur_tok, callback, opaque);
+        spec_ngram_index_append(ctx, cur_tok);
+        generated++;
+        if (generated >= max_new_tokens || target->position >= target->cfg.max_ctx) break;
+
+        int remaining = max_new_tokens - generated;
+        int ctx_avail = target->cfg.max_ctx - target->position - 1;
+        int lookahead = spec_adapt_choose(ctx, max_gamma);
+        if (lookahead > remaining) lookahead = remaining;
+        if (lookahead > ctx_avail) lookahead = ctx_avail;
+        if (target->prefill_capacity >= 2 && lookahead + 1 > target->prefill_capacity)
+            lookahead = target->prefill_capacity - 1;
+
+        int k = 0;
+        if (temperature <= 0.0f && lookahead >= 1) {
+            double draft_start = spec_now();
+            k = spec_ngram_propose(ctx, lookahead, draft_tokens);
+            ctx->counters.draft_ms += (spec_now() - draft_start) * 1000.0;
+        }
+
+        if (k <= 0) {
+            double step_t0 = spec_now();
+            const float *target_logits = NULL;
+            if (qwn_decoder_forward(target, cur_tok, &target_logits) != 0) return -1;
+            spec_adapt_record(ctx, 0, 0, (spec_now() - step_t0) * 1000.0);
+            ctx->counters.target_passes++;
+            ctx->counters.committed_tokens++;
+            if (temperature <= 0.0f) {
+                cur_tok = spec_argmax_logits(target_logits, vocab);
+            } else {
+                spec_softmax(target_logits, ctx->target_probs, vocab, temperature);
+                cur_tok = spec_sample(ctx, ctx->target_probs, vocab);
+            }
+            continue;
+        }
+
+        int batch[QWN_SPEC_MAX_GAMMA + 1];
+        batch[0] = cur_tok;
+        for (int i = 0; i < k; i++) batch[i + 1] = draft_tokens[i];
+        int batch_n = k + 1;
+        ctx->counters.proposed_tokens += (uint64_t)k;
+
+        uint64_t prefix_hash = qwn_speculative_hash_context(ctx->history, ctx->history_count);
+        qwn_decoder_checkpoint_save(target, &ctx->verify_cp);
+
+        double verify_start = spec_now();
+        if (qwn_decoder_verify_batch(target, batch, batch_n,
+                                     ctx->verify_logits, ctx->verify_replay) != 0)
+            return -1;
+        double verify_ms = (spec_now() - verify_start) * 1000.0;
+        ctx->counters.verification_ms += verify_ms;
+        ctx->counters.target_passes++;
+
+        int accepted = 0;
+        int hit_stop = 0;
+        int next_tok = -1;
+        for (int i = 0; i < k; i++) {
+            int target_choice = spec_argmax_logits(ctx->verify_logits + (size_t)i * (size_t)vocab, vocab);
+            if (target_choice == draft_tokens[i]) {
+                accepted++;
+                ctx->counters.accepted_tokens++;
+                spec_emit_decoded(target, draft_tokens[i], callback, opaque);
+                spec_ngram_index_append(ctx, draft_tokens[i]);
+                generated++;
+                if (qwn_is_stop_token(&target->cfg, draft_tokens[i]) || generated >= max_new_tokens) {
+                    hit_stop = 1;
+                    break;
+                }
+            } else {
+                ctx->counters.rejected_tokens++;
+                next_tok = target_choice;
+                break;
+            }
+        }
+        ctx->counters.committed_tokens += (uint64_t)(accepted + 1);
+        spec_adapt_record(ctx, k, accepted, verify_ms);
+
+        if (accepted >= 2 && prefix_hash != 0ULL) {
+            float dummy_probs[QWN_SPEC_MAX_GAMMA];
+            for (int i = 0; i < accepted && i < QWN_SPEC_MAX_GAMMA; i++) dummy_probs[i] = 1.0f;
+            qwn_speculative_cache_insert(&ctx->pattern_cache, prefix_hash,
+                                         draft_tokens, dummy_probs, accepted);
+        }
+
+        if (hit_stop || accepted < k) {
+            double rb_start = spec_now();
+            if (qwn_decoder_checkpoint_restore_prefix(target, &ctx->verify_cp,
+                                                      ctx->verify_replay,
+                                                      accepted + 1) != 0)
+                return -1;
+            ctx->counters.rollback_ms += (spec_now() - rb_start) * 1000.0;
+            if (hit_stop) break;
+            cur_tok = next_tok;
+        } else {
+            ctx->counters.bonus_tokens++;
+            cur_tok = spec_argmax_logits(ctx->verify_logits + (size_t)k * (size_t)vocab, vocab);
+        }
+    }
+
+    double finished = spec_now();
+    target->generation_metrics.generated_tokens = generated;
+    target->generation_metrics.first_token_ms = first_token_at > 0.0
+        ? (first_token_at - request_started) * 1000.0 : 0.0;
+    target->generation_metrics.decode_wall_ms = generated > 0
+        ? (finished - decode_started) * 1000.0 : 0.0;
+    ctx->total_drafted = (int)ctx->counters.proposed_tokens;
+    ctx->total_accepted = (int)ctx->counters.accepted_tokens;
+    ctx->counters.acceptance_rate = ctx->counters.proposed_tokens > 0
+        ? (double)ctx->counters.accepted_tokens / (double)ctx->counters.proposed_tokens : 0.0;
+    ctx->counters.effective_tokens_per_target_pass = ctx->counters.target_passes > 0
+        ? (double)ctx->counters.committed_tokens / (double)ctx->counters.target_passes : 0.0;
+    snprintf(ctx->counters.status, sizeof(ctx->counters.status), "SELF_NGRAM_COMPLETED");
+    qwn_decoder_refresh_runtime_metrics(target);
+    return generated;
+}
+
+int qwn_speculative_generate_resumed(QwnSpecContext *ctx, const int *prompt,
+                                     int prompt_count, int max_new_tokens,
+                                     float temperature, float top_p,
+                                     int resume_reused,
+                                     void (*callback)(const char *, int, void *),
+                                     void *opaque) {
+    if (ctx && ctx->self_ngram)
+        return spec_self_generate(ctx, prompt, prompt_count, max_new_tokens,
+                                  temperature, top_p, resume_reused, callback, opaque);
+    return qwn_speculative_generate(ctx, prompt, prompt_count, max_new_tokens,
+                                    temperature, top_p, callback, opaque);
+}
+
 int qwn_speculative_generate(QwnSpecContext *ctx, const int *prompt,
                              int prompt_count, int max_new_tokens,
                              float temperature, float top_p,
                              void (*callback)(const char *, int, void *),
                              void *opaque) {
+    if (ctx && ctx->self_ngram)
+        return spec_self_generate(ctx, prompt, prompt_count, max_new_tokens,
+                                  temperature, top_p, 0, callback, opaque);
     if (ctx && ctx->native_mtp)
         return spec_mtp_generate(ctx, prompt, prompt_count, max_new_tokens,
                                  temperature, top_p, callback, opaque);

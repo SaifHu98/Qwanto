@@ -547,10 +547,18 @@ int main(void) {
 
     static const int batch_shapes[][3] = {
         { 2560, 257, 4 },
+        { 2560, 257, 7 }, /* AVX-512 2x8 tile (M=5..8) + odd N */
         { 1024, 33, 8 },
-        { 128, 7, 2 },
+        { 128, 7, 6 },
         { 33, 5, 2 },   /* tail path */
     };
+    if (qwn_select_cpu_kernel("auto", NULL, 0) == 0) {
+        for (size_t i = 0; i < sizeof(batch_shapes) / sizeof(batch_shapes[0]); i++) {
+            if (run_batch_case(batch_shapes[i][0], batch_shapes[i][1],
+                               batch_shapes[i][2]) != 0) return 1;
+        }
+    }
+    if (qwn_select_cpu_kernel("avx2", NULL, 0) != 0) return 1;
     for (size_t i = 0; i < sizeof(batch_shapes) / sizeof(batch_shapes[0]); i++) {
         if (run_batch_case(batch_shapes[i][0], batch_shapes[i][1],
                            batch_shapes[i][2]) != 0) return 1;

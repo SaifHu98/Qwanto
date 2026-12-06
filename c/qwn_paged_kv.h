@@ -22,6 +22,12 @@ typedef struct {
     int kv_heads;
     int head_dim;
     size_t block_bytes;    /* Bytes per physical block across all layers */
+    float *flash_part_m;
+    float *flash_part_l;
+    float *flash_part_o;
+    float *flash_qs;
+    int flash_scratch_tasks;
+    int flash_scratch_heads;
 } QwnKVBlockPool;
 
 typedef struct {
@@ -77,6 +83,20 @@ void qwn_paged_attention_gather_head(const QwnKVBlockPool *pool, const QwnBlockT
                                      const float *q_head, uint16_t *k_gather_scratch,
                                      uint16_t *v_gather_scratch, float *scores_scratch,
                                      float *out_ctx_head);
+
+/* Grouped-query streaming online-softmax Flash-Attention over paged KV blocks.
+ * Reads each physical K/V block once for all `group_size` query heads sharing
+ * `kv_head_idx`, eliminating gather copies and score-array materialization. */
+void qwn_paged_attention_flash_gqa(const QwnKVBlockPool *pool, const QwnBlockTable *bt,
+                                   int layer, int kv_head_idx, int group_size,
+                                   const float *q_group, float *out_ctx_group,
+                                   int use_avx512);
+
+/* Layer-wide GQA Flash-Attention with canonical chunk splitting on long contexts. */
+void qwn_paged_attention_flash_all(QwnKVBlockPool *pool, const QwnBlockTable *bt,
+                                   int layer, int n_heads, int n_kv_heads,
+                                   const float *q_all, float *out_ctx_all,
+                                   int use_avx512);
 
 /* Initialize chunked prefill scheduler */
 void qwn_scheduler_init(QwnChunkedScheduler *sched, int max_chunk_tokens);

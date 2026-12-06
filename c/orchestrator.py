@@ -67,16 +67,52 @@ def _skip_value(f, vtype):
         raise ValueError(f"unknown GGUF value type {vtype}")
 
 
-def parse_gguf_meta(path: str) -> dict:
-    """Read architecture metadata from a GGUF file header (fast, no tensors).
+_GGML_BLOCKS = {
+    0: (1, 4), 1: (1, 2), 2: (32, 18), 3: (32, 20), 6: (32, 22), 7: (32, 24),
+    8: (32, 34), 9: (32, 36), 10: (256, 84), 11: (256, 110), 12: (256, 144),
+    13: (256, 176), 14: (256, 210), 15: (256, 292), 16: (256, 66), 17: (256, 74),
+    18: (256, 98), 19: (256, 50), 20: (32, 18), 21: (256, 110), 22: (256, 82),
+    23: (256, 136), 24: (256, 56), 28: (1, 2), 29: (1, 2), 30: (1, 2),
+}
 
-    Returns: {arch, n_layers, n_embd, n_head, n_head_kv, ctx_train, file_bytes}
-    Raises ValueError on non-GGUF files.
-    """
+
+def _scan_gguf_tensors(f, n_tensors: int) -> dict:
+    """Scan GGUF tensor descriptors (names, shapes, dtypes — zero weight reads)."""
+    ple_table_bytes = 0
+    routed_moe_bytes = 0
+    active_core_bytes = 0
+    for _ in range(n_tensors):
+        name = _read_str(f)
+        (nd,) = struct.unpack("<I", f.read(4))
+        dims = struct.unpack(f"<{nd}Q", f.read(8 * nd))
+        ttype, _ = struct.unpack("<IQ", f.read(12))
+        numel = 1
+        for d in dims:
+            numel *= d
+        bs, bsz = _GGML_BLOCKS.get(ttype, (1, 2))
+        nbytes = ((numel + bs - 1) // bs) * bsz
+        if "per_layer_token_embd" in name:
+            ple_table_bytes += nbytes
+        elif "_exps." in name or ".ffn_gate." in name or ".ffn_up." in name or ".ffn_down." in name:
+            routed_moe_bytes += nbytes
+        else:
+            active_core_bytes += nbytes
+    return {
+        "ple_table_bytes": ple_table_bytes,
+        "routed_moe_bytes": routed_moe_bytes,
+        "active_core_bytes": active_core_bytes,
+    }
+
+
+def parse_gguf_meta(path: str) -> dict:
+    """Read architecture metadata (and tensor tier breakdown) from a GGUF header."""
     file_bytes = os.path.getsize(path)
     wanted_suffixes = ("block_count", "embedding_length",
                        "attention.head_count", "attention.head_count_kv",
-                       "context_length")
+                       "attention.key_length", "attention.value_length",
+                       "context_length", "expert_count", "expert_used_count",
+                       "full_attention_interval",
+                       "embedding_length_per_layer_input")
     out = {"arch": "", "file_bytes": file_bytes}
     found = {}
     with open(path, "rb") as f:
@@ -85,11 +121,15 @@ def parse_gguf_meta(path: str) -> dict:
         (version,) = struct.unpack("<I", f.read(4))
         if version < 2:
             raise ValueError(f"GGUF v{version} unsupported")
-        f.seek(8, 1)  # tensor_count
+        (n_tensors,) = struct.unpack("<Q", f.read(8))
         (n_kv,) = struct.unpack("<Q", f.read(8))
         for _ in range(n_kv):
             key = _read_str(f)
             (vtype,) = struct.unpack("<I", f.read(4))
+            if n_tensors == 0 and out["arch"] and all(
+                    k in found for k in ("block_count", "embedding_length",
+                                         "head_count", "head_count_kv")):
+                break
             interesting = (key == "general.architecture" or
                            any(key.endswith("." + s) for s in wanted_suffixes))
             if interesting and vtype != _T_ARRAY:
@@ -97,23 +137,31 @@ def parse_gguf_meta(path: str) -> dict:
                        else _read_scalar(f, vtype))
                 if key == "general.architecture":
                     out["arch"] = str(val)
+                elif key.endswith(".attention.head_count_kv"):
+                    found["head_count_kv"] = val
+                elif key.endswith(".attention.head_count"):
+                    found["head_count"] = val
+                elif key.endswith(".attention.key_length"):
+                    found["key_length"] = val
+                elif key.endswith(".attention.value_length"):
+                    found["value_length"] = val
                 else:
-                    found[key.rsplit(".", 1)[-1] if not key.endswith("head_count_kv")
-                          else "head_count_kv"] = val
-                    if key.endswith("attention.head_count"):
-                        found["head_count"] = val
+                    found[key.rsplit(".", 1)[-1]] = val
             else:
                 _skip_value(f, vtype)
-            # Early exit once we have everything (tokenizer arrays come later)
-            if out["arch"] and all(
-                    k in found for k in ("block_count", "embedding_length",
-                                         "head_count", "head_count_kv")):
-                break
+        if n_tensors > 0:
+            out.update(_scan_gguf_tensors(f, n_tensors))
     out["n_layers"] = int(found.get("block_count", 0)) or None
     out["n_embd"] = int(found.get("embedding_length", 0)) or None
     out["n_head"] = int(found.get("head_count", 0)) or None
     out["n_head_kv"] = int(found.get("head_count_kv", found.get("head_count", 0))) or None
+    out["key_length"] = int(found.get("key_length", 0)) or None
+    out["value_length"] = int(found.get("value_length", 0)) or None
     out["ctx_train"] = int(found.get("context_length", 0)) or None
+    out["expert_count"] = int(found.get("expert_count", 0))
+    out["expert_used_count"] = int(found.get("expert_used_count", 0))
+    out["full_attn_interval"] = int(found.get("full_attention_interval", 0))
+    out["ple_dim"] = int(found.get("embedding_length_per_layer_input", 0))
     if not out["n_layers"]:
         raise ValueError("GGUF metadata missing block_count")
     return out
@@ -192,14 +240,16 @@ _COMPUTE_OVERHEAD = 900 << 20  # graph/compute buffers reserve per GPU (bytes)
 
 
 def kv_cache_bytes(meta: dict, ctx: int, kv_quant: str = "f16") -> int:
-    """Total KV cache size for `ctx` tokens across all layers."""
+    """Total KV cache size for `ctx` tokens across attention layers."""
     n_layers = meta["n_layers"]
     n_embd = meta.get("n_embd") or 2048
     n_head = meta.get("n_head") or 16
     n_head_kv = meta.get("n_head_kv") or n_head
-    head_dim = n_embd // max(1, n_head)
+    head_dim = meta.get("key_length") or (n_embd // max(1, n_head))
+    interval = int(meta.get("full_attn_interval") or 0)
+    kv_layers = max(1, n_layers // interval) if interval > 1 else n_layers
     bpe = _KV_BPE.get(kv_quant, 2.0)
-    return int(2 * ctx * n_head_kv * head_dim * n_layers * bpe)
+    return int(2 * ctx * n_head_kv * head_dim * kv_layers * bpe)
 
 
 def plan(model_path: str, ctx_size: int = 16384, kv_cache_quant: str = "q4_0",
@@ -215,20 +265,50 @@ def plan(model_path: str, ctx_size: int = 16384, kv_cache_quant: str = "q4_0",
 
     n_layers = meta["n_layers"]
     model_bytes = meta["file_bytes"]
-    # +1 accounts for token embeddings / output head kept alongside layers
-    layer_bytes = model_bytes / (n_layers + 1)
+    ple_bytes = int(meta.get("ple_table_bytes") or 0)
+    moe_bytes = int(meta.get("routed_moe_bytes") or 0)
+    core_bytes = int(meta.get("active_core_bytes") or 0)
+    is_tiered_moe = moe_bytes > 0 and core_bytes > 0
     kv_total = kv_cache_bytes(meta, ctx_size, kv_cache_quant)
-    kv_per_layer = kv_total / n_layers
 
     gpus = hw.get("gpus") or []
     vram_free = sum(g["free_bytes"] for g in gpus)
+    vram_total = sum(g.get("total_bytes") or g["free_bytes"] for g in gpus)
+
+    override_tensors: list[tuple[str, str]] = []
+    n_cpu_moe: int | None = None
+    lazy_mode: str | None = "on" if ple_bytes > 0 else None
+    if ple_bytes > 0:
+        notes.append(f"PLE lookup table ({ple_bytes / 1e9:.2f} GB) streamed on-demand via host mmap (--lazy-mode on)")
 
     if not gpus:
         # Unknown GPU (AMD/Intel via Vulkan or none): let llama.cpp decide.
         ngl = 999
         notes.append("GPU VRAM unknown (no nvidia-smi) — delegating layer "
                      "placement to llama.cpp (-ngl 999)")
+    elif is_tiered_moe:
+        # Leave 14% / >=1.2 GiB VRAM margin on WDDM/CUDA to avoid slow shared-memory spills.
+        reserve = max(_COMPUTE_OVERHEAD, int(vram_total * 0.14)) * len(gpus)
+        usable = max(0.0, vram_free - reserve)
+        moe_per_layer = moe_bytes / max(1, n_layers)
+        if core_bytes + kv_total <= usable:
+            ngl = 999
+            rem_vram = usable - core_bytes - kv_total
+            gpu_moe_layers = min(n_layers, max(0, int(rem_vram / moe_per_layer))) if moe_per_layer > 0 else n_layers
+            n_cpu_moe = max(0, n_layers - gpu_moe_layers)
+            notes.append(
+                f"MoE tiered offload: all {n_layers} core/attn/GDN layers on GPU "
+                f"({core_bytes / 1e9:.2f} GB), {gpu_moe_layers}/{n_layers} MoE expert layers "
+                f"in VRAM, {n_cpu_moe} in host RAM/mmap (-ncmoe {n_cpu_moe})"
+            )
+        else:
+            n_cpu_moe = n_layers
+            layer_cost = (core_bytes / (n_layers + 1)) + (kv_total / n_layers)
+            ngl = min(n_layers + 1, max(0, int(usable / layer_cost))) if layer_cost > 0 else 0
+            notes.append(f"MoE constrained VRAM: {ngl}/{n_layers} core layers on GPU, all experts on CPU")
     else:
+        layer_bytes = model_bytes / (n_layers + 1)
+        kv_per_layer = kv_total / n_layers
         usable = vram_free * _VRAM_SAFETY - _COMPUTE_OVERHEAD * len(gpus)
         per_layer_cost = layer_bytes + kv_per_layer
         fit = int(usable / per_layer_cost) if per_layer_cost > 0 else 0
@@ -256,8 +336,11 @@ def plan(model_path: str, ctx_size: int = 16384, kv_cache_quant: str = "q4_0",
 
     # RAM sanity: if the CPU-resident part exceeds available RAM, NVMe mmap
     # streaming kicks in — inform, don't block.
-    if not full_offload and gpus:
-        cpu_part = model_bytes - ngl * layer_bytes
+    if gpus and (not full_offload or (n_cpu_moe and n_cpu_moe > 0)):
+        if is_tiered_moe:
+            cpu_part = ple_bytes + (n_cpu_moe or 0) * (moe_bytes / max(1, n_layers))
+        else:
+            cpu_part = model_bytes - ngl * (model_bytes / (n_layers + 1))
         if cpu_part > hw.get("ram_available", 0) > 0:
             notes.append("CPU-resident weights exceed free RAM — NVMe mmap "
                          "streaming will be used (slower, but runs)")
@@ -266,15 +349,24 @@ def plan(model_path: str, ctx_size: int = 16384, kv_cache_quant: str = "q4_0",
             "ubatch": ubatch, "threads": threads, "n_layers": n_layers,
             "model_bytes": model_bytes, "kv_cache_bytes": kv_total,
             "vram_free_bytes": vram_free, "full_offload": full_offload,
+            "n_cpu_moe": n_cpu_moe, "lazy_mode": lazy_mode,
+            "override_tensors": override_tensors,
+            "ple_table_bytes": ple_bytes, "routed_moe_bytes": moe_bytes,
+            "active_core_bytes": core_bytes,
             "notes": notes}
 
 
 def describe(p: dict) -> str:
     gb = 1 << 30
+    extra = ""
+    if p.get("n_cpu_moe") is not None:
+        extra += f" ncmoe={p['n_cpu_moe']}"
+    if p.get("lazy_mode"):
+        extra += f" lazy={p['lazy_mode']}"
     lines = [f"model {p['model_bytes'] / gb:.2f} GB · {p['n_layers']} layers · "
              f"KV {p['kv_cache_bytes'] / gb:.2f} GB",
              f"plan: ngl={p['ngl']} batch={p['batch']} ubatch={p['ubatch']} "
-             f"threads={p['threads']}"
+             f"threads={p['threads']}{extra}"
              + (f" tensor-split={p['tensor_split']}" if p["tensor_split"] else "")]
     lines += p["notes"]
     return "\n".join(lines)

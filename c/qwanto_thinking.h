@@ -72,6 +72,21 @@ int qwn_decoder_generate_thinking(
     void *opaque
 );
 
+/* Multi-token generation resuming from an already-cached prefix (0..resume_reused-1) */
+int qwn_decoder_generate_thinking_resumed(
+    QwnDecoder *d,
+    const int *prompt,
+    int prompt_count,
+    int resume_reused,
+    int max_new_tokens,
+    float temperature,
+    float top_p,
+    QwnThinkingConfig *config,
+    void *anchor,
+    void (*callback)(const char *chunk, int len, void *opaque),
+    void *opaque
+);
+
 #ifdef __cplusplus
 }
 #endif

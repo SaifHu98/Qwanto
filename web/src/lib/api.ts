@@ -78,6 +78,9 @@ export interface TokenUsage {
   prompt_tokens: number
   completion_tokens: number
   total_tokens: number
+  prompt_tokens_details?: {
+    cached_tokens?: number
+  }
 }
 
 export interface StreamChatResult {
@@ -551,6 +554,7 @@ export interface SystemPreset {
 export interface TelemetryData {
   request_count: number
   total_tokens_generated: number
+  total_prefix_reused_tokens?: number
   uptime_seconds: number
   uptime_formatted: string
   active_backend: string
@@ -612,6 +616,25 @@ export interface RuntimeTelemetry {
   cuda_backend_reason?: string
   cuda_dll_sha256?: string
   dispatch_reason?: string
+  prefix_reused_tokens?: number
+  kv_reset_ms?: number
+  speculative_status?: string
+  speculative_drafted?: number
+  speculative_accepted?: number
+}
+
+export interface ProbeRates {
+  status: string
+  isa?: string
+  q8_kernel?: string
+  physical_cores?: number
+  optimal_threads?: number
+  q4_0_gb_s?: number
+  q8_0_gb_s?: number
+  single_thread_q4_0_gb_s?: number
+  est_7b_q4_tok_s?: number
+  est_27b_q4_tok_s?: number
+  probe_ms?: number
 }
 
 export interface DoctorCheck {
@@ -665,6 +688,13 @@ export async function getDoctorReport(baseUrl: string, apiKey = ""): Promise<Doc
   const response = await fetch(endpoint(baseUrl, "qwanto/doctor"), { headers: headers(apiKey) })
   if (!response.ok) throw new Error(await responseError(response))
   return (await response.json()) as DoctorReport
+}
+
+export async function getProbeRates(baseUrl: string, apiKey = "", refresh = false): Promise<ProbeRates> {
+  const suffix = refresh ? "qwanto/probe?refresh=1" : "qwanto/probe"
+  const response = await fetch(endpoint(baseUrl, suffix), { headers: headers(apiKey) })
+  if (!response.ok) throw new Error(await responseError(response))
+  return (await response.json()) as ProbeRates
 }
 
 export interface BenchmarkMetrics {

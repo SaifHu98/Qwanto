@@ -20,12 +20,228 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <limits.h>
+#include <pthread.h>
 #include <unistd.h>
 #endif
 
 #if defined(_OPENMP)
 #include <omp.h>
 #endif
+
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
+
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__AVX2__) && defined(__F16C__) && (defined(__clang__) || defined(__GNUC__))
+#define QWN_DECODE_AVX512_COMPILED 1
+#else
+#define QWN_DECODE_AVX512_COMPILED 0
+#endif
+
+#if defined(__AVX2__)
+static inline float qwn_hsum256_ps(__m256 v) {
+    __m128 lo = _mm256_castps256_ps128(v);
+    __m128 hi = _mm256_extractf128_ps(v, 1);
+    __m128 s = _mm_add_ps(lo, hi);
+    s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+    s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 1));
+    return _mm_cvtss_f32(s);
+}
+
+/* Vectorized IEEE-accurate expf(x) (< 2e-7 relative error) via Cody-Waite
+ * range reduction + degree-6 Horner minimax polynomial. */
+static inline __m256 qwn_fast_exp_avx2(__m256 x) {
+    const __m256 lo_lim = _mm256_set1_ps(-87.336544f);
+    const __m256 hi_lim = _mm256_set1_ps(88.722839f);
+    x = _mm256_max_ps(_mm256_min_ps(x, hi_lim), lo_lim);
+    const __m256 log2e = _mm256_set1_ps(1.44269504088896341f);
+    const __m256 ln2_hi = _mm256_set1_ps(0.693145751953125f);
+    const __m256 ln2_lo = _mm256_set1_ps(1.428606765330187045e-6f);
+    __m256 kf = _mm256_round_ps(_mm256_mul_ps(x, log2e), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    __m256 r = _mm256_fnmadd_ps(kf, ln2_hi, x);
+    r = _mm256_fnmadd_ps(kf, ln2_lo, r);
+    __m256 p = _mm256_set1_ps(0.00138888889f);
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(0.00833333333f));
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(0.04166666667f));
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(0.16666666667f));
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(0.5f));
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(1.0f));
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(1.0f));
+    __m256i ki = _mm256_cvtps_epi32(kf);
+    __m256 pow2n = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_add_epi32(ki, _mm256_set1_epi32(127)), 23));
+    return _mm256_mul_ps(p, pow2n);
+}
+#endif
+
+#if QWN_DECODE_AVX512_COMPILED
+__attribute__((target("avx512f,fma")))
+static inline float qwn_hsum512_ps(__m512 v) {
+    __m256 lo = _mm512_castps512_ps256(v);
+    __m256 hi = _mm256_castsi256_ps(_mm512_extracti64x4_epi64(_mm512_castps_si512(v), 1));
+    return qwn_hsum256_ps(_mm256_add_ps(lo, hi));
+}
+
+__attribute__((target("avx512f,fma")))
+static inline __m512 qwn_fast_exp_avx512(__m512 x) {
+    const __m512 lo_lim = _mm512_set1_ps(-87.336544f);
+    const __m512 hi_lim = _mm512_set1_ps(88.722839f);
+    x = _mm512_max_ps(_mm512_min_ps(x, hi_lim), lo_lim);
+    const __m512 log2e = _mm512_set1_ps(1.44269504088896341f);
+    const __m512 ln2_hi = _mm512_set1_ps(0.693145751953125f);
+    const __m512 ln2_lo = _mm512_set1_ps(1.428606765330187045e-6f);
+    __m512 kf = _mm512_roundscale_ps(_mm512_mul_ps(x, log2e), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    __m512 r = _mm512_fnmadd_ps(kf, ln2_hi, x);
+    r = _mm512_fnmadd_ps(kf, ln2_lo, r);
+    __m512 p = _mm512_set1_ps(0.00138888889f);
+    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(0.00833333333f));
+    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(0.04166666667f));
+    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(0.16666666667f));
+    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(0.5f));
+    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(1.0f));
+    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(1.0f));
+    __m512i ki = _mm512_cvtps_epi32(kf);
+    __m512 pow2n = _mm512_castsi512_ps(_mm512_slli_epi32(_mm512_add_epi32(ki, _mm512_set1_epi32(127)), 23));
+    return _mm512_mul_ps(p, pow2n);
+}
+
+__attribute__((target("avx512f,fma")))
+static void qwn_silu_inplace_avx512(float *x, int n) {
+    const __m512 ones = _mm512_set1_ps(1.0f);
+    const __m512 zeros = _mm512_setzero_ps();
+    int i = 0;
+    for (; i <= n - 16; i += 16) {
+        __m512 v = _mm512_loadu_ps(x + i);
+        __m512 e = qwn_fast_exp_avx512(_mm512_sub_ps(zeros, v));
+        _mm512_storeu_ps(x + i, _mm512_div_ps(v, _mm512_add_ps(ones, e)));
+    }
+    for (; i < n; i++) {
+        float v = x[i];
+        x[i] = v / (1.0f + expf(-v));
+    }
+}
+
+__attribute__((target("avx512f,fma")))
+static void qwn_silu_mul_avx512(float *out, const float *gate, const float *up, int n) {
+    const __m512 ones = _mm512_set1_ps(1.0f);
+    const __m512 zeros = _mm512_setzero_ps();
+    int i = 0;
+    for (; i <= n - 16; i += 16) {
+        __m512 g = _mm512_loadu_ps(gate + i);
+        __m512 u = _mm512_loadu_ps(up + i);
+        __m512 e = qwn_fast_exp_avx512(_mm512_sub_ps(zeros, g));
+        __m512 silu = _mm512_div_ps(g, _mm512_add_ps(ones, e));
+        _mm512_storeu_ps(out + i, _mm512_mul_ps(silu, u));
+    }
+    for (; i < n; i++) {
+        float g = gate[i];
+        out[i] = (g / (1.0f + expf(-g))) * up[i];
+    }
+}
+
+__attribute__((target("avx512f,fma")))
+static void qwn_apply_gate_silu_avx512(float *out, const float *gate, int n) {
+    const __m512 ones = _mm512_set1_ps(1.0f);
+    const __m512 zeros = _mm512_setzero_ps();
+    int i = 0;
+    for (; i <= n - 16; i += 16) {
+        __m512 o = _mm512_loadu_ps(out + i);
+        __m512 g = _mm512_loadu_ps(gate + i);
+        __m512 e = qwn_fast_exp_avx512(_mm512_sub_ps(zeros, g));
+        __m512 silu = _mm512_div_ps(g, _mm512_add_ps(ones, e));
+        _mm512_storeu_ps(out + i, _mm512_mul_ps(o, silu));
+    }
+    for (; i < n; i++) {
+        float g = gate[i];
+        out[i] *= g / (1.0f + expf(-g));
+    }
+}
+#endif
+
+static inline int qwn_decode_use_avx512(void) {
+#if QWN_DECODE_AVX512_COMPILED
+    const QwnCpuFeatures *cpu = qwn_get_cpu_features();
+    return cpu && cpu->forced_mode != 1 && cpu->forced_mode != 2 && cpu->has_avx512f;
+#else
+    return 0;
+#endif
+}
+
+static void qwn_silu_inplace(float *x, int n) {
+#if QWN_DECODE_AVX512_COMPILED
+    if (qwn_decode_use_avx512()) { qwn_silu_inplace_avx512(x, n); return; }
+#endif
+#if defined(__AVX2__)
+    const __m256 ones = _mm256_set1_ps(1.0f);
+    const __m256 neg0 = _mm256_set1_ps(-0.0f);
+    int i = 0;
+    for (; i <= n - 8; i += 8) {
+        __m256 v = _mm256_loadu_ps(x + i);
+        __m256 e = qwn_fast_exp_avx2(_mm256_xor_ps(v, neg0));
+        _mm256_storeu_ps(x + i, _mm256_div_ps(v, _mm256_add_ps(ones, e)));
+    }
+    for (; i < n; i++) {
+        float v = x[i];
+        x[i] = v / (1.0f + expf(-v));
+    }
+#else
+    for (int i = 0; i < n; i++) {
+        float v = x[i];
+        x[i] = v / (1.0f + expf(-v));
+    }
+#endif
+}
+
+static void qwn_silu_mul(float *out, const float *gate, const float *up, int n) {
+#if QWN_DECODE_AVX512_COMPILED
+    if (qwn_decode_use_avx512()) { qwn_silu_mul_avx512(out, gate, up, n); return; }
+#endif
+#if defined(__AVX2__)
+    const __m256 ones = _mm256_set1_ps(1.0f);
+    const __m256 neg0 = _mm256_set1_ps(-0.0f);
+    int i = 0;
+    for (; i <= n - 8; i += 8) {
+        __m256 g = _mm256_loadu_ps(gate + i);
+        __m256 u = _mm256_loadu_ps(up + i);
+        __m256 e = qwn_fast_exp_avx2(_mm256_xor_ps(g, neg0));
+        _mm256_storeu_ps(out + i, _mm256_mul_ps(_mm256_div_ps(g, _mm256_add_ps(ones, e)), u));
+    }
+    for (; i < n; i++) {
+        float g = gate[i];
+        out[i] = (g / (1.0f + expf(-g))) * up[i];
+    }
+#else
+    for (int i = 0; i < n; i++) {
+        float g = gate[i];
+        out[i] = (g / (1.0f + expf(-g))) * up[i];
+    }
+#endif
+}
+
+static void qwn_apply_gate_silu(float *out, const float *gate, int n) {
+#if QWN_DECODE_AVX512_COMPILED
+    if (qwn_decode_use_avx512()) { qwn_apply_gate_silu_avx512(out, gate, n); return; }
+#endif
+#if defined(__AVX2__)
+    const __m256 ones = _mm256_set1_ps(1.0f);
+    const __m256 neg0 = _mm256_set1_ps(-0.0f);
+    int i = 0;
+    for (; i <= n - 8; i += 8) {
+        __m256 o = _mm256_loadu_ps(out + i);
+        __m256 g = _mm256_loadu_ps(gate + i);
+        __m256 e = qwn_fast_exp_avx2(_mm256_xor_ps(g, neg0));
+        _mm256_storeu_ps(out + i, _mm256_mul_ps(o, _mm256_div_ps(g, _mm256_add_ps(ones, e))));
+    }
+    for (; i < n; i++) {
+        float g = gate[i];
+        out[i] *= g / (1.0f + expf(-g));
+    }
+#else
+    for (int i = 0; i < n; i++) {
+        float g = gate[i];
+        out[i] *= g / (1.0f + expf(-g));
+    }
+#endif
+}
 
 static void qwn_debug_dump(const struct QwnDecoder *, const char *, int, int,
                            const float *, int);
@@ -257,14 +473,16 @@ static void init_residency(QwnDecoder *d) {
     if (qwn_plan_residency(&d->model, gpu_budget, ram_budget, &d->residency) != 0)
         return;
     uint64_t prefetched = 0;
-    for (uint32_t i = 0; i < d->residency.count; i++) {
-        const QwnPlacement *placement = &d->residency.items[i];
-        if (placement->tier != QWN_TIER_RAM) continue;
-        if (prefetched >= QWN_INITIAL_PREFETCH_CAP) break;
-        const QwnTensorDesc *tensor = qwn_tensor_at(&d->model, placement->tensor_index);
-        if (tensor && qwn_prefetch(&d->model, tensor) == 0) {
-            d->prefetch_calls++;
-            prefetched += tensor->byte_size;
+    if (!d->runtime_config.no_prefetch) {
+        for (uint32_t i = 0; i < d->residency.count; i++) {
+            const QwnPlacement *placement = &d->residency.items[i];
+            if (placement->tier != QWN_TIER_RAM) continue;
+            if (prefetched >= QWN_INITIAL_PREFETCH_CAP) break;
+            const QwnTensorDesc *tensor = qwn_tensor_at(&d->model, placement->tensor_index);
+            if (tensor && qwn_prefetch(&d->model, tensor) == 0) {
+                d->prefetch_calls++;
+                prefetched += tensor->byte_size;
+            }
         }
     }
 }
@@ -981,7 +1199,36 @@ static void rope_cache_ensure(QwnDecoder *d, int max_ctx, int half_dim, float th
     }
 }
 
+#if QWN_DECODE_AVX512_COMPILED
+__attribute__((target("avx512f,fma")))
+static void rmsnorm_avx512(float *out, const float *x, const float *w, int n, float eps) {
+    __m512 sum_vec = _mm512_setzero_ps();
+    int i = 0;
+    for (; i <= n - 16; i += 16) {
+        __m512 vx = _mm512_loadu_ps(x + i);
+        sum_vec = _mm512_fmadd_ps(vx, vx, sum_vec);
+    }
+    float ss = qwn_hsum512_ps(sum_vec);
+    for (; i < n; i++) ss += x[i] * x[i];
+    __m512 inv_vec = _mm512_set1_ps(1.0f / sqrtf((ss / (float)n) + eps));
+    i = 0;
+    for (; i <= n - 16; i += 16) {
+        __m512 vx = _mm512_loadu_ps(x + i);
+        __m512 vw = _mm512_loadu_ps(w + i);
+        _mm512_storeu_ps(out + i, _mm512_mul_ps(_mm512_mul_ps(vx, inv_vec), vw));
+    }
+    float inv = 1.0f / sqrtf((ss / (float)n) + eps);
+    for (; i < n; i++) out[i] = x[i] * inv * w[i];
+}
+#endif
+
 static void rmsnorm(float *out,const float *x,const float *w,int n,float eps){
+#if QWN_DECODE_AVX512_COMPILED
+    if (n >= 16 && qwn_decode_use_avx512()) {
+        rmsnorm_avx512(out, x, w, n, eps);
+        return;
+    }
+#endif
 #if defined(__AVX2__)
     if (n % 8 == 0) {
         __m256 sum_vec = _mm256_setzero_ps();
@@ -1010,7 +1257,7 @@ static void rmsnorm(float *out,const float *x,const float *w,int n,float eps){
 
 static void head_rmsnorm(float *x,int heads,int dim,const float *w,float eps){
 #if defined(_OPENMP)
-    #pragma omp parallel for schedule(static) if(heads > 1)
+    #pragma omp parallel for schedule(static) if((size_t)heads * (size_t)dim >= 8192)
 #endif
     for(int h=0;h<heads;h++){
         float *row=x+(size_t)h*dim;
@@ -1055,7 +1302,7 @@ static void rope(const QwnDecoder *d, float *v, int heads, int stride,
         const float *ct = d->rope_cos_cache + (size_t)pos * d->rope_cache_half;
         const float *st = d->rope_sin_cache + (size_t)pos * d->rope_cache_half;
 #if defined(_OPENMP)
-        #pragma omp parallel for schedule(static) if(heads > 1)
+        #pragma omp parallel for schedule(static) if((size_t)heads * (size_t)half >= 8192)
 #endif
         for (int h = 0; h < heads; h++) {
             float *row = v + (size_t)h * stride;
@@ -1442,6 +1689,33 @@ static int matmul(QwnDecoder *d,const QwnTensorDesc *w,const float *x,
     return qwn_matmul_f32(&d->model,w,x,1,in,out,&d->scratch,y);
 }
 
+static int matmul_group(QwnDecoder *d, int count, const QwnTensorDesc *const *ws,
+                        const float *x, int tokens, int in,
+                        const int *outs, float *const *ys) {
+    if (!d || count < 1 || count > 4) return -1;
+    if (d->qwn_cuda.available
+#ifdef COLI_CUDA
+        || d->cuda_enabled
+#endif
+        ) {
+        for (int i = 0; i < count; i++) {
+            for (int t = 0; t < tokens; t++) {
+                if (matmul(d, ws[i], x + (size_t)t * in, in, outs[i],
+                           ys[i] + (size_t)t * outs[i]) != 0)
+                    return -1;
+            }
+        }
+        return 0;
+    }
+    for (int i = 0; i < count; i++) {
+        if (!ws[i]) return -1;
+        qwn_scratch_record_tensor_access(&d->scratch, logical_tensor_category(d, ws[i]),
+                                         (uint64_t)tokens * ws[i]->byte_size,
+                                         d->position > 0);
+    }
+    return qwn_matmul_group_f32(&d->model, count, ws, outs, x, tokens, in, &d->scratch, ys);
+}
+
 static void add_bias_f32(const float *b, float *x, int n) {
     if (!b || !x || n <= 0) return;
 #if defined(__AVX2__)
@@ -1538,10 +1812,11 @@ static int forward_moe(QwnDecoder *d, const QwnLayerTensors *lt, int hidden) {
     for (int k = 0; k < topk; k++) {
         const QwnMoeExpert *expert = &lt->moe_experts[selected[k]];
         int intermediate = (int)expert->gate_proj->shape[1];
-        if (matmul(d, expert->gate_proj, d->moe_input, hidden, intermediate, d->gate) ||
-            matmul(d, expert->up_proj, d->moe_input, hidden, intermediate, d->up)) return -1;
-        for (int i = 0; i < intermediate; i++)
-            d->hidden[i] = (d->gate[i] / (1.0f + expf(-d->gate[i]))) * d->up[i];
+        const QwnTensorDesc *gws[2] = { expert->gate_proj, expert->up_proj };
+        const int gns[2] = { intermediate, intermediate };
+        float *gys[2] = { d->gate, d->up };
+        if (matmul_group(d, 2, gws, d->moe_input, 1, hidden, gns, gys)) return -1;
+        qwn_silu_mul(d->hidden, d->gate, d->up, intermediate);
         if (matmul(d, expert->down_proj, d->hidden, intermediate, hidden, d->xb)) return -1;
 #ifdef QWN_MOE_TRACE
         {
@@ -1565,6 +1840,132 @@ static float qwn_softplus(float x) {
     return log1pf(expf(x));
 }
 
+#if QWN_DECODE_AVX512_COMPILED
+/* Single-pass ZMM register-resident GDN update for state_dim == 128 (or any
+ * multiple of 16): keeps kr/qr in ZMM registers across all rows j and writes
+ * the state matrix row once instead of twice. */
+__attribute__((target("avx512f,fma")))
+static void gdn_update_head_avx512_128(float *s, const float *kr, const float *qr,
+                                       const float *vr, float decay, float beta,
+                                       float inv_sqrt_dim, float *orow) {
+    const __m512 vdecay = _mm512_set1_ps(decay);
+    const __m512 k0 = _mm512_loadu_ps(kr + 0);
+    const __m512 k1 = _mm512_loadu_ps(kr + 16);
+    const __m512 k2 = _mm512_loadu_ps(kr + 32);
+    const __m512 k3 = _mm512_loadu_ps(kr + 48);
+    const __m512 k4 = _mm512_loadu_ps(kr + 64);
+    const __m512 k5 = _mm512_loadu_ps(kr + 80);
+    const __m512 k6 = _mm512_loadu_ps(kr + 96);
+    const __m512 k7 = _mm512_loadu_ps(kr + 112);
+
+    const __m512 q0 = _mm512_loadu_ps(qr + 0);
+    const __m512 q1 = _mm512_loadu_ps(qr + 16);
+    const __m512 q2 = _mm512_loadu_ps(qr + 32);
+    const __m512 q3 = _mm512_loadu_ps(qr + 48);
+    const __m512 q4 = _mm512_loadu_ps(qr + 64);
+    const __m512 q5 = _mm512_loadu_ps(qr + 80);
+    const __m512 q6 = _mm512_loadu_ps(qr + 96);
+    const __m512 q7 = _mm512_loadu_ps(qr + 112);
+
+    for (int j = 0; j < 128; j++) {
+        float *row = s + (size_t)j * 128;
+        if (j + 2 < 128) _mm_prefetch((const char *)(s + (size_t)(j + 2) * 128), _MM_HINT_T0);
+        __m512 r0 = _mm512_mul_ps(_mm512_loadu_ps(row + 0), vdecay);
+        __m512 r1 = _mm512_mul_ps(_mm512_loadu_ps(row + 16), vdecay);
+        __m512 r2 = _mm512_mul_ps(_mm512_loadu_ps(row + 32), vdecay);
+        __m512 r3 = _mm512_mul_ps(_mm512_loadu_ps(row + 48), vdecay);
+        __m512 r4 = _mm512_mul_ps(_mm512_loadu_ps(row + 64), vdecay);
+        __m512 r5 = _mm512_mul_ps(_mm512_loadu_ps(row + 80), vdecay);
+        __m512 r6 = _mm512_mul_ps(_mm512_loadu_ps(row + 96), vdecay);
+        __m512 r7 = _mm512_mul_ps(_mm512_loadu_ps(row + 112), vdecay);
+
+        __m512 vd0 = _mm512_mul_ps(r0, k0);
+        __m512 vd1 = _mm512_mul_ps(r1, k1);
+        vd0 = _mm512_fmadd_ps(r2, k2, vd0);
+        vd1 = _mm512_fmadd_ps(r3, k3, vd1);
+        vd0 = _mm512_fmadd_ps(r4, k4, vd0);
+        vd1 = _mm512_fmadd_ps(r5, k5, vd1);
+        vd0 = _mm512_fmadd_ps(r6, k6, vd0);
+        vd1 = _mm512_fmadd_ps(r7, k7, vd1);
+        float dot = qwn_hsum512_ps(_mm512_add_ps(vd0, vd1));
+
+        const __m512 vdelta = _mm512_set1_ps((vr[j] - dot) * beta);
+        r0 = _mm512_fmadd_ps(vdelta, k0, r0);
+        r1 = _mm512_fmadd_ps(vdelta, k1, r1);
+        r2 = _mm512_fmadd_ps(vdelta, k2, r2);
+        r3 = _mm512_fmadd_ps(vdelta, k3, r3);
+        r4 = _mm512_fmadd_ps(vdelta, k4, r4);
+        r5 = _mm512_fmadd_ps(vdelta, k5, r5);
+        r6 = _mm512_fmadd_ps(vdelta, k6, r6);
+        r7 = _mm512_fmadd_ps(vdelta, k7, r7);
+
+        _mm512_storeu_ps(row + 0, r0);
+        _mm512_storeu_ps(row + 16, r1);
+        _mm512_storeu_ps(row + 32, r2);
+        _mm512_storeu_ps(row + 48, r3);
+        _mm512_storeu_ps(row + 64, r4);
+        _mm512_storeu_ps(row + 80, r5);
+        _mm512_storeu_ps(row + 96, r6);
+        _mm512_storeu_ps(row + 112, r7);
+
+        __m512 vq0 = _mm512_mul_ps(r0, q0);
+        __m512 vq1 = _mm512_mul_ps(r1, q1);
+        vq0 = _mm512_fmadd_ps(r2, q2, vq0);
+        vq1 = _mm512_fmadd_ps(r3, q3, vq1);
+        vq0 = _mm512_fmadd_ps(r4, q4, vq0);
+        vq1 = _mm512_fmadd_ps(r5, q5, vq1);
+        vq0 = _mm512_fmadd_ps(r6, q6, vq0);
+        vq1 = _mm512_fmadd_ps(r7, q7, vq1);
+        orow[j] = qwn_hsum512_ps(_mm512_add_ps(vq0, vq1)) * inv_sqrt_dim;
+    }
+}
+#endif
+
+static void gdn_update_head(float *s, int state_dim, const float *kr, const float *qr,
+                            const float *vr, float decay, float beta,
+                            float inv_sqrt_dim, float *orow, int use_avx512) {
+#if QWN_DECODE_AVX512_COMPILED
+    if (use_avx512 && state_dim == 128) {
+        gdn_update_head_avx512_128(s, kr, qr, vr, decay, beta, inv_sqrt_dim, orow);
+        return;
+    }
+#else
+    (void)use_avx512;
+#endif
+    for (int j = 0; j < state_dim; j++) {
+        float *row = s + (size_t)j * state_dim;
+        float dot = 0.0f;
+        float qdot = 0.0f;
+#if defined(__AVX2__)
+        if ((state_dim & 7) == 0) {
+            const __m256 vdecay = _mm256_set1_ps(decay);
+            __m256 vdot = _mm256_setzero_ps();
+            for (int i = 0; i < state_dim; i += 8) {
+                __m256 r = _mm256_mul_ps(_mm256_loadu_ps(row + i), vdecay);
+                _mm256_storeu_ps(row + i, r);
+                vdot = _mm256_fmadd_ps(r, _mm256_loadu_ps(kr + i), vdot);
+            }
+            dot = qwn_hsum256_ps(vdot);
+            const __m256 vdelta = _mm256_set1_ps((vr[j] - dot) * beta);
+            __m256 vqdot = _mm256_setzero_ps();
+            for (int i = 0; i < state_dim; i += 8) {
+                __m256 r = _mm256_fmadd_ps(vdelta, _mm256_loadu_ps(kr + i), _mm256_loadu_ps(row + i));
+                _mm256_storeu_ps(row + i, r);
+                vqdot = _mm256_fmadd_ps(r, _mm256_loadu_ps(qr + i), vqdot);
+            }
+            qdot = qwn_hsum256_ps(vqdot);
+        } else
+#endif
+        {
+            for (int i = 0; i < state_dim; i++) { row[i] *= decay; dot += row[i] * kr[i]; }
+            float delta = (vr[j] - dot) * beta;
+            for (int i = 0; i < state_dim; i++) row[i] += delta * kr[i];
+            for (int i = 0; i < state_dim; i++) qdot += row[i] * qr[i];
+        }
+        orow[j] = qdot * inv_sqrt_dim;
+    }
+}
+
 /* Single-token Qwen3.8 Gated DeltaNet path.  The state layout matches the
  * llama.cpp GDN reference: each value head owns a [state,state] matrix stored
  * transposed so the recurrent update and query are contiguous by row. */
@@ -1581,14 +1982,6 @@ static int forward_deltanet(QwnDecoder *d, const QwnLayerTensors *lt) {
                 (void*)d->ssm_states, (void*)d->ssm_conv_states, state_dim, groups);
         return -1;
     }
-    if (matmul(d, lt->ssm_qkv, d->xb, D, inner, d->hidden) != 0) {
-        fprintf(stderr, "[gdn] matmul qkv fail\n");
-        return -1;
-    }
-    qwn_debug_dump(d, "qkv", (int)(lt - d->layer_cache), d->position,
-                   d->hidden, inner);
-    /* Qwen3.8 has q/k=16*128 and v/z=48*128.  Their concrete widths are
-     * read from the model, not guessed by the recurrence below. */
     const int qk = (inner - groups * state_dim) / 2;
     const int vdim = groups * state_dim;
     if (qk <= 0 || qk * 2 + vdim != inner ||
@@ -1599,12 +1992,15 @@ static int forward_deltanet(QwnDecoder *d, const QwnLayerTensors *lt) {
                 (unsigned long long)lt->ssm_gate->shape[1]);
         return -1;
     }
-    if (matmul(d, lt->ssm_gate, d->xb, D, vdim, d->gate) != 0 ||
-        matmul(d, lt->ssm_alpha, d->xb, D, groups, d->k) != 0 ||
-        matmul(d, lt->ssm_beta, d->xb, D, groups, d->v) != 0) {
-        fprintf(stderr, "[gdn] matmul gate/alpha/beta fail\n");
+    const QwnTensorDesc *gdn_ws[4] = { lt->ssm_qkv, lt->ssm_gate, lt->ssm_alpha, lt->ssm_beta };
+    const int gdn_ns[4] = { inner, vdim, groups, groups };
+    float *gdn_ys[4] = { d->hidden, d->gate, d->k, d->v };
+    if (matmul_group(d, 4, gdn_ws, d->xb, 1, D, gdn_ns, gdn_ys) != 0) {
+        fprintf(stderr, "[gdn] matmul group fail\n");
         return -1;
     }
+    qwn_debug_dump(d, "qkv", (int)(lt - d->layer_cache), d->position,
+                   d->hidden, inner);
     const float *a = lt->ssm_a_f32 ? lt->ssm_a_f32 : d->q;
     const float *dt = lt->ssm_dt_f32 ? lt->ssm_dt_f32 : (d->q + groups);
     const float *norm_w = lt->ssm_norm_f32 ? lt->ssm_norm_f32 : d->scratch.row_f32;
@@ -1634,8 +2030,9 @@ static int forward_deltanet(QwnDecoder *d, const QwnLayerTensors *lt) {
             for (int i = 0; i < conv_kernel - 1; i++) sum += history[i] * weights[i];
             for (int i = 0; i + 1 < conv_kernel - 1; i++) history[i] = history[i + 1];
             history[conv_kernel - 2] = d->hidden[channel];
-            d->hidden[channel] = sum / (1.0f + expf(-sum));
+            d->hidden[channel] = sum;
         }
+        qwn_silu_inplace(d->hidden, inner);
     } else {
         for (int channel = 0; channel < inner; channel++) {
             float weights[4] = {0, 0, 0, 0};
@@ -1647,8 +2044,9 @@ static int forward_deltanet(QwnDecoder *d, const QwnLayerTensors *lt) {
             for (int i = 0; i < conv_kernel - 1; i++) sum += history[i] * weights[i];
             for (int i = 0; i + 1 < conv_kernel - 1; i++) history[i] = history[i + 1];
             history[conv_kernel - 2] = d->hidden[channel];
-            d->hidden[channel] = sum / (1.0f + expf(-sum));
+            d->hidden[channel] = sum;
         }
+        qwn_silu_inplace(d->hidden, inner);
     }
     qwn_debug_dump(d, "conv", (int)(lt - d->layer_cache), d->position,
                    d->hidden, inner);
@@ -1680,6 +2078,7 @@ static int forward_deltanet(QwnDecoder *d, const QwnLayerTensors *lt) {
                 a[0], a[1], dt[0], dt[1], d->k[0], d->k[1], d->v[0], d->v[1]);
     }
     const float inv_sqrt_dim = 1.0f / sqrtf((float)state_dim);
+    const int use_avx512 = qwn_decode_use_avx512();
 #if defined(_OPENMP)
     #pragma omp parallel for schedule(static) if(groups > 1)
 #endif
@@ -1691,58 +2090,15 @@ static int forward_deltanet(QwnDecoder *d, const QwnLayerTensors *lt) {
         float *orow = out + h * state_dim;
         float *s = state_base + (size_t)h * state_dim * state_dim;
         float decay_arg = d->k[h] + dt[h];
-        /* Both containers store -A in ssm_a (HF: -exp(A_log), GGUF: -A),
-         * so g = ssm_a * softplus(a + dt_bias) is already negative and
-         * decay = exp(g) shrinks the state. */
         float decay = expf(fmaxf(-60.0f, fminf(20.0f,
                          a[h] * qwn_softplus(decay_arg))));
         float beta = qwn_sigmoid(d->v[h]);
-        for (int j = 0; j < state_dim; j++) {
-            float *row = s + (size_t)j * state_dim;
-            float dot = 0.0f;
-            float qdot = 0.0f;
-#if defined(__AVX2__)
-            if ((state_dim & 7) == 0) {
-                const __m256 vdecay = _mm256_set1_ps(decay);
-                __m256 vdot = _mm256_setzero_ps();
-                for (int i = 0; i < state_dim; i += 8) {
-                    __m256 r = _mm256_mul_ps(_mm256_loadu_ps(row + i), vdecay);
-                    _mm256_storeu_ps(row + i, r);
-                    vdot = _mm256_fmadd_ps(r, _mm256_loadu_ps(kr + i), vdot);
-                }
-                __m128 d128 = _mm_add_ps(_mm256_castps256_ps128(vdot), _mm256_extractf128_ps(vdot, 1));
-                d128 = _mm_add_ps(d128, _mm_movehl_ps(d128, d128));
-                d128 = _mm_add_ss(d128, _mm_shuffle_ps(d128, d128, 1));
-                dot = _mm_cvtss_f32(d128);
-                const __m256 vdelta = _mm256_set1_ps((vr[j] - dot) * beta);
-                __m256 vqdot = _mm256_setzero_ps();
-                for (int i = 0; i < state_dim; i += 8) {
-                    __m256 r = _mm256_fmadd_ps(vdelta, _mm256_loadu_ps(kr + i), _mm256_loadu_ps(row + i));
-                    _mm256_storeu_ps(row + i, r);
-                    vqdot = _mm256_fmadd_ps(r, _mm256_loadu_ps(qr + i), vqdot);
-                }
-                __m128 q128 = _mm_add_ps(_mm256_castps256_ps128(vqdot), _mm256_extractf128_ps(vqdot, 1));
-                q128 = _mm_add_ps(q128, _mm_movehl_ps(q128, q128));
-                q128 = _mm_add_ss(q128, _mm_shuffle_ps(q128, q128, 1));
-                qdot = _mm_cvtss_f32(q128);
-            } else
-#endif
-            {
-                for (int i = 0; i < state_dim; i++) { row[i] *= decay; dot += row[i] * kr[i]; }
-                float delta = (vr[j] - dot) * beta;
-                for (int i = 0; i < state_dim; i++) row[i] += delta * kr[i];
-                for (int i = 0; i < state_dim; i++) qdot += row[i] * qr[i];
-            }
-            orow[j] = qdot * inv_sqrt_dim;
-        }
+        gdn_update_head(s, state_dim, kr, qr, vr, decay, beta, inv_sqrt_dim, orow, use_avx512);
     }
     qwn_debug_dump(d, "gdnraw", (int)(lt - d->layer_cache), d->position,
                    out, vdim);
     head_rmsnorm(out, groups, state_dim, norm_w, d->cfg.rms_eps);
-    for (int i = 0; i < vdim; i++) {
-        float z = d->gate[i];
-        out[i] *= z / (1.0f + expf(-z));
-    }
+    qwn_apply_gate_silu(out, d->gate, vdim);
     qwn_debug_dump(d, "gdnout", (int)(lt - d->layer_cache), d->position,
                    out, vdim);
     if (matmul(d, lt->ssm_out, out, vdim, D, d->xb) != 0) return -1;
@@ -3001,7 +3357,8 @@ for (int l = 0; l < d->cfg.layers; l++) {
             }
         }
     }
-    if(qwn_scratch_init(&d->scratch,1,max_dim)!=0){if(error)*error=ERR_MEMORY;goto fail;}
+    const int scratch_tokens = d->prefill_capacity > 1 ? d->prefill_capacity : 16;
+    if(qwn_scratch_init(&d->scratch,scratch_tokens,max_dim)!=0){if(error)*error=ERR_MEMORY;goto fail;}
     floats=(size_t)D*4+(size_t)Q*2+(size_t)KV*2+(size_t)d->cfg.heads*(size_t)d->cfg.max_ctx+
            (size_t)I*3+(size_t)V+(size_t)QWN_MOE_MAX_EXPERTS+(size_t)D*2+
            (size_t)(2*d->cfg.layers+1)*D;
@@ -3476,6 +3833,7 @@ void qwn_decoder_reset(QwnDecoder *d){
                                        &d->qwn_cuda.kv_caches[i]);
     }
     d->position = 0;
+    d->prefix_complete_len = 0;
     d->mtp_position = 0;
     d->mtp_chain_active = 0;
     if (d->mtp_last_hidden) memset(d->mtp_last_hidden, 0, (size_t)d->cfg.hidden * sizeof(float));
@@ -3523,8 +3881,181 @@ void qwn_decoder_reset(QwnDecoder *d){
     }
 }
 
+static void decoder_record_tokens(QwnDecoder *d, int start_pos, const int *tokens, int count) {
+    if (!d || !tokens || count <= 0 || start_pos < 0) return;
+    int needed = start_pos + count;
+    if (!d->token_history || needed > d->token_history_cap) {
+        int new_cap = d->cfg.max_ctx > needed ? d->cfg.max_ctx : needed;
+        int *buf = (int *)realloc(d->token_history, (size_t)new_cap * sizeof(int));
+        if (!buf) return;
+        d->token_history = buf;
+        d->token_history_cap = new_cap;
+    }
+    memcpy(d->token_history + start_pos, tokens, (size_t)count * sizeof(int));
+}
+
+typedef struct {
+#ifdef _WIN32
+    CRITICAL_SECTION mu;
+    CONDITION_VARIABLE cv;
+    HANDLE thread;
+#else
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    pthread_t thread;
+#endif
+    const QwnModel *model;
+    const QwnTensorDesc *tensors[8];
+    uint32_t count;
+    int pending;
+    int busy;
+    int stop;
+    int active;
+} QwnPrefetchWorker;
+
+#ifdef _WIN32
+static DWORD WINAPI qwn_prefetch_worker_main(LPVOID arg) {
+    QwnPrefetchWorker *w = (QwnPrefetchWorker *)arg;
+    for (;;) {
+        const QwnModel *m = NULL;
+        const QwnTensorDesc *ts[8] = {0};
+        uint32_t cnt = 0;
+        EnterCriticalSection(&w->mu);
+        while (!w->pending && !w->stop) {
+            SleepConditionVariableCS(&w->cv, &w->mu, INFINITE);
+        }
+        if (w->stop) {
+            LeaveCriticalSection(&w->mu);
+            break;
+        }
+        m = w->model;
+        cnt = w->count;
+        for (uint32_t i = 0; i < cnt && i < 8; i++) ts[i] = w->tensors[i];
+        w->pending = 0;
+        w->busy = 1;
+        LeaveCriticalSection(&w->mu);
+        if (m && cnt > 0) qwn_prefetch_batch(m, ts, cnt);
+        EnterCriticalSection(&w->mu);
+        w->busy = 0;
+        LeaveCriticalSection(&w->mu);
+    }
+    return 0;
+}
+#else
+static void *qwn_prefetch_worker_main(void *arg) {
+    QwnPrefetchWorker *w = (QwnPrefetchWorker *)arg;
+    for (;;) {
+        const QwnModel *m = NULL;
+        const QwnTensorDesc *ts[8] = {0};
+        uint32_t cnt = 0;
+        pthread_mutex_lock(&w->mu);
+        while (!w->pending && !w->stop) {
+            pthread_cond_wait(&w->cv, &w->mu);
+        }
+        if (w->stop) {
+            pthread_mutex_unlock(&w->mu);
+            break;
+        }
+        m = w->model;
+        cnt = w->count;
+        for (uint32_t i = 0; i < cnt && i < 8; i++) ts[i] = w->tensors[i];
+        w->pending = 0;
+        w->busy = 1;
+        pthread_mutex_unlock(&w->mu);
+        if (m && cnt > 0) qwn_prefetch_batch(m, ts, cnt);
+        pthread_mutex_lock(&w->mu);
+        w->busy = 0;
+        pthread_mutex_unlock(&w->mu);
+    }
+    return NULL;
+}
+#endif
+
+static void qwn_prefetch_worker_destroy(QwnDecoder *d) {
+    if (!d || !d->prefetch_worker) return;
+    QwnPrefetchWorker *w = (QwnPrefetchWorker *)d->prefetch_worker;
+    d->prefetch_worker = NULL;
+#ifdef _WIN32
+    EnterCriticalSection(&w->mu);
+    w->stop = 1;
+    WakeConditionVariable(&w->cv);
+    LeaveCriticalSection(&w->mu);
+    if (w->active && w->thread) {
+        WaitForSingleObject(w->thread, INFINITE);
+        CloseHandle(w->thread);
+    }
+    DeleteCriticalSection(&w->mu);
+#else
+    pthread_mutex_lock(&w->mu);
+    w->stop = 1;
+    pthread_cond_signal(&w->cv);
+    pthread_mutex_unlock(&w->mu);
+    if (w->active) pthread_join(w->thread, NULL);
+    pthread_cond_destroy(&w->cv);
+    pthread_mutex_destroy(&w->mu);
+#endif
+    free(w);
+}
+
+static void qwn_prefetch_worker_submit(QwnDecoder *d, const QwnTensorDesc **tensors, uint32_t count) {
+    if (!d || !tensors || count == 0) return;
+    if (count > 8) count = 8;
+    if (!d->prefetch_worker) {
+        QwnPrefetchWorker *w = (QwnPrefetchWorker *)calloc(1, sizeof(QwnPrefetchWorker));
+        if (!w) {
+            qwn_prefetch_batch(&d->model, tensors, count);
+            return;
+        }
+        w->model = &d->model;
+#ifdef _WIN32
+        InitializeCriticalSection(&w->mu);
+        InitializeConditionVariable(&w->cv);
+        w->thread = CreateThread(NULL, 0, qwn_prefetch_worker_main, w, 0, NULL);
+        if (!w->thread) {
+            DeleteCriticalSection(&w->mu);
+            free(w);
+            qwn_prefetch_batch(&d->model, tensors, count);
+            return;
+        }
+        w->active = 1;
+#else
+        pthread_mutex_init(&w->mu, NULL);
+        pthread_cond_init(&w->cv, NULL);
+        if (pthread_create(&w->thread, NULL, qwn_prefetch_worker_main, w) != 0) {
+            pthread_cond_destroy(&w->cv);
+            pthread_mutex_destroy(&w->mu);
+            free(w);
+            qwn_prefetch_batch(&d->model, tensors, count);
+            return;
+        }
+        w->active = 1;
+#endif
+        d->prefetch_worker = w;
+    }
+    QwnPrefetchWorker *w = (QwnPrefetchWorker *)d->prefetch_worker;
+#ifdef _WIN32
+    EnterCriticalSection(&w->mu);
+    if (!w->busy) {
+        for (uint32_t i = 0; i < count; i++) w->tensors[i] = tensors[i];
+        w->count = count;
+        w->pending = 1;
+        WakeConditionVariable(&w->cv);
+    }
+    LeaveCriticalSection(&w->mu);
+#else
+    pthread_mutex_lock(&w->mu);
+    if (!w->busy) {
+        for (uint32_t i = 0; i < count; i++) w->tensors[i] = tensors[i];
+        w->count = count;
+        w->pending = 1;
+        pthread_cond_signal(&w->cv);
+    }
+    pthread_mutex_unlock(&w->mu);
+#endif
+}
+
 void qwn_decoder_close(QwnDecoder *d){
-    if(!d)return;qwn_scratch_destroy(&d->scratch);free64(d->arena);
+    if(!d)return;qwn_prefetch_worker_destroy(d);qwn_scratch_destroy(&d->scratch);free64(d->arena);
     if (d->layer_cache) {
         const int cache_layers = d->cfg.total_layers > d->cfg.layers ?
                                  d->cfg.total_layers : d->cfg.layers;
@@ -3548,6 +4079,9 @@ void qwn_decoder_close(QwnDecoder *d){
     free(d->residency_items);
     free(d->rope_cos_cache);
     free(d->rope_sin_cache);
+    free(d->token_history);
+    d->token_history = NULL;
+    d->token_history_cap = 0;
     free64(d->kv_gather_key);
     free64(d->kv_gather_value);
     qwn_block_table_free(&d->paged_kv, &d->paged_table);
@@ -3583,7 +4117,26 @@ void qwn_decoder_close(QwnDecoder *d){
 }
 
 /* AVX2 vectorized residual addition */
+#if QWN_DECODE_AVX512_COMPILED
+__attribute__((target("avx512f")))
+static void vec_add_avx512(float *dst, const float *src, int n) {
+    int i = 0;
+    for (; i <= n - 16; i += 16) {
+        __m512 a = _mm512_loadu_ps(dst + i);
+        __m512 b = _mm512_loadu_ps(src + i);
+        _mm512_storeu_ps(dst + i, _mm512_add_ps(a, b));
+    }
+    for (; i < n; i++) dst[i] += src[i];
+}
+#endif
+
 static void vec_add(float *dst, const float *src, int n) {
+#if QWN_DECODE_AVX512_COMPILED
+    if (n >= 16 && qwn_decode_use_avx512()) {
+        vec_add_avx512(dst, src, n);
+        return;
+    }
+#endif
 #if defined(__AVX2__)
     int i = 0;
     for (; i <= n - 8; i += 8) {
@@ -3626,6 +4179,7 @@ int qwn_decoder_forward_thinking(QwnDecoder *d,int token,const float **out_logit
         fprintf(stderr, "forward err bounds: token=%d vocab=%d pos=%d max_ctx=%d\n", token, c->vocab, pos, c->max_ctx);
         return -1;
     }
+    decoder_record_tokens(d, pos, &token, 1);
     if (d->qwn_cuda.resident_active && d->qwn_cuda.resident_forward) {
         uint32_t max_layers = (uint32_t)c->layers;
         int32_t cp1 = -1, cp2 = -1;
@@ -3660,6 +4214,8 @@ int qwn_decoder_forward_thinking(QwnDecoder *d,int token,const float **out_logit
                 d->runtime_metrics.layers_skipped += (uint64_t)(c->layers - (exit_layer + 1));
         }
         d->position++;
+        if ((!config || exit_layer + 1 >= c->layers) && d->prefix_complete_len == pos)
+            d->prefix_complete_len = pos + 1;
         if (out_logits) *out_logits = d->logits;
         if (d->startup_metrics.first_real_forward_ms <= 0.0 &&
             d->startup_started_seconds > 0.0)
@@ -3712,14 +4268,22 @@ int qwn_decoder_forward_thinking(QwnDecoder *d,int token,const float **out_logit
         int I  = lt->ffn_out ? lt->ffn_out : c->intermediate;
         int O_IN = (lt->o_proj && lt->o_proj->n_dims == 2) ? (int)lt->o_proj->shape[0] : (H ? H * HD : Q);
         int hd_this = (Q && H) ? Q / H : HD;
-        /* Prefetch next layer's heavy weights via one batched syscall */
-        if(l + 1 < c->layers) {
+        /* Overlap NVMe layer-ahead prefetch with layer compute via background worker
+         * whenever weights spill past host RAM; keep cold pos==0 warm-up synchronous. */
+        if(!d->runtime_config.no_prefetch &&
+           l + 1 < c->layers && (pos == 0 || d->residency.nvme_bytes > 0)) {
             const QwnLayerTensors *next = &d->layer_cache[l+1];
             const QwnTensorDesc *batch_tensors[7] = {
-                next->q_proj, next->k_proj, next->v_proj, next->o_proj,
+                next->is_ssm ? next->ssm_qkv : next->q_proj,
+                next->is_ssm ? next->ssm_gate : next->k_proj,
+                next->v_proj,
+                next->is_ssm ? next->ssm_out : next->o_proj,
                 next->gate_proj, next->up_proj, next->down_proj
             };
-            qwn_prefetch_batch(&d->model, batch_tensors, 7);
+            if (d->residency.nvme_bytes > 0)
+                qwn_prefetch_worker_submit(d, batch_tensors, 7);
+            else
+                qwn_prefetch_batch(&d->model, batch_tensors, 7);
         }
         /* Pre-attention norm: prefer cached per-layer input_layernorm.weight */
         if (lt->input_norm_f32) {
@@ -3736,9 +4300,10 @@ int qwn_decoder_forward_thinking(QwnDecoder *d,int token,const float **out_logit
             }
         } else if (lt->q_proj && lt->k_proj && lt->v_proj && Q && KV) {
             int q_projection_width = lt->q_proj_out ? lt->q_proj_out : Q;
-            if(matmul(d,lt->q_proj,d->xb,D,q_projection_width,d->hidden)||
-               matmul(d,lt->k_proj,d->xb,D,KV,d->k)||
-               matmul(d,lt->v_proj,d->xb,D,KV,d->v)) {
+            const QwnTensorDesc *qkv_ws[3] = { lt->q_proj, lt->k_proj, lt->v_proj };
+            const int qkv_ns[3] = { q_projection_width, KV, KV };
+            float *qkv_ys[3] = { d->hidden, d->k, d->v };
+            if (matmul_group(d, 3, qkv_ws, d->xb, 1, D, qkv_ns, qkv_ys) != 0) {
                 fprintf(stderr, "layer %d attn matmul failed\n", l);
                 return -1;
             }
@@ -3981,20 +4546,30 @@ int qwn_decoder_forward_thinking(QwnDecoder *d,int token,const float **out_logit
                 d->scratch.logical_kv_bytes +=
                     (uint64_t)2 * (uint64_t)KV * sizeof(uint16_t);
                 memset(d->ctx, 0, (size_t)Q * sizeof(float));
-#if defined(_OPENMP)
-                #pragma omp parallel for schedule(static) if(H > 1)
-#endif
-                for (int h = 0; h < H; h++) {
-                    int kh = (h * HK) / H;
+                if (HK > 0 && (H % HK) == 0 && (H / HK) <= 16 && hd_this <= 512 &&
+                    hd_this == d->paged_kv.head_dim) {
                     d->scratch.logical_kv_bytes +=
-                        (uint64_t)2 * (uint64_t)(pos + 1) * (uint64_t)hd_this * sizeof(uint16_t);
-                    qwn_paged_attention_gather_head(
-                        &d->paged_kv, &d->paged_table, l, h, kh,
-                        d->q + h * hd_this,
-                        d->kv_gather_key + (size_t)h * d->kv_gather_stride,
-                        d->kv_gather_value + (size_t)h * d->kv_gather_stride,
-                        d->att + (size_t)h * c->max_ctx,
-                        d->ctx + h * hd_this);
+                        (uint64_t)2 * (uint64_t)(pos + 1) * (uint64_t)HK *
+                        (uint64_t)hd_this * sizeof(uint16_t);
+                    qwn_paged_attention_flash_all(&d->paged_kv, &d->paged_table,
+                                                  l, H, HK, d->q, d->ctx,
+                                                  qwn_decode_use_avx512());
+                } else {
+#if defined(_OPENMP)
+                    #pragma omp parallel for schedule(static) if(H > 1 && ((size_t)(pos + 1) * (size_t)H) >= 256)
+#endif
+                    for (int h = 0; h < H; h++) {
+                        int kh = (h * HK) / H;
+                        d->scratch.logical_kv_bytes +=
+                            (uint64_t)2 * (uint64_t)(pos + 1) * (uint64_t)hd_this * sizeof(uint16_t);
+                        qwn_paged_attention_gather_head(
+                            &d->paged_kv, &d->paged_table, l, h, kh,
+                            d->q + h * hd_this,
+                            d->kv_gather_key + (size_t)h * d->kv_gather_stride,
+                            d->kv_gather_value + (size_t)h * d->kv_gather_stride,
+                            d->att + (size_t)h * c->max_ctx,
+                            d->ctx + h * hd_this);
+                    }
                 }
                 apply_attention_gate(d, lt, d->ctx, Q, hd_this);
                 if (lt->o_proj && matmul(d,lt->o_proj,d->ctx,O_IN,D,d->xb)==0) {
@@ -4120,13 +4695,12 @@ int qwn_decoder_forward_thinking(QwnDecoder *d,int token,const float **out_logit
             continue;
         }
         if(lt->gate_proj && lt->up_proj && lt->down_proj && I) {
-            if(matmul(d,lt->gate_proj,d->xb,D,I,d->gate)||
-               matmul(d,lt->up_proj,d->xb,D,I,d->up))return -1;
+            const QwnTensorDesc *ffn_ws[2] = { lt->gate_proj, lt->up_proj };
+            const int ffn_ns[2] = { I, I };
+            float *ffn_ys[2] = { d->gate, d->up };
+            if(matmul_group(d, 2, ffn_ws, d->xb, 1, D, ffn_ns, ffn_ys)) return -1;
             double swiglu_started = qwn_decode_wall_seconds();
-            for(int i=0;i<I;i++) {
-                float g = d->gate[i];
-                d->hidden[i] = (g / (1.0f + expf(-g))) * d->up[i];
-            }
+            qwn_silu_mul(d->hidden, d->gate, d->up, I);
             d->runtime_metrics.swiglu_calls++;
             d->runtime_metrics.swiglu_elements += (uint64_t)I;
             d->runtime_metrics.swiglu_ms +=
@@ -4197,6 +4771,7 @@ int qwn_decoder_forward_thinking(QwnDecoder *d,int token,const float **out_logit
         return -1;
     }
     d->position++;
+    if (d->prefix_complete_len == pos) d->prefix_complete_len = pos + 1;
     if (config) {
         config->last_exit_layer = c->layers - 1;
         config->last_confidence = qwn_thinking_compute_confidence(d->logits, c->vocab, config->temp_threshold);
@@ -4358,10 +4933,37 @@ static float random01(uint64_t *state){
     return (float)((*state * 2685821657736338717ULL) >> 40) * (1.0f / 16777216.0f);
 }
 
+#if QWN_DECODE_AVX512_COMPILED
+__attribute__((target("avx512f")))
+static int sample_argmax_avx512(const float *logits, int vocab) {
+    __m512 vmax = _mm512_loadu_ps(logits);
+    int i = 16;
+    for (; i <= vocab - 16; i += 16) {
+        __m512 v = _mm512_loadu_ps(logits + i);
+        vmax = _mm512_max_ps(vmax, v);
+    }
+    float max_val = _mm512_reduce_max_ps(vmax);
+    for (; i < vocab; i++) if (logits[i] > max_val) max_val = logits[i];
+    __m512 target = _mm512_set1_ps(max_val);
+    for (int k = 0; k <= vocab - 16; k += 16) {
+        __mmask16 m = _mm512_cmp_ps_mask(_mm512_loadu_ps(logits + k), target, _CMP_EQ_OQ);
+        if (m) return k + __builtin_ctz((unsigned)m);
+    }
+    for (int k = (vocab & ~15); k < vocab; k++) {
+        if (logits[k] == max_val) return k;
+    }
+    return 0;
+}
+#endif
+
 static int sample_token(const float *logits,int vocab,float temperature,float top_p,
                         uint64_t *rng_state){
     if(temperature<=0.0f){
         int best=0;
+#if QWN_DECODE_AVX512_COMPILED
+        if (vocab >= 16 && qwn_decode_use_avx512())
+            return sample_argmax_avx512(logits, vocab);
+#endif
 #if defined(__AVX2__)
         if (vocab >= 8) {
             __m256 vmax = _mm256_loadu_ps(logits);
@@ -4424,6 +5026,10 @@ static int prefill_matmul(QwnDecoder *d, const QwnTensorDesc *w,
     }
     if (!d->qwn_cuda.available && w->dtype == QWN_DT_Q8_0 &&
         qwn_matmul_q8_0_f32_batch(&d->model, w, x, tokens, in, out,
+                                  &d->scratch, y) == 0)
+        return 0;
+    if (!d->qwn_cuda.available && w->dtype == QWN_DT_Q4_0 &&
+        qwn_matmul_q4_0_f32_batch(&d->model, w, x, tokens, in, out,
                                   &d->scratch, y) == 0)
         return 0;
     for (int t = 0; t < tokens; t++)
@@ -4522,14 +5128,21 @@ static int prefill_attention_token(QwnDecoder *d, const QwnLayerTensors *lt,
         return -1;
     if (gate) memcpy(d->gate, gate, (size_t)Q * sizeof(float));
     memset(d->ctx, 0, (size_t)Q * sizeof(float));
-    for (int h = 0; h < H; h++) {
-        int kh = (h * HK) / H;
-        qwn_paged_attention_gather_head(
-            &d->paged_kv, &d->paged_table, layer, h, kh, q + (size_t)h * hd,
-            d->kv_gather_key + (size_t)h * d->kv_gather_stride,
-            d->kv_gather_value + (size_t)h * d->kv_gather_stride,
-            d->att + (size_t)h * d->cfg.max_ctx,
-            d->ctx + (size_t)h * hd);
+    if (HK > 0 && (H % HK) == 0 && (H / HK) <= 16 && hd <= 512 &&
+        hd == d->paged_kv.head_dim) {
+        qwn_paged_attention_flash_all(&d->paged_kv, &d->paged_table,
+                                      layer, H, HK, q, d->ctx,
+                                      qwn_decode_use_avx512());
+    } else {
+        for (int h = 0; h < H; h++) {
+            int kh = (h * HK) / H;
+            qwn_paged_attention_gather_head(
+                &d->paged_kv, &d->paged_table, layer, h, kh, q + (size_t)h * hd,
+                d->kv_gather_key + (size_t)h * d->kv_gather_stride,
+                d->kv_gather_value + (size_t)h * d->kv_gather_stride,
+                d->att + (size_t)h * d->cfg.max_ctx,
+                d->ctx + (size_t)h * hd);
+        }
     }
     apply_attention_gate(d, lt, d->ctx, Q, hd);
     d->runtime_metrics.kv_cache_append_count++;
@@ -4566,8 +5179,9 @@ static int prefill_deltanet_token(QwnDecoder *d, const QwnLayerTensors *lt,
         for (int i = 0; i < conv_kernel - 1; i++) sum += history[i] * weights[i];
         for (int i = 0; i + 1 < conv_kernel - 1; i++) history[i] = history[i + 1];
         history[conv_kernel - 2] = work[channel];
-        work[channel] = sum / (1.0f + expf(-sum));
+        work[channel] = sum;
     }
+    qwn_silu_inplace(work, inner);
     float *q = work, *k = work + qk, *v = work + 2 * qk;
     const int q_heads = qk / state_dim;
     if (q_heads <= 0 || groups % q_heads != 0) return -1;
@@ -4585,6 +5199,11 @@ static int prefill_deltanet_token(QwnDecoder *d, const QwnLayerTensors *lt,
         for (int i = 0; i < state_dim; i++) { qr[i] *= qi; kr[i] *= ki; }
     }
     float *state_base = d->ssm_states + (size_t)layer * d->ssm_state_layer_stride;
+    const float inv_sqrt_dim = 1.0f / sqrtf((float)state_dim);
+    const int use_avx512 = qwn_decode_use_avx512();
+#if defined(_OPENMP)
+    #pragma omp parallel for schedule(static) if(groups > 1)
+#endif
     for (int h = 0; h < groups; h++) {
         const int kh = k_head_repeat > 0 ? h / k_head_repeat : (h % q_heads);
         const float *qr = q + kh * state_dim;
@@ -4596,22 +5215,10 @@ static int prefill_deltanet_token(QwnDecoder *d, const QwnLayerTensors *lt,
         float decay = expf(fmaxf(-60.0f, fminf(20.0f,
                          a[h] * qwn_softplus(decay_arg))));
         float b = qwn_sigmoid(beta[h]);
-        for (int j = 0; j < state_dim; j++) {
-            float *row = s + (size_t)j * state_dim;
-            float dot = 0.0f;
-            for (int i = 0; i < state_dim; i++) { row[i] *= decay; dot += row[i] * kr[i]; }
-            float delta = (vr[j] - dot) * b;
-            for (int i = 0; i < state_dim; i++) row[i] += delta * kr[i];
-            float qdot = 0.0f;
-            for (int i = 0; i < state_dim; i++) qdot += row[i] * qr[i];
-            orow[j] = qdot * (1.0f / sqrtf((float)state_dim));
-        }
+        gdn_update_head(s, state_dim, kr, qr, vr, decay, b, inv_sqrt_dim, orow, use_avx512);
     }
     head_rmsnorm(out, groups, state_dim, normw, d->cfg.rms_eps);
-    for (int i = 0; i < vdim; i++) {
-        float z = gate[i];
-        out[i] *= z / (1.0f + expf(-z));
-    }
+    qwn_apply_gate_silu(out, gate, vdim);
     (void)pos;
     return 0;
 }
@@ -4627,6 +5234,10 @@ static int prefill_lm_head(QwnDecoder *d, const float *x, int rows, float *y) {
     }
     if (!d->qwn_cuda.available && d->lm_head_weight->dtype == QWN_DT_Q8_0)
         return qwn_matmul_q8_0_f32_batch(&d->model, d->lm_head_weight, x, rows,
+                                         d->cfg.hidden, d->cfg.vocab,
+                                         &d->scratch, y);
+    if (!d->qwn_cuda.available && d->lm_head_weight->dtype == QWN_DT_Q4_0)
+        return qwn_matmul_q4_0_f32_batch(&d->model, d->lm_head_weight, x, rows,
                                          d->cfg.hidden, d->cfg.vocab,
                                          &d->scratch, y);
     for (int t = 0; t < rows; t++)
@@ -4734,18 +5345,12 @@ static int prefill_moe(QwnDecoder *d, const QwnLayerTensors *lt, int tokens,int 
             memcpy(d->pf_swiglu + (size_t)j * D, d->pf_xb + (size_t)b * D,
                    (size_t)D * sizeof(float));
         }
-        if (prefill_matmul(d, expert->gate_proj, d->pf_swiglu, group, D,
-                           intermediate, d->pf_proj) ||
-            prefill_matmul(d, expert->up_proj, d->pf_swiglu, group, D,
-                           intermediate, d->pf_proj2))
+        const QwnTensorDesc *gws[2] = { expert->gate_proj, expert->up_proj };
+        const int gns[2] = { intermediate, intermediate };
+        float *gys[2] = { d->pf_proj, d->pf_proj2 };
+        if (matmul_group(d, 2, gws, d->pf_swiglu, group, D, gns, gys))
             return -1;
-        for (int j = 0; j < group; j++) {
-            float *g = d->pf_proj + (size_t)j * intermediate;
-            float *u = d->pf_proj2 + (size_t)j * intermediate;
-            float *s = d->pf_swiglu + (size_t)j * intermediate;
-            for (int i = 0; i < intermediate; i++)
-                s[i] = (g[i] / (1.0f + expf(-g[i]))) * u[i];
-        }
+        qwn_silu_mul(d->pf_swiglu, d->pf_proj, d->pf_proj2, group * intermediate);
         d->runtime_metrics.swiglu_calls++;
         d->runtime_metrics.swiglu_elements +=
             (uint64_t)intermediate * (uint64_t)group;
@@ -4783,8 +5388,21 @@ static int prefill_moe(QwnDecoder *d, const QwnLayerTensors *lt, int tokens,int 
     return 0;
 }
 
-static int prefill_chunk(QwnDecoder *d, const int *ids, int total, int start_pos,
-                         QwnThinkingConfig *think) {
+typedef struct {
+    int max_steps;
+    int step_count;
+    int ssm_layer_count;
+    int inner;
+    int groups;
+    int *layer_indices;
+    float *qkv;
+    float *alpha;
+    float *beta;
+} QwnSsmReplayBuf;
+
+static int prefill_chunk_ex(QwnDecoder *d, const int *ids, int total, int start_pos,
+                            QwnThinkingConfig *think, float *batch_logits_out,
+                            QwnSsmReplayBuf *ssm_replay) {
     const int D = d->cfg.hidden;
     const int H = d->cfg.heads;
     const int HK = d->cfg.kv_heads;
@@ -4792,6 +5410,9 @@ static int prefill_chunk(QwnDecoder *d, const int *ids, int total, int start_pos
     const int final_tokens = d->use_paged_kv ? d->paged_table.num_tokens + total : 0;
     if (total > 128) return -1;
     if (think && think->level == QWN_THINK_LOW) return -1;
+    if (ssm_replay) ssm_replay->step_count = (total <= ssm_replay->max_steps) ? total : ssm_replay->max_steps;
+    int ssm_slot = 0;
+    int any_early_exit = 0;
     int n = total; /* active rows; shrinks when a token exits early */
     int row_pos[128];
     for (int b = 0; b < n; b++) row_pos[b] = start_pos + b;
@@ -4830,11 +5451,24 @@ static int prefill_chunk(QwnDecoder *d, const int *ids, int total, int start_pos
                 vdim > d->prefill_max_dim || conv_kernel < 2 || conv_kernel > 4 ||
                 inner * conv_kernel > d->prefill_max_dim * 4)
                 return -1;
-            if (prefill_matmul(d, lt->ssm_qkv, d->pf_xb, n, D, inner, d->pf_proj) ||
-                prefill_matmul(d, lt->ssm_gate, d->pf_xb, n, D, vdim, d->pf_proj2) ||
-                prefill_matmul(d, lt->ssm_alpha, d->pf_xb, n, D, groups, d->pf_k) ||
-                prefill_matmul(d, lt->ssm_beta, d->pf_xb, n, D, groups, d->pf_v))
+            const QwnTensorDesc *gdn_ws[4] = { lt->ssm_qkv, lt->ssm_gate, lt->ssm_alpha, lt->ssm_beta };
+            const int gdn_ns[4] = { inner, vdim, groups, groups };
+            float *gdn_ys[4] = { d->pf_proj, d->pf_proj2, d->pf_k, d->pf_v };
+            if (matmul_group(d, 4, gdn_ws, d->pf_xb, n, D, gdn_ns, gdn_ys))
                 return -1;
+            if (ssm_replay && ssm_slot < ssm_replay->ssm_layer_count &&
+                n <= ssm_replay->max_steps) {
+                for (int b = 0; b < n; b++) {
+                    size_t idx = (size_t)b * (size_t)ssm_replay->ssm_layer_count + (size_t)ssm_slot;
+                    memcpy(ssm_replay->qkv + idx * (size_t)inner,
+                           d->pf_proj + (size_t)b * inner, (size_t)inner * sizeof(float));
+                    memcpy(ssm_replay->alpha + idx * (size_t)groups,
+                           d->pf_k + (size_t)b * groups, (size_t)groups * sizeof(float));
+                    memcpy(ssm_replay->beta + idx * (size_t)groups,
+                           d->pf_v + (size_t)b * groups, (size_t)groups * sizeof(float));
+                }
+                ssm_slot++;
+            }
             const float *a = lt->ssm_a_f32 ? lt->ssm_a_f32 : d->pf_norm;
             const float *dt = lt->ssm_dt_f32 ? lt->ssm_dt_f32 : (d->pf_norm + groups);
             const float *normw = lt->ssm_norm_f32 ? lt->ssm_norm_f32 : (d->pf_norm + 2 * groups);
@@ -4869,12 +5503,13 @@ static int prefill_chunk(QwnDecoder *d, const int *ids, int total, int start_pos
             }
         } else if (lt->q_proj && lt->k_proj && lt->v_proj && Q && KV) {
             int q_projection_width = lt->q_proj_out ? lt->q_proj_out : Q;
-            if (q_projection_width > d->prefill_max_dim || KV > d->prefill_max_dim)
+            if (q_projection_width > d->prefill_max_dim || KV > d->prefill_max_dim ||
+                O_IN > d->prefill_max_dim)
                 return -1;
-            if (prefill_matmul(d, lt->q_proj, d->pf_xb, n, D,
-                               q_projection_width, d->pf_proj) ||
-                prefill_matmul(d, lt->k_proj, d->pf_xb, n, D, KV, d->pf_k) ||
-                prefill_matmul(d, lt->v_proj, d->pf_xb, n, D, KV, d->pf_v))
+            const QwnTensorDesc *qkv_ws[3] = { lt->q_proj, lt->k_proj, lt->v_proj };
+            const int qkv_ns[3] = { q_projection_width, KV, KV };
+            float *qkv_ys[3] = { d->pf_proj, d->pf_k, d->pf_v };
+            if (matmul_group(d, 3, qkv_ws, d->pf_xb, n, D, qkv_ns, qkv_ys))
                 return -1;
             const float *qn = lt->q_norm_f32 ? lt->q_norm_f32 : d->pf_norm;
             const float *kn = lt->k_norm_f32 ? lt->k_norm_f32 : (d->pf_norm + hd_this);
@@ -4912,7 +5547,7 @@ static int prefill_chunk(QwnDecoder *d, const int *ids, int total, int start_pos
                 if (prefill_attention_token(d, lt, d->q, d->k, d->v, d->gate,
                                             row_pos[b], Q, KV, hd_this) != 0)
                     return -1;
-                memcpy(d->pf_ctx + (size_t)b * Q, d->ctx, (size_t)Q * sizeof(float));
+                memcpy(d->pf_ctx + (size_t)b * O_IN, d->ctx, (size_t)O_IN * sizeof(float));
             }
             if (prefill_matmul(d, lt->o_proj, d->pf_ctx, n, O_IN, D, d->pf_xb))
                 return -1;
@@ -4933,16 +5568,12 @@ static int prefill_chunk(QwnDecoder *d, const int *ids, int total, int start_pos
             if (prefill_moe(d, lt, n, start_pos) != 0) return -1;
         } else if (lt->gate_proj && lt->up_proj && lt->down_proj && I) {
             if (I > d->prefill_max_dim) return -1;
-            if (prefill_matmul(d, lt->gate_proj, d->pf_xb, n, D, I, d->pf_proj) ||
-                prefill_matmul(d, lt->up_proj, d->pf_xb, n, D, I, d->pf_proj2))
+            const QwnTensorDesc *ffn_ws[2] = { lt->gate_proj, lt->up_proj };
+            const int ffn_ns[2] = { I, I };
+            float *ffn_ys[2] = { d->pf_proj, d->pf_proj2 };
+            if (matmul_group(d, 2, ffn_ws, d->pf_xb, n, D, ffn_ns, ffn_ys))
                 return -1;
-            for (int b = 0; b < n; b++) {
-                float *g = d->pf_proj + (size_t)b * I;
-                float *u = d->pf_proj2 + (size_t)b * I;
-                float *s = d->pf_swiglu + (size_t)b * I;
-                for (int i = 0; i < I; i++)
-                    s[i] = (g[i] / (1.0f + expf(-g[i]))) * u[i];
-            }
+            qwn_silu_mul(d->pf_swiglu, d->pf_proj, d->pf_proj2, n * I);
             d->runtime_metrics.swiglu_calls++;
             d->runtime_metrics.swiglu_elements += (uint64_t)I * (uint64_t)n;
             if (prefill_matmul(d, lt->down_proj, d->pf_swiglu, n, I, D, d->pf_xb))
@@ -5002,6 +5633,7 @@ static int prefill_chunk(QwnDecoder *d, const int *ids, int total, int start_pos
                     }
                 }
                 if (exit_count) {
+                    any_early_exit = 1;
                     int w = 0;
                     for (int b = 0; b < n; b++) {
                         if (!exit_row[b]) {
@@ -5020,7 +5652,29 @@ static int prefill_chunk(QwnDecoder *d, const int *ids, int total, int start_pos
             }
         }
     }
-    if (think && n > 0) {
+    if (batch_logits_out && n > 0) {
+        const float *fn = d->norm_weights +
+                          (size_t)(2 * d->cfg.layers) * D;
+        if (d->final_norm_f32)
+            fn = d->final_norm_f32;
+        else if (d->final_norm_weight &&
+            vector_f32(&d->model, d->final_norm_weight,
+                       d->scratch.row_f32, D) == 0)
+            fn = d->scratch.row_f32;
+        for (int b = 0; b < n; b++)
+            rmsnorm(d->pf_xb + (size_t)b * D, d->pf_x + (size_t)b * D,
+                    fn, D, d->cfg.rms_eps);
+        double lm_started = qwn_decode_wall_seconds();
+        if (prefill_lm_head(d, d->pf_xb, n, batch_logits_out) != 0) return -1;
+        d->runtime_metrics.final_lm_head_calls += (uint64_t)n;
+        d->runtime_metrics.final_lm_head_ms +=
+            (qwn_decode_wall_seconds() - lm_started) * 1000.0;
+        memcpy(d->logits,
+               batch_logits_out + (size_t)(n - 1) * d->cfg.vocab,
+               (size_t)d->cfg.vocab * sizeof(float));
+        memcpy(d->x, d->pf_x + (size_t)(n - 1) * D, (size_t)D * sizeof(float));
+        memcpy(d->xb, d->pf_xb + (size_t)(n - 1) * D, (size_t)D * sizeof(float));
+    } else if (think && n > 0) {
         const float *fn = d->norm_weights +
                           (size_t)(2 * d->cfg.layers) * D;
         if (d->final_norm_f32)
@@ -5059,13 +5713,363 @@ static int prefill_chunk(QwnDecoder *d, const int *ids, int total, int start_pos
             }
         }
     }
+    decoder_record_tokens(d, start_pos, ids, total);
     if (d->use_paged_kv) d->paged_table.num_tokens = final_tokens;
     d->position = start_pos + total;
+    if (!any_early_exit && d->prefix_complete_len == start_pos)
+        d->prefix_complete_len = start_pos + total;
+    return 0;
+}
+
+static int prefill_chunk(QwnDecoder *d, const int *ids, int total, int start_pos,
+                         QwnThinkingConfig *think) {
+    return prefill_chunk_ex(d, ids, total, start_pos, think, NULL, NULL);
+}
+
+int qwn_decoder_checkpoint_init(const QwnDecoder *d, QwnDecoderCheckpoint *cp) {
+    if (!d || !cp) return -1;
+    memset(cp, 0, sizeof(*cp));
+    if (d->cfg.is_qwen35 && d->ssm_states && d->ssm_conv_states) {
+        cp->ssm_state_bytes = (size_t)d->cfg.layers * d->ssm_state_layer_stride * sizeof(float);
+        cp->ssm_conv_bytes = (size_t)d->cfg.layers * d->ssm_conv_layer_stride * sizeof(float);
+        cp->ssm_states = (float *)alloc64(cp->ssm_state_bytes);
+        cp->ssm_conv_states = (float *)alloc64(cp->ssm_conv_bytes);
+        if (!cp->ssm_states || !cp->ssm_conv_states) {
+            qwn_decoder_checkpoint_free(cp);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+void qwn_decoder_checkpoint_free(QwnDecoderCheckpoint *cp) {
+    if (!cp) return;
+    free64(cp->ssm_states);
+    free64(cp->ssm_conv_states);
+    memset(cp, 0, sizeof(*cp));
+}
+
+void qwn_decoder_checkpoint_save(const QwnDecoder *d, QwnDecoderCheckpoint *cp) {
+    if (!d || !cp) return;
+    cp->position = d->position;
+    cp->paged_num_tokens = d->use_paged_kv ? d->paged_table.num_tokens : d->position;
+    if (cp->ssm_states && d->ssm_states && cp->ssm_state_bytes > 0)
+        memcpy(cp->ssm_states, d->ssm_states, cp->ssm_state_bytes);
+    if (cp->ssm_conv_states && d->ssm_conv_states && cp->ssm_conv_bytes > 0)
+        memcpy(cp->ssm_conv_states, d->ssm_conv_states, cp->ssm_conv_bytes);
+    cp->is_valid = 1;
+}
+
+void *qwn_decoder_ssm_replay_alloc(const QwnDecoder *d, int max_steps) {
+    if (!d || !d->cfg.is_qwen35 || max_steps <= 0) return NULL;
+    int ssm_layers = 0;
+    for (int l = 0; l < d->cfg.layers; l++)
+        if (d->layer_cache[l].is_ssm) ssm_layers++;
+    if (ssm_layers <= 0) return NULL;
+    QwnSsmReplayBuf *rb = (QwnSsmReplayBuf *)calloc(1, sizeof(QwnSsmReplayBuf));
+    if (!rb) return NULL;
+    rb->max_steps = max_steps;
+    rb->ssm_layer_count = ssm_layers;
+    rb->inner = d->cfg.ssm_inner;
+    rb->groups = d->cfg.ssm_groups;
+    rb->layer_indices = (int *)malloc((size_t)ssm_layers * sizeof(int));
+    size_t total_slots = (size_t)max_steps * (size_t)ssm_layers;
+    rb->qkv = (float *)alloc64(total_slots * (size_t)rb->inner * sizeof(float));
+    rb->alpha = (float *)alloc64(total_slots * (size_t)rb->groups * sizeof(float));
+    rb->beta = (float *)alloc64(total_slots * (size_t)rb->groups * sizeof(float));
+    if (!rb->layer_indices || !rb->qkv || !rb->alpha || !rb->beta) {
+        qwn_decoder_ssm_replay_free(rb);
+        return NULL;
+    }
+    int idx = 0;
+    for (int l = 0; l < d->cfg.layers; l++)
+        if (d->layer_cache[l].is_ssm) rb->layer_indices[idx++] = l;
+    return rb;
+}
+
+void qwn_decoder_ssm_replay_free(void *replay) {
+    QwnSsmReplayBuf *rb = (QwnSsmReplayBuf *)replay;
+    if (!rb) return;
+    free(rb->layer_indices);
+    free64(rb->qkv);
+    free64(rb->alpha);
+    free64(rb->beta);
+    free(rb);
+}
+
+static void ssm_replay_state_step(QwnDecoder *d, const QwnLayerTensors *lt,
+                                  const float *qkv, const float *alpha,
+                                  const float *beta) {
+    const int inner = d->cfg.ssm_inner;
+    const int state_dim = d->cfg.ssm_state;
+    const int groups = d->cfg.ssm_groups;
+    const int conv_kernel = d->cfg.ssm_conv_kernel;
+    const int layer = (int)(lt - d->layer_cache);
+    const int qk = (inner - groups * state_dim) / 2;
+    const int vdim = groups * state_dim;
+    const float *a = lt->ssm_a_f32 ? lt->ssm_a_f32 : d->pf_norm;
+    const float *dt = lt->ssm_dt_f32 ? lt->ssm_dt_f32 : (d->pf_norm + groups);
+    const float *convw = lt->ssm_conv_f32 ? lt->ssm_conv_f32 : d->pf_conv;
+    if (!lt->ssm_a_f32 && vector_f32(&d->model, lt->ssm_a, d->pf_norm, groups) != 0) return;
+    if (!lt->ssm_dt_f32 && vector_f32(&d->model, lt->ssm_dt, d->pf_norm + groups, groups) != 0) return;
+    if (!lt->ssm_conv_f32) {
+        for (int channel = 0; channel < inner; channel++)
+            if (qwn_row_f32(&d->model, lt->ssm_conv1d, channel,
+                            d->pf_conv + (size_t)channel * conv_kernel, conv_kernel) != 0) return;
+    }
+    float *work = d->pf_swiglu;
+    memcpy(work, qkv, (size_t)inner * sizeof(float));
+    float *conv_state = d->ssm_conv_states + (size_t)layer * d->ssm_conv_layer_stride;
+    for (int channel = 0; channel < inner; channel++) {
+        const float *weights = convw + (size_t)channel * conv_kernel;
+        float *history = conv_state + (size_t)channel * (conv_kernel - 1);
+        float sum = work[channel] * weights[conv_kernel - 1];
+        for (int i = 0; i < conv_kernel - 1; i++) sum += history[i] * weights[i];
+        for (int i = 0; i + 1 < conv_kernel - 1; i++) history[i] = history[i + 1];
+        history[conv_kernel - 2] = work[channel];
+        work[channel] = sum;
+    }
+    qwn_silu_inplace(work, inner);
+    float *q = work, *k = work + qk, *v = work + 2 * qk;
+    const int q_heads = qk / state_dim;
+    const int k_head_repeat = groups / q_heads;
+    for (int h = 0; h < q_heads; h++) {
+        float *qr = q + h * state_dim;
+        float *kr = k + h * state_dim;
+        double qn = 0.0, kn = 0.0;
+        for (int i = 0; i < state_dim; i++) {
+            qn += (double)qr[i] * qr[i];
+            kn += (double)kr[i] * kr[i];
+        }
+        float qi = 1.0f / sqrtf((float)qn + 1e-12f);
+        float ki = 1.0f / sqrtf((float)kn + 1e-12f);
+        for (int i = 0; i < state_dim; i++) { qr[i] *= qi; kr[i] *= ki; }
+    }
+    float *state_base = d->ssm_states + (size_t)layer * d->ssm_state_layer_stride;
+    const float inv_sqrt_dim = 1.0f / sqrtf((float)state_dim);
+    const int use_avx512 = qwn_decode_use_avx512();
+#if defined(_OPENMP)
+    #pragma omp parallel for schedule(static) if(groups > 1)
+#endif
+    for (int h = 0; h < groups; h++) {
+        const int kh = k_head_repeat > 0 ? h / k_head_repeat : (h % q_heads);
+        const float *qr = q + kh * state_dim;
+        const float *kr = k + kh * state_dim;
+        const float *vr = v + h * state_dim;
+        float dummy_out[256];
+        float *s = state_base + (size_t)h * state_dim * state_dim;
+        float decay_arg = alpha[h] + dt[h];
+        float decay = expf(fmaxf(-60.0f, fminf(20.0f, a[h] * qwn_softplus(decay_arg))));
+        float b = qwn_sigmoid(beta[h]);
+        if (state_dim <= 256)
+            gdn_update_head(s, state_dim, kr, qr, vr, decay, b, inv_sqrt_dim, dummy_out, use_avx512);
+    }
+    (void)vdim;
+}
+
+static void decoder_rewind_kv_caches(QwnDecoder *d, int target_pos, int target_paged) {
+    d->position = target_pos;
+    if (d->prefix_complete_len > target_pos) d->prefix_complete_len = target_pos;
+    if (d->use_paged_kv) {
+        int keep_blocks = (target_paged + QWN_PAGE_BLOCK_SIZE - 1) / QWN_PAGE_BLOCK_SIZE;
+        while (d->paged_table.block_count > keep_blocks) {
+            d->paged_table.block_count--;
+            qwn_kv_pool_free_block(&d->paged_kv, d->paged_table.block_ids[d->paged_table.block_count]);
+        }
+        d->paged_table.num_tokens = target_paged;
+    }
+    if (d->use_q8_kv && d->q8_layers) {
+        for (int l = 0; l < d->cfg.layers; l++) {
+            d->q8_layers[l].n_tokens = target_pos;
+            d->q8_layers[l].contract.valid_token_count = (uint32_t)target_pos;
+        }
+    }
+    if (d->use_turboquant && d->turboquant_layers) {
+        for (int l = 0; l < d->cfg.layers; l++)
+            d->turboquant_layers[l].n_tokens = target_pos;
+    }
+    if (d->use_turboquant_paper && d->turboquant_paper_layers) {
+        for (int l = 0; l < d->cfg.layers; l++)
+            d->turboquant_paper_layers[l].n_tokens = target_pos;
+    }
+}
+
+int qwn_decoder_checkpoint_restore_prefix(QwnDecoder *d,
+                                          const QwnDecoderCheckpoint *cp,
+                                          const void *ssm_replay_ptr,
+                                          int keep_tokens) {
+    if (!d || !cp || !cp->is_valid || keep_tokens < 0) return -1;
+    int target_pos = cp->position + keep_tokens;
+    int target_paged = cp->paged_num_tokens + keep_tokens;
+    decoder_rewind_kv_caches(d, target_pos, target_paged);
+    if (cp->ssm_states && d->ssm_states && cp->ssm_state_bytes > 0)
+        memcpy(d->ssm_states, cp->ssm_states, cp->ssm_state_bytes);
+    if (cp->ssm_conv_states && d->ssm_conv_states && cp->ssm_conv_bytes > 0)
+        memcpy(d->ssm_conv_states, cp->ssm_conv_states, cp->ssm_conv_bytes);
+    const QwnSsmReplayBuf *rb = (const QwnSsmReplayBuf *)ssm_replay_ptr;
+    if (d->cfg.is_qwen35 && keep_tokens > 0 && rb && keep_tokens <= rb->step_count) {
+        for (int s = 0; s < rb->ssm_layer_count; s++) {
+            const QwnLayerTensors *lt = &d->layer_cache[rb->layer_indices[s]];
+            for (int b = 0; b < keep_tokens; b++) {
+                size_t idx = (size_t)b * (size_t)rb->ssm_layer_count + (size_t)s;
+                ssm_replay_state_step(d, lt,
+                                      rb->qkv + idx * (size_t)rb->inner,
+                                      rb->alpha + idx * (size_t)rb->groups,
+                                      rb->beta + idx * (size_t)rb->groups);
+            }
+        }
+    }
+    return 0;
+}
+
+int qwn_decoder_verify_batch(QwnDecoder *d, const int *tokens, int count,
+                             float *logits_out, void *ssm_replay) {
+    if (!d || !tokens || count <= 0 || !logits_out) return -1;
+    if (d->position + count > d->cfg.max_ctx) return -1;
+    if (count == 1) {
+        const float *l = NULL;
+        if (qwn_decoder_forward(d, tokens[0], &l) != 0) return -1;
+        memcpy(logits_out, l, (size_t)d->cfg.vocab * sizeof(float));
+        return 0;
+    }
+    int can_batch = !d->qwn_cuda.available && !d->use_turboquant_paper &&
+                    d->prefill_batch >= 2 && d->pf_x && count <= d->prefill_capacity &&
+                    (d->use_paged_kv || d->use_q8_kv || d->use_turboquant) &&
+                    (!decoder_has_moe(d) || d->pf_moe_slots != NULL);
+    if (can_batch && d->cfg.is_qwen35) {
+        int vdim = d->cfg.ssm_groups * d->cfg.ssm_state;
+        if (vdim <= 0 || vdim > d->prefill_max_dim ||
+            d->cfg.ssm_inner > d->prefill_max_dim ||
+            d->cfg.ssm_inner * d->cfg.ssm_conv_kernel > d->prefill_max_dim * 4)
+            can_batch = 0;
+    }
+    if (can_batch) {
+        return prefill_chunk_ex(d, tokens, count, d->position, NULL,
+                                logits_out, (QwnSsmReplayBuf *)ssm_replay);
+    }
+    for (int i = 0; i < count; i++) {
+        const float *l = NULL;
+        if (qwn_decoder_forward(d, tokens[i], &l) != 0) return -1;
+        memcpy(logits_out + (size_t)i * (size_t)d->cfg.vocab,
+               l, (size_t)d->cfg.vocab * sizeof(float));
+    }
+    return 0;
+}
+
+int qwn_prefix_anchor_init(const QwnDecoder *d, QwnPrefixAnchor *anchor) {
+    if (!d || !anchor) return -1;
+    memset(anchor, 0, sizeof(*anchor));
+    return qwn_decoder_checkpoint_init(d, &anchor->cp);
+}
+
+void qwn_prefix_anchor_free(QwnPrefixAnchor *anchor) {
+    if (!anchor) return;
+    qwn_decoder_checkpoint_free(&anchor->cp);
+    free(anchor->tokens);
+    memset(anchor, 0, sizeof(*anchor));
+}
+
+void qwn_prefix_anchor_capture(const QwnDecoder *d, QwnPrefixAnchor *anchor) {
+    if (!d || !anchor || d->position <= 0) return;
+    if (d->prefix_complete_len < d->position) return;
+    if (!d->token_history || d->position > d->token_history_cap) return;
+    if (d->position > anchor->cap) {
+        int *buf = (int *)realloc(anchor->tokens, (size_t)d->position * sizeof(int));
+        if (!buf) return;
+        anchor->tokens = buf;
+        anchor->cap = d->position;
+    }
+    memcpy(anchor->tokens, d->token_history, (size_t)d->position * sizeof(int));
+    anchor->token_count = d->position;
+    qwn_decoder_checkpoint_save(d, &anchor->cp);
+}
+
+int qwn_decoder_prepare_prefix_resume(QwnDecoder *d,
+                                      const int *prompt, int prompt_count,
+                                      QwnPrefixAnchor *anchor,
+                                      int *out_reused_tokens) {
+    if (out_reused_tokens) *out_reused_tokens = 0;
+    if (!d || !prompt || prompt_count <= 0) return -1;
+    if (anchor) anchor->next_capture_pos = 0;
+    if (d->runtime_config.no_resume || d->qwn_cuda.resident_active) {
+        qwn_decoder_reset(d);
+        return 0;
+    }
+    int max_reuse = prompt_count - 1;
+    if (max_reuse <= 0) {
+        qwn_decoder_reset(d);
+        return 0;
+    }
+    int hist_len = (d->token_history && d->position > 0 && d->position <= d->token_history_cap)
+                   ? d->position : 0;
+    if (hist_len > d->prefix_complete_len) hist_len = d->prefix_complete_len;
+    int lcp = 0;
+    while (lcp < max_reuse && lcp < hist_len && d->token_history[lcp] == prompt[lcp])
+        lcp++;
+
+    if (lcp > 0 && lcp == d->position) {
+        if (out_reused_tokens) *out_reused_tokens = lcp;
+        return 0;
+    }
+
+    int anchor_match = 0;
+    if (anchor && anchor->cp.is_valid && anchor->tokens &&
+        anchor->cp.position > 0 && anchor->cp.position <= anchor->token_count &&
+        anchor->cp.position <= max_reuse) {
+        int m = 0;
+        while (m < anchor->cp.position && anchor->tokens[m] == prompt[m]) m++;
+        if (m == anchor->cp.position) anchor_match = m;
+    }
+
+    if (!d->cfg.is_qwen35) {
+        if (anchor_match > lcp) {
+            if (qwn_decoder_checkpoint_restore_prefix(d, &anchor->cp, NULL, 0) == 0) {
+                decoder_record_tokens(d, 0, anchor->tokens, anchor_match);
+                if (out_reused_tokens) *out_reused_tokens = anchor_match;
+                return 0;
+            }
+        }
+        if (lcp > 0) {
+            decoder_rewind_kv_caches(d, lcp, lcp);
+            if (out_reused_tokens) *out_reused_tokens = lcp;
+            return 0;
+        }
+    } else {
+        if (anchor_match > 0) {
+            if (qwn_decoder_checkpoint_restore_prefix(d, &anchor->cp, NULL, 0) == 0) {
+                decoder_record_tokens(d, 0, anchor->tokens, anchor_match);
+                if (out_reused_tokens) *out_reused_tokens = anchor_match;
+                return 0;
+            }
+        }
+        if (anchor && lcp > 0) {
+            anchor->next_capture_pos = lcp;
+        }
+    }
+
+    qwn_decoder_reset(d);
     return 0;
 }
 
 int qwn_decoder_prefill(QwnDecoder *d, const int *tokens, int count) {
     if (!d || !tokens || count <= 0) return -1;
+    int skip = d->pending_resume_offset;
+    QwnPrefixAnchor *anc = (QwnPrefixAnchor *)d->pending_anchor;
+    d->pending_resume_offset = 0;
+    d->pending_anchor = NULL;
+    if (skip < 0 || skip >= count || d->qwn_cuda.resident_active) skip = 0;
+    if (anc && !d->qwn_cuda.resident_active &&
+        anc->next_capture_pos > skip && anc->next_capture_pos < count) {
+        int split = anc->next_capture_pos;
+        anc->next_capture_pos = 0;
+        if (qwn_decoder_prefill(d, tokens + skip, split - skip) != 0) return -1;
+        qwn_prefix_anchor_capture(d, anc);
+        return qwn_decoder_prefill(d, tokens + split, count - split);
+    }
+    if (skip > 0) {
+        tokens += skip;
+        count -= skip;
+    }
     if (d->qwn_cuda.resident_active && d->qwn_cuda.resident_prefill) {
         if (d->position + count > d->cfg.max_ctx) return -1;
         QwnCudaTelemetry telemetry;
@@ -5077,6 +6081,9 @@ int qwn_decoder_prefill(QwnDecoder *d, const int *tokens, int count) {
                 1, d->logits, NULL, &telemetry) != QWN_CUDA_STATUS_OK)
             return -1;
         qwn_cuda_sync_telemetry(d, &telemetry);
+        decoder_record_tokens(d, d->position, tokens, count);
+        if (d->prefix_complete_len == d->position)
+            d->prefix_complete_len = d->position + count;
         d->position += count;
         d->runtime_metrics.prefill_batch_calls++;
         d->runtime_metrics.prefill_batch_tokens += (uint64_t)count;
@@ -5193,9 +6200,41 @@ int qwn_decoder_prefill(QwnDecoder *d, const int *tokens, int count) {
     return 0;
 }
 
+int qwn_decoder_generate_resumed(QwnDecoder *d, const int *prompt, int prompt_count,
+                                 int resume_reused,
+                                 int max_new_tokens, float temperature, float top_p,
+                                 QwnPrefixAnchor *anchor,
+                                 void (*callback)(const char *, int, void *), void *opaque) {
+    if (!d) return -1;
+    d->pending_resume_offset = resume_reused > 0 ? resume_reused : 0;
+    d->pending_anchor = anchor;
+    int rc = qwn_decoder_generate(d, prompt, prompt_count, max_new_tokens,
+                                  temperature, top_p, callback, opaque);
+    d->pending_resume_offset = 0;
+    d->pending_anchor = NULL;
+    return rc;
+}
+
 int qwn_decoder_prefill_thinking(QwnDecoder *d, const int *tokens, int count,
                                  QwnThinkingConfig *config) {
     if (!d || !tokens || count <= 0 || !config) return -1;
+    int skip = d->pending_resume_offset;
+    QwnPrefixAnchor *anc = (QwnPrefixAnchor *)d->pending_anchor;
+    d->pending_resume_offset = 0;
+    d->pending_anchor = NULL;
+    if (skip < 0 || skip >= count || d->qwn_cuda.resident_active) skip = 0;
+    if (anc && !d->qwn_cuda.resident_active &&
+        anc->next_capture_pos > skip && anc->next_capture_pos < count) {
+        int split = anc->next_capture_pos;
+        anc->next_capture_pos = 0;
+        if (qwn_decoder_prefill_thinking(d, tokens + skip, split - skip, config) != 0) return -1;
+        qwn_prefix_anchor_capture(d, anc);
+        return qwn_decoder_prefill_thinking(d, tokens + split, count - split, config);
+    }
+    if (skip > 0) {
+        tokens += skip;
+        count -= skip;
+    }
     if (config->level == QWN_THINK_LOW) {
         fprintf(stderr, "thinking_level=low is disabled: partial-layer truncation is unsupported\n");
         return -1;
@@ -5212,6 +6251,9 @@ int qwn_decoder_prefill_thinking(QwnDecoder *d, const int *tokens, int count,
                 1, d->logits, NULL, &telemetry) != QWN_CUDA_STATUS_OK)
             return -1;
         qwn_cuda_sync_telemetry(d, &telemetry);
+        decoder_record_tokens(d, d->position, tokens, count);
+        if (d->prefix_complete_len == d->position)
+            d->prefix_complete_len = d->position + count;
         d->position += count;
         d->runtime_metrics.prefill_batch_calls++;
         d->runtime_metrics.prefill_batch_tokens += (uint64_t)count;

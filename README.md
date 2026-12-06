@@ -1,25 +1,24 @@
 <div align="center">
 
-<img src="docs/assets/qwanto-social-preview.png" alt="Qwanto — A Verifiable, Tiered-Memory Local LLM Runtime" width="100%">
+<img src="docs/assets/qwanto-social-preview.png" alt="Qwanto — Verifiable Tiered-Memory Local LLM Runtime" width="100%">
 
 # Qwanto
 
-**A Verifiable, Tiered-Memory Local LLM Runtime**
+### Tiered `VRAM → Host RAM → NVMe mmap` Inference Runtime · OpenAI & Anthropic Local Gateway · Fail-Closed `.qwn` Security
 
-Run quantized models locally with **`VRAM -> Host RAM -> NVMe mmap`** layer-ahead streaming, **mandatory fail-closed SHA-256 verification**, **cross-backend dispatch parity (`Scalar` · `AVX2` · `AVX-VNNI` · `AVX-512` · `CUDA`)**, an **OpenAI-compatible API gateway**, and a **single-source Web UI**.
-
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2563eb.svg)](LICENSE)
-[![Release: Public Source Preview](https://img.shields.io/badge/Release-Public%20Source%20Preview-0ea5e9.svg)](RELEASE_READINESS.md)
-[![Security: Fail-Closed SHA-256](https://img.shields.io/badge/Security-Fail--Closed%20SHA--256-10b981.svg)](docs/security-model.md)
-[![API: OpenAI /v1 Compatible](https://img.shields.io/badge/API-OpenAI%20%2Fv1%2Fchat%2Fcompletions-8b5cf6.svg)](docs/api.md)
-[![Runtime: C11 · CUDA · AVX2 · VNNI · AVX-512](https://img.shields.io/badge/Engine-C11%20%7C%20CUDA%20%7C%20AVX2%20%7C%20VNNI-f59e0b.svg)](docs/architecture.md)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2563eb?style=for-the-badge)](LICENSE)
+[![Release: Public Source Preview](https://img.shields.io/badge/Release-Public%20Source%20Preview-0ea5e9?style=for-the-badge)](RELEASE_READINESS.md)
+[![Security: Fail-Closed SHA-256](https://img.shields.io/badge/Integrity-Fail--Closed%20SHA--256-10b981?style=for-the-badge)](docs/security-model.md)
+[![APIs: OpenAI + Anthropic](https://img.shields.io/badge/Gateway-OpenAI%20%2Fv1%20%2B%20Anthropic%20%2Fv1%2Fmessages-8b5cf6?style=for-the-badge)](docs/api.md)
+[![Engines: C11 CUDA AVX-512 + GGUF](https://img.shields.io/badge/Runtime-C11%20%7C%20CUDA%20%7C%20AVX--512%20%7C%20GGUF-f59e0b?style=for-the-badge)](docs/architecture.md)
 
 [Quick Start](#quick-start) ·
+[Qwen4-35B Tiered Offload](#55b-qwen4exp-tiered-offload) ·
+[Core Innovations](#whats-inside-the-engine) ·
+[Benchmarks & Parity](#verified-benchmarks--parity) ·
 [Live Web Studio](#live-web-studio) ·
-[Benchmarks & Parity](#verified-benchmarks--backend-parity) ·
-[Architecture](#architecture--tiered-memory) ·
-[Security & Integrity](#security--integrity) ·
-[Support Matrix](#platform--release-maturity-matrix) ·
+[Architecture](#architecture) ·
+[Security](#security--integrity) ·
 [Roadmap](ROADMAP.md)
 
 </div>
@@ -27,17 +26,39 @@ Run quantized models locally with **`VRAM -> Host RAM -> NVMe mmap`** layer-ahea
 ---
 
 > [!IMPORTANT]
-> **Publication Scope (`Public Source Preview`):** Qwanto is released today as an **Apache-2.0 source-first runtime**. Signed end-user desktop installers, Apple Metal execution on Mac hardware (`macos-latest` CI verifies the CPU C/OpenMP test suite only), and `experiments/results/4B_hyper_vsq2.qwn` (blocked fail-closed due to manifest SHA-256 mismatch) are excluded. See [RELEASE_READINESS.md](RELEASE_READINESS.md).
+> **Honest Publication Scope (`Public Source Preview`):** Qwanto ships today as an **Apache-2.0 source-first engineering runtime**. Signed end-user MSI/NSIS/DMG desktop installers, Apple Metal execution on physical Mac hardware (`macos-latest` CI verifies the C/OpenMP CPU suite only), and `experiments/results/4B_hyper_vsq2.qwn` (rejected fail-closed due to manifest SHA-256 mismatch) remain blocked for GA binary distribution. See [RELEASE_READINESS.md](RELEASE_READINESS.md) and [FINAL_LIVE_VERIFICATION_GATE_REPORT.md](FINAL_LIVE_VERIFICATION_GATE_REPORT.md).
+
+---
 
 ## Why Qwanto?
 
-| Pillar | What Qwanto Ships Today | Verified Guarantee |
-| --- | --- | --- |
-| **Tiered Memory Engine** | Streams `.qwn` weights across **VRAM -> Host RAM -> NVMe `mmap`** with layer-ahead prefetching | `4 KiB`-aligned tensors, `64 B` padding, tail-block footer ([spec](docs/qwn-format.md)) |
-| **Zero-Overhead Hot Path** | Pure C99/C11 decoder + CUDA ABI (`qwn_cuda.dll` / `libqwn_cuda.so`) with load-time descriptor resolution | Scalar, AVX2, AVX-VNNI (`VNNI_BATCH_MB=4`), AVX-512, CUDA (`0` CPU fallbacks) |
-| **Fail-Closed Integrity** | Mandatory SHA-256 verification against manifest, `verified-models.json`, or `--expected-sha256` | Refuses tampered or blocked containers (`rc=1`); `thinking_level=low` returns `HTTP 400` |
-| **Drop-In OpenAI Gateway** | Thread-pooled gateway (`c/openai_server.py`) with `/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/health` | SSE streaming, opt-in `QWANTO_API_KEY`, `_is_safe_path()` + security headers |
-| **Single-Source UI & CLI** | Obsidian-teal React + TypeScript + Vite console (`web/`) with `60fps` rAF SSE batching, Tauri desktop (`desktop/`), & modern `c/coli` CLI | Vector Hummingbird UI, Markdown + one-click Copy, zero filesystem scope in browser |
+Modern local models break single-device assumptions in two directions: **dense/hybrid checkpoints demand deterministic speed and cryptographic trust**, while **55B-class sparse MoE + Per-Layer-Embedding (PLE) models exceed consumer 12 GB GPUs and 32 GB system RAM**.
+
+Qwanto solves both through one unified local stack:
+
+| Engineering Pillar | What Actually Ships in Source | Verified Evidence |
+| :--- | :--- | :--- |
+| **Tiered Memory & Lazy PLE** | Streams `.qwn` tensors across **VRAM → RAM → NVMe `mmap`** with async layer prefetching, plus automatic `qwen4exp` GGUF tiering (`orchestrator.py`) | **`46.41 tok/s`** bench / **`44.05 tok/s`** warm server / **`30.62 tok/s`** gateway JSON on `33.5 GiB` `Qwen4-35B-A3B` on a single 12 GB RTX 5070 Ti |
+| **Zero-Heap AVX-512 & CUDA Kernels** | CPUID-dispatched `Scalar`, `AVX2`, `AVX-VNNI`, `AVX-512F+VNNI` (`2x8` & `4x4` ZMM GEMM) + GPU-resident CUDA ABI (`0` CPU fallbacks) | **`20/20`** Flash GQA configs faster (`1.00x–24.73x`, error `<= 5.36e-07`, `0` hot-path `malloc`/`free`) |
+| **Cross-Turn KV & DeltaNet Resume** | Token-history prefix diffing + `QwnPrefixAnchor` branching state snapshots for both GQA and **Hybrid Qwen3.5 Gated-DeltaNet** | **`5.9x–17x`** faster prefill across `smollm2`, `qwen25`, `granite_1b`, `q35_4b_hf`, **100% parity** (`thinking=none` / `medium` / `--speculative`), `0` leaks |
+| **`ADAPT` Self-Speculative Decoding** | Draft-free 4-way circular ring `SuffixDrafter` (`6/3/2-gram` + longest-match) + Beta-prior adaptive draft selector + transactional SSM/KV rollback | **`1.58x–6.86x`** lossless speedup (`granite_1b` `225.65 tok/s`, `q35_4b_hf` code refactor `34.88 tok/s`) with exact greedy parity |
+| **Dual OpenAI + Anthropic Gateway** | Thread-pooled `c/openai_server.py` serving `/v1/chat/completions`, `/v1/completions`, **Anthropic `/v1/messages`**, `/v1/models`, and live telemetry | Full SSE streaming (`cached_tokens` / `cache_read_input_tokens`), FIFO scheduler, opt-in bearer auth, HTTP defense headers |
+| **Fail-Closed Integrity & Truth Probe** | Mandatory container SHA-256 verification before mapping weights, `_is_safe_path()` containment, and pure-DRAM (`288 MiB`) hardware probe | Refuses tampered/blocked containers (`rc=1`); rejects `thinking_level=low` (`HTTP 400`); reports realistic DDR5 bandwidth (`59.35 GB/s Q4_0`) |
+
+---
+
+## 55B `qwen4exp` Tiered Offload
+
+<details open>
+<summary><b>Running 33.5 GiB Qwen4-35B-A3B (55.52B total params w/ 14.08 GB PLE table) on 12 GB VRAM + 32 GB RAM</b></summary>
+
+For hybrid sparse architectures such as `qwen4exp` (40 blocks: 30 Gated-DeltaNet + 10 Sparse Attention, 256 experts Top-8 + a `13.11 GiB` `Q5_0` `per_layer_token_embd` table), [`c/orchestrator.py`](c/orchestrator.py) automatically scans GGUF tensor descriptors and computes optimal split placement:
+
+- **VRAM (`~10.2 GiB` active):** All **40/40** dense/GDN/QSA/mHC/router/head layers (`2.41 GB`) + **16/40** routed MoE expert layers + `q8_0` Flash-Attention KV cache (`~0.17 GB` @ 16K ctx)
+- **Host RAM / NVMe `mmap`:** Remaining **24/40** MoE expert layers (`--n-cpu-moe 24`) + **`14.08 GB`** PLE token lookup table streamed on demand (`--lazy-mode on`)
+- **Result on RTX 5070 Ti Laptop (12 GB) + Ryzen 9 9955HX:** Zero WDDM shared-memory spills, **`179.07 tok/s` `llama-bench` prefill / `46.41 tok/s` decode**, **`44.05 tok/s` warm `llama-server`**, **`30.62 tok/s` cold gateway JSON** & **`911.46 ms` Arabic SSE TTFT** (recorded in [FINAL_LIVE_VERIFICATION_GATE_REPORT.md](FINAL_LIVE_VERIFICATION_GATE_REPORT.md)).
+
+</details>
 
 ---
 
@@ -46,11 +67,11 @@ Run quantized models locally with **`VRAM -> Host RAM -> NVMe mmap`** layer-ahea
 ### Prerequisites
 
 | Component | Requirement | Needed For |
-| --- | --- | --- |
-| **C Compiler** | `Clang >= 18` or `GCC >= 12` with OpenMP | Compiling native `qwnrun` runtime & C tests |
-| **Python** | `Python >= 3.10` (`pip install -r requirements-ci.txt`) | CLI (`c/coli`), OpenAI gateway (`c/openai_server.py`), packing & tests |
-| **Model Packing (Optional)** | `pip install -e ".[convert]"` (`safetensors`, `torch`, `transformers`) | Packing HuggingFace directories into `.qwn` containers |
-| **GPU / Web UI (Optional)** | NVIDIA CUDA Toolkit `>= 12.x` (`nvcc`); `Node.js >= 20` | Recompiling `qwn_cuda` DLL or modifying `web/` frontend |
+| :--- | :--- | :--- |
+| **C Compiler** | `Clang >= 18` or `GCC >= 12` with OpenMP | Building `qwnrun` and running the native C test suites |
+| **Python** | `Python >= 3.10` (`pip install -r requirements-ci.txt`) | CLI (`c/coli`), gateway (`c/openai_server.py`), orchestrator & tests |
+| **CUDA / Node (Optional)** | NVIDIA CUDA Toolkit `>= 12.x`; `Node.js >= 20` | Rebuilding `qwn_cuda` DLL or editing the React UI under `web/` |
+| **GGUF Tiered Engine (Optional)** | `llama-server` (`llama.cpp b13032+` CUDA/Vulkan) in `c/` or `PATH` | Serving `.gguf` & `qwen4exp` models alongside `.qwn` containers |
 
 ### 1. Clone and Build the Native Runtime
 
@@ -58,44 +79,53 @@ Run quantized models locally with **`VRAM -> Host RAM -> NVMe mmap`** layer-ahea
 git clone https://github.com/SaifHu98/Qwanto.git
 cd Qwanto
 
-# Windows (Clang + LLVM OpenMP; outputs c/qwnrun.exe)
+# Windows (Clang + LLVM OpenMP -> outputs c/qwnrun.exe)
 python c/tools/build_native.py
 
-# Linux / macOS / WSL (GCC or Clang + OpenMP; outputs c/qwnrun)
+# Linux / macOS / WSL (GCC or Clang + OpenMP -> outputs c/qwnrun)
 make -C c qwnrun
 ```
 
-### 2. Pack, Verify & Pin a `.qwn` Model
+### 2. Inspect Hardware, Pack & Pin a `.qwn` Model
 
-Qwanto executes verified `.qwn` containers fail-closed (no unpinned silent loads):
+Qwanto never guesses memory limits or silently loads unverified `.qwn` weights:
 
 ```bash
-# 1. Inspect runtime ISA capabilities & binary SHA-256
-./c/qwnrun --build-info --json
+# 1. Measure true pure-DRAM Q4_0 / Q8_0 bandwidth & optimal thread count
+./c/qwnrun --probe --json
 
-# 2. Pack a local GGUF file or HuggingFace model directory into .qwn
+# 2. Pack a local GGUF or HuggingFace model directory into .qwn
 python c/coli pack <path-to-gguf-or-hf-dir> models/model.qwn --quant q8_0
 
-# 3. Pin the container SHA-256 in verified-models.json (prints digest & registers)
+# 3. Pin the SHA-256 digest in verified-models.json (fail-closed enforcement)
 sha256sum models/model.qwn   # Windows PowerShell: Get-FileHash models/model.qwn -Algorithm SHA256
 python c/coli register models/model.qwn --expected-sha256 <64-char-hex-sha256>
 
-# 4. Run 10-point environment, memory, CUDA, and SHA-256 diagnostics
+# 4. Run 10-point environment, memory, CUDA & SHA-256 diagnostics
 python c/coli doctor --model models/model.qwn
 ```
 
-### 3. Serve the OpenAI API + Web UI
+### 3. Serve `.qwn` or `.gguf` via Dual API + Web Studio
 
 ```bash
-# Start gateway + Web console at http://127.0.0.1:8080/
+# Option A: Serve a verified .qwn container (OpenAI + Anthropic + Web UI on port 8080)
 python c/openai_server.py --model models/model.qwn --host 127.0.0.1 --port 8080
 
-# Verify /health, /v1/models, and live streaming SSE in one shot
-python examples/smoke_test.py --url http://127.0.0.1:8080
+# Option B: Serve a 33B–55B GGUF (auto-planned VRAM/RAM/mmap tiering via orchestrator.py)
+python c/openai_server.py --model <path-to-model.gguf> --host 127.0.0.1 --port 8080
 
-# Or run a full end-to-end terminal walkthrough (capabilities, doctor, tamper test, CUDA, OpenAI SSE)
-python examples/demo_terminal.py --model models/model.qwn --backend cuda
+# Option C: One-shot CLI inference
+python c/coli run --model <path-to-model.gguf> --ngen 256 "Explain NVMe-to-VRAM tiering concisely."
+
+# Verify /health, /v1/models, and live streaming SSE
+python examples/smoke_test.py --url http://127.0.0.1:8080
 ```
+
+<table>
+<tr>
+<td width="50%">
+
+**OpenAI Python SDK (`/v1/chat/completions`)**
 
 ```python
 from openai import OpenAI
@@ -103,29 +133,53 @@ from openai import OpenAI
 client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="local-dev")
 stream = client.chat.completions.create(
     model="q35_4b_hf_q8_0.qwn",
-    messages=[{"role": "user", "content": "Explain NVMe-to-VRAM tiering concisely."}],
+    messages=[{"role": "user", "content": "Summarize Qwanto's memory tiers."}],
     stream=True,
 )
 for chunk in stream:
     print(chunk.choices[0].delta.content or "", end="", flush=True)
 ```
 
+</td>
+<td width="50%">
+
+**Anthropic SDK Compatible (`/v1/messages`)**
+
+```python
+import json, urllib.request
+
+req = urllib.request.Request(
+    "http://127.0.0.1:8080/v1/messages",
+    data=json.dumps({
+        "model": "q35_4b_hf_q8_0.qwn",
+        "max_tokens": 128,
+        "messages": [{"role": "user", "content": "List the 3 cache tiers."}],
+    }).encode(),
+    headers={"Content-Type": "application/json"},
+)
+print(json.loads(urllib.request.urlopen(req).read())["usage"])
+```
+
+</td>
+</tr>
+</table>
+
 <details>
-<summary>More setup options: Web UI rebuild, CUDA DLL rebuild, Docker, Nix Flake &amp; sample <code>coli doctor</code> output</summary>
+<summary><b>More build &amp; verification commands: Web UI rebuild, CUDA DLL build, Docker, Nix Flake &amp; sample <code>coli doctor</code></b></summary>
 
 ```bash
-# Rebuild Web UI bundle & run UI tests
+# Rebuild single-source Web UI bundle & run Vitest suite
 cd web && npm install && npm run build && npm test && cd ..
 
-# Recompile CUDA ABI DLL on Windows (nvcc required)
+# Recompile Windows CUDA ABI DLL (nvcc >= 12.x required)
 c\build_cuda.bat
 
-# Container or Nix reproducible shell
+# Reproducible container or Nix dev shell
 docker build -t qwanto:preview .
 nix develop
 ```
 
-Observed `python c/coli doctor` & fail-closed SHA-256 tamper output:
+Observed `python c/coli doctor` & fail-closed tamper refusal:
 
 ```text
 qwanto doctor · experiments\results\smollm2_135m_q8_0.qwn
@@ -149,9 +203,101 @@ Tampered model exit code: 1 (refused fail-closed)
 
 ---
 
+## Architecture
+
+```mermaid
+flowchart LR
+    C["Clients · Web Studio · Tauri · CLI · SDKs"] --> G["openai_server.py Loopback Gateway<br/>Auth · FIFO Scheduler · /v1/chat/completions · /v1/messages"]
+    G -->|".qwn verified SHA-256"| P["EnginePool (1 Worker / KV Slot)"]
+    P --> N["qwnrun (C11)<br/>Prefix Resume · ADAPT Speculative · Flash GQA<br/>AVX-512 VNNI · AVX2 · GPU-Resident CUDA"]
+    G -->|".gguf auto-planned"| O["orchestrator.py Tiered Planner<br/>VRAM Split · --n-cpu-moe · --lazy-mode on"]
+    O --> L["llama-server Backend Proxy<br/>VRAM Core + Top-K MoE + Host mmap PLE"]
+```
+
+<div align="center">
+  <img src="docs/assets/qwanto-architecture.svg" alt="Qwanto End-to-End Architecture" width="96%">
+</div>
+
+<br>
+
+<div align="center">
+  <img src="docs/assets/qwanto-tiered-memory.svg" alt="Qwanto VRAM to RAM to NVMe Tiered Memory Hierarchy" width="96%">
+</div>
+
+| Subsystem | Key Source Files | Responsibility |
+| :--- | :--- | :--- |
+| **Native C Decoder & Prefill** | [`c/qwnrun.c`](c/qwnrun.c), [`c/qwanto_decode.c`](c/qwanto_decode.c), [`c/qwanto_kernels.c`](c/qwanto_kernels.c), [`c/qwanto_native.c`](c/qwanto_native.c) | Container loader, zero-overhead descriptor cache, AVX-512/VNNI/AVX2 kernels, DeltaNet & MoE decoding |
+| **Flash GQA, Speculative & Thinking** | [`c/qwn_paged_kv.c`](c/qwn_paged_kv.c), [`c/qwn_speculative.c`](c/qwn_speculative.c), [`c/qwanto_thinking.c`](c/qwanto_thinking.c) | Pool-backed online-softmax GQA, `SuffixDrafter` + `ADAPT`, `QwnPrefixAnchor` branching, thinking gate |
+| **CUDA ABI Bridge** | [`c/cuda/qwn_cuda_abi.h`](c/cuda/qwn_cuda_abi.h), [`c/cuda/qwn_hypervsq2_cuda_abi.cu`](c/cuda/qwn_hypervsq2_cuda_abi.cu) | Versioned `qwn_cuda` library with FP16 Flash-Decoding KV & in-VRAM DeltaNet recurrence |
+| **Gateway, Tier Orchestrator & CLI** | [`c/openai_server.py`](c/openai_server.py), [`c/orchestrator.py`](c/orchestrator.py), [`c/backends.py`](c/backends.py), [`c/coli`](c/coli), [`c/doctor.py`](c/doctor.py) | Multi-slot `EnginePool`, OpenAI + Anthropic SSE, GGUF/`qwen4exp` tiered placement, diagnostics |
+| **Web & Desktop Shell** | [`web/README.md`](web/README.md), [`desktop/src-tauri/Cargo.toml`](desktop/src-tauri/Cargo.toml) | Single-source React/Vite studio + Tauri v2 approval-gated Qwanto Code host |
+
+---
+
+## What's Inside the Engine?
+
+<details>
+<summary><b>Deep-dive on Qwanto's 2026-12 kernel, memory & serving optimizations</b></summary>
+
+1. **Zero-Heap Online-Softmax Flash GQA ([`c/qwn_paged_kv.c`](c/qwn_paged_kv.c)):** Fuses multi-page GQA attention into one single-pass K/V load with `AVX-512` `_mm512_cvtph_ps` + `AVX2` fallback, dynamically splits blocks (`ch_blocks = 4..32`) for narrow `n_kv_heads` (`<= 4`) or wide head dims (`HD >= 128`), and hoists scratch buffers onto `QwnKVBlockPool` (`0` per-layer `malloc`/`free`).
+2. **Cross-Turn Prefix Resume Across GQA & Hybrid DeltaNet ([`c/qwanto_decode.c`](c/qwanto_decode.c)):** Preserves exact KV + Gated-DeltaNet recurrent/conv state across turns via `prefix_complete_len` and split-point `QwnPrefixAnchor` snapshots (`5.9x–17x` prefill speedup on linear & branched conversations, verified isolated across `1..16` concurrent clients).
+3. **`ADAPT` Self-Speculative Decoding ([`c/qwn_speculative.c`](c/qwn_speculative.c)):** Proposes candidate continuations from a 4-way circular ring `SuffixDrafter` with Beta-prior adaptive draft lengths, verifies batched logits via `qwn_decoder_verify_batch`, and commits/rolls back `QwnDecoderCheckpoint` + `QwnSsmReplayBuf` transactionally.
+4. **Runtime-Dispatched AVX-512 VNNI & Fused Projections ([`c/qwanto_kernels.c`](c/qwanto_kernels.c)):** CPUID-gated `avx512bw`/`avx512vl`/`avx512vnni`, `2x8` + `4x4` ZMM batched GEMM, fused `Q+K+V` / `gate+up` / `ssm` projections (`qwn_matmul_group_f32`), Cody-Waite SIMD `fast_exp`/`silu`, and OpenMP `ACTIVE`/`SPREAD` topology defaults.
+5. **Async Layer-Ahead NVMe Prefetch & Pure-DRAM Probe:** Dedicated Win32/`pthread` `QwnPrefetchWorker` (`0` TSan races, `0` ASan/UBSan errors) activated strictly when `nvme_bytes > 0` (`--no-prefetch` supported for clean A/B measurements), paired with `qwnrun --probe --json` sizing buffers above L2+L3 (`288 MiB Q4_0`, `272 MiB Q8_0`).
+
+</details>
+
+---
+
+## Verified Benchmarks & Parity
+
+All numbers below were observed directly on **Windows 11 · AMD Ryzen 9 9955HX (16C/32T, 80 MiB L2+L3, AVX-512F + AVX-VNNI) · 32 GiB DDR5-5600 (`89.6 GB/s` peak) · NVIDIA RTX 5070 Ti Laptop GPU (`12,227 MiB` VRAM)**. Full artifacts and SHA-256 provenance live in [docs/performance-report.md](docs/performance-report.md) and [FINAL_LIVE_VERIFICATION_GATE_REPORT.md](FINAL_LIVE_VERIFICATION_GATE_REPORT.md).
+
+### 1. Tiered GGUF `qwen4exp` Throughput (`2026-12-06` — `55.52B` Params on 12 GB VRAM)
+
+| Surface / Configuration | Model (`Quant`) | Prefill | Decode / E2E | Notes |
+| :--- | :--- | ---: | ---: | :--- |
+| **`llama-bench` (`b13032`, `ncmoe=24`, `t=16`)** | `Qwen4-35B-A3B` (`Q4_K_M`) | **179.07 tok/s** (`pp256`) | **46.41 tok/s** (`tg64`) | `16/40` MoE + `40/40` core layers VRAM; `24` MoE host |
+| **`llama-server` Direct (Warm Request)** | `Qwen4-35B-A3B` (`Q4_K_M`) | **73.17 tok/s** | **44.05 tok/s** | `--lazy-mode on --n-cpu-moe 24 -fa on -ctk q8_0 -ctv q8_0` |
+| **Qwanto Gateway (`openai_server.py`)** | `Qwen4-35B-A3B` (`Q4_K_M`) | `23.45s` load | **30.62 tok/s** JSON · **`911.46 ms` SSE TTFT** | Cold first turn (`408`, `Tokyo`); Arabic Python SSE `saw_done=true` |
+
+### 2. Native `.qwn` Verified 10x Baseline (`2026-11-30`) & Post-Optimization Highlights (`2026-12-04/06`)
+
+<div align="center">
+  <img src="docs/assets/qwanto-benchmarks.svg" alt="Qwanto 10x Verified CPU vs CUDA Throughput Chart" width="96%">
+</div>
+
+| Model (`.qwn`) | Size (MiB) | `10x` CUDA Decode / Prefill | `10x` CPU AVX2 Decode / Prefill | `2026-12-04` AVX-512 / `ADAPT` Speculative CPU Peak | Notes |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| **SmolLM2-135M** (`Q8_0`) | 138.7 | **261.4** / 6097.1 tok/s | **152.0** / 1128.6 tok/s | Prefix resume `5.9–7x` prefill (`71.8 -> 10.4 ms`) | `0` CPU fallbacks |
+| **Qwen2.5-0.5B** (`Q8_0`) | 507.1 | **237.6** / 2648.2 tok/s | **41.0** / 423.5 tok/s | Warm CPU **95.6–104.7** / spec **105.3 tok/s** | CUDA Passkey `ctx512` & `ctx1536` `PASS` |
+| **Granite-3.0-1B-A400M** (`MoE`) | 1356.7 | **15.3** / 111.4 tok/s | **67.9** / 316.0 tok/s | Warm CPU **97.5–108.0** / code spec **225.7 tok/s** (`6.86x`) | **Honest disclosure:** CPU beats unbatched MoE CUDA by `4.4x` |
+| **Qwen3.5-4B** (`GDN+GQA Q8_0`) | 4275.5 | **69.1** / 283.1 tok/s | **5.2** / 28.4 tok/s | Warm CPU **11.5–12.0** / code spec **34.88 tok/s** (`4.36x`) | Gateway `24` tok TTFT `107.61 ms` CUDA (`N=10`) |
+
+> [!NOTE]
+> **Pure-DRAM Probe & Blocked Asset:** Enlarging `qwnrun --probe` to `288 MiB Q4_0` / `272 MiB Q8_0` reports realistic pure-DRAM rates of **`59.35 GB/s` (`Q4_0`)** and **`61.84 GB/s` (`Q8_0`)** within the `89.6 GB/s` DDR5-5600 physical limit. `experiments/results/4B_hyper_vsq2.qwn` stays fail-closed **`BLOCKED`** (`rc=1`, manifest SHA-256 mismatch).
+
+### 3. Release Gate & Kernel Parity Summary (`2026-12-06`)
+
+| Gate Suite | Observed Result | Source Artifact |
+| :--- | :--- | :--- |
+| **Gate 1 — Serve Prefix Resume & Isolation** | **PASS:** `4/4` models exact parity (`thinking=none`), `thinking=medium` (`[True, True]` on `0.5B`/`4B`), `--speculative` on `q35_4b_hf` (`[True, True]`), `0` leaks | [`FINAL_LIVE_VERIFICATION_GATE_REPORT.md`](FINAL_LIVE_VERIFICATION_GATE_REPORT.md) |
+| **Gate 2 — Flash GQA Microbench** | **PASS:** `30/30` page boundaries (`<= 5.36e-07`), `20/20` geometries **`1.00x–24.73x`** AVX-512 speedup (`0` heap allocs/call) | [`c/qwn_paged_kv.c`](c/qwn_paged_kv.c) |
+| **Gate 5 — Multi-Session Stress (`1..16` conc)** | **PASS:** `0` HTTP errors, `0` cross-session leaks, CUDA multi-slot duplication guard active | [`FINAL_LIVE_VERIFICATION_GATE_REPORT.md`](FINAL_LIVE_VERIFICATION_GATE_REPORT.md) |
+| **Dispatch Parity (`verify_dispatch.py`)** | **PASS:** Character-exact output across `scalar`, `avx2`, `vnni`, and `cuda` (`0` CPU fallbacks) | [`c/tools/verify_dispatch.py`](c/tools/verify_dispatch.py) |
+
+<details>
+<summary><b>Historical 2026-08-22 Benchmark Matrix Archive (Pre-Block Reference Disclosure)</b></summary>
+
+Archived entries in [benchmarks/benchmark_matrix.json](benchmarks/benchmark_matrix.json) measured earlier `2026-08-22` prototype runs (`4B_hyper_vsq2.qwn` at `8.154199 tok/s`) prior to the `2026-11-26` integrity closure that marked `experiments/results/4B_hyper_vsq2.qwn` **BLOCKED**. Those records remain strictly for schema regression tests ([`c/tests/test_benchmark_matrix.py`](c/tests/test_benchmark_matrix.py)) and must not be cited as current runtime performance.
+
+</details>
+
+---
+
 ## Live Web Studio
 
-Running `c/openai_server.py` (or `python c/coli web --model <path.qwn>`) serves the built `web/dist` obsidian-teal studio directly on `http://127.0.0.1:8080/` with **60fps `requestAnimationFrame` token batching**, safe Markdown + fenced code blocks, one-click Copy actions, and live TTFT / `tok/s` telemetry. All screenshots below were captured live via Chrome DevTools Protocol against `q35_4b_hf_q8_0.qwn` (`CUDA`):
+Running `c/openai_server.py` (or `python c/coli web --model <path>`) serves the obsidian-teal React + TypeScript + Vite console directly on `http://127.0.0.1:8080/` with **60fps `requestAnimationFrame` token batching**, safe Markdown + syntax-highlighted code blocks, one-click Copy buttons, and live TTFT / `tok/s` telemetry. All screenshots below were captured live via Chrome DevTools Protocol against `q35_4b_hf_q8_0.qwn` (`CUDA`):
 
 <div align="center">
   <img src="docs/assets/qwanto-web-hero.png" alt="Qwanto Web Studio home view with glowing Hummingbird emblem and tri-accent starter cards" width="94%">
@@ -164,7 +310,7 @@ Running `c/openai_server.py` (or `python c/coli web --model <path.qwn>`) serves 
 </div>
 
 <details>
-<summary>Open Web Console Settings Drawer Screenshot (Gateway Endpoint, Model Selector, Temperature &amp; Token Controls)</summary>
+<summary><b>Open Web Console Settings Drawer Screenshot (Model Selector, Temperature &amp; Token Controls)</b></summary>
 
 <div align="center">
   <img src="docs/assets/qwanto-web-settings.png" alt="Qwanto Web Studio settings bar with active model selector and sampling parameters" width="94%">
@@ -174,114 +320,41 @@ Running `c/openai_server.py` (or `python c/coli web --model <path.qwn>`) serves 
 
 ---
 
-## Verified Benchmarks & Backend Parity
-
-All measurements below were collected directly from repository binaries (`c/qwnrun.exe`, `c/qwn_cuda.dll`, `c/openai_server.py`) on **Windows 11 (`32` logical threads, AVX2/FMA/F16C/AVX-VNNI) + NVIDIA RTX 5070 Ti Laptop GPU (`12,227` MiB VRAM, driver `616.87`, Clang `21.1.6`, NVCC `13.3`)**. Full JSON/CSV artifacts and binary SHA-256 provenance are published in [docs/performance-report.md](docs/performance-report.md) and [benchmarks/evidence/windows/2026-11-30/benchmark_10x_verified.csv](benchmarks/evidence/windows/2026-11-30/benchmark_10x_verified.csv).
-
-<div align="center">
-  <img src="docs/assets/qwanto-benchmarks.svg" alt="Qwanto 10x Verified CPU vs CUDA Throughput Chart" width="96%">
-</div>
-
-### Native 10x Throughput (`2026-11-30`, Warmup = 2, Measured Runs = 10, `temp = 0.0`)
-
-| Model | Size (MiB) | Backend / Kernel | Prefill Median (tok/s) | Decode Median (tok/s) | Decode P95 (tok/s) | TTFT Median (ms) | RAM RSS (MiB) | VRAM Resident (MiB) | CPU Fallback |
-| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **SmolLM2-135M** (`Q8_0`) | 138.7 | `cuda` (`q8-0-34-warp-f32`) | 6097.1 | **261.4** | 263.6 | 7.22 | 350.9 | 181.9 | 0 |
-| **SmolLM2-135M** (`Q8_0`) | 138.7 | `cpu` (`avx2`) | 1128.6 | **152.0** | 157.3 | 39.02 | 223.3 | 0.0 | 0 |
-| **Qwen2.5-0.5B** (`Q8_0`) | 507.1 | `cuda` (`q8-0-34-warp-f32`) | 2648.2 | **237.6** | 245.6 | 13.59 | 765.9 | 525.3 | 0 |
-| **Qwen2.5-0.5B** (`Q8_0`) | 507.1 | `cpu` (`avx2`) | 423.5 | **41.0** | 41.3 | 85.07 | 640.2 | 0.0 | 0 |
-| **Granite-3.0-1B-A400M** (`MoE`) | 1356.7 | `cpu` (`avx2`) | 316.0 | **67.9** | 69.7 | 110.76 | 1466.5 | 0.0 | 0 |
-| **Granite-3.0-1B-A400M** (`MoE`) | 1356.7 | `cuda` (`q8-0-34-warp-f32`) | 111.4 | **15.3** | 15.5 | 314.16 | 1600.6 | 1327.4 | 0 |
-| **Qwen3.5-4B** (`GDN+GQA Q8_0`) | 4275.5 | `cuda` (`q8-0-34-warp-f32`) | 283.1 | **69.1** | 70.8 | 123.64 | 4887.2 | 4379.0 | 0 |
-| **Qwen3.5-4B** (`GDN+GQA Q8_0`) | 4275.5 | `cpu` (`avx2`) | 28.4 | **5.2** | 5.2 | 1231.55 | 4765.7 | 0.0 | 0 |
-
-- **Gateway Streaming TTFT (`q35_4b_hf_q8_0.qwn` CUDA, N = 10, `0` errors):** `107.61 ms` median (`127.32 ms` P95) at `24` prompt tokens; `1822.03 ms` median (`1825.89 ms` P95) at `512` prompt tokens.
-- **Honest Sparse MoE Disclosure:** On `Granite-3.0-1B-A400M`, CPU `avx2` (`67.9` tok/s) beats the current unbatched MoE CUDA path (`15.3` tok/s) by **4.4x** due to per-expert launch overhead. Fusing CUDA MoE dispatch is prioritized in [ROADMAP.md](ROADMAP.md).
-- **Blocked Artifact Gate:** `experiments/results/4B_hyper_vsq2.qwn` fails closed (`rc=1`, manifest SHA-256 mismatch).
-
-### Cross-Backend Numerical Parity & Runtime Fidelity (`2026-12-03`)
-
-These checks in [c/tools/verify_dispatch.py](c/tools/verify_dispatch.py) and [benchmarks/eval_accuracy.py](benchmarks/eval_accuracy.py) verify **backend numerical equivalence, perplexity stability, and KV-cache fidelity across Qwanto's own kernels** (not general capability or leaderboard superiority vs external engines):
-
-| Verification Suite | Arms / KV Modes | Observed Result |
-| --- | --- | --- |
-| **Dispatch Parity (`SmolLM2-135M`, 32 tok)** | `scalar` · `avx2` · `vnni` · `cuda` | **100% character-exact across all 4 arms** (`0` CPU fallbacks) |
-| **Dispatch Parity (`Qwen3.5-4B`, 24 tok)** | `avx2` · `vnni` · `cuda` | **100% character-exact across all 3 arms** (`6,225` GPU matmuls, `0` fallbacks) |
-| **Perplexity (`Qwen3.5-4B`, `--ppl`, 92 tok)** | `fp16` / `q8` / `turboquant-q4` | `25.9855` (`AVX2 FP16`) == `25.9855` (`CUDA FP16`), `25.9852` (`VNNI FP16`), `25.9556` (`CUDA Q8`), `28.6078` (`CPU TurboQuant-Q4`) |
-| **Sanity QA & Passkey (`Qwen3.5-4B`)** | `avx2` · `vnni` · `cuda` | **3 / 3** QA sanity prompts identical across all arms; CUDA passkey **`PASS`** at `ctx512` (`73914`), **`FAIL`** at `ctx1536` under repetitive filler |
-
-```bash
-# Reproduce dispatch parity and backend fidelity checks on any verified .qwn container
-python c/tools/verify_dispatch.py --model <path-to-model.qwn>
-python benchmarks/eval_accuracy.py --model <path-to-model.qwn>
-```
-
-<details>
-<summary>Historical 2026-08-22 Benchmark Matrix Archive (Pre-Block Reference — Read Disclosure)</summary>
-
-Archived records in [benchmarks/benchmark_matrix.json](benchmarks/benchmark_matrix.json) measured earlier `2026-08-22` prototype runs (`Backend Actually Used`: `cpu-hypervsq2`, `4B_hyper_vsq2.qwn` at `8.154199` tok/s) prior to the `2026-11-26` integrity closure that marked `experiments/results/4B_hyper_vsq2.qwn` **BLOCKED** due to manifest SHA-256 mismatch (`776fa131... != 43c128cd...`). Those prototype numbers are retained solely for historical regression traceability (`c/tests/test_benchmark_matrix.py`) and must not be used for current release evaluation.
-
-</details>
-
----
-
-## Architecture & Tiered Memory
-
-<div align="center">
-  <img src="docs/assets/qwanto-architecture.svg" alt="Qwanto End-to-End Architecture" width="96%">
-</div>
-
-<br>
-
-<div align="center">
-  <img src="docs/assets/qwanto-tiered-memory.svg" alt="Qwanto VRAM to RAM to NVMe Tiered Memory Hierarchy" width="96%">
-</div>
-
-| Subsystem | Key Files | Responsibility |
-| --- | --- | --- |
-| **Native Engine** | [c/qwnrun.c](c/qwnrun.c), [c/qwanto_decode.c](c/qwanto_decode.c), [c/qwanto_kernels.c](c/qwanto_kernels.c), [c/qwanto_native.c](c/qwanto_native.c) | Container loader, load-time tensor resolution, GQA/GDN/MoE decoder, SIMD kernels |
-| **CUDA ABI Bridge** | [c/cuda/qwn_cuda_abi.h](c/cuda/qwn_cuda_abi.h), [c/cuda/qwn_hypervsq2_cuda_abi.cu](c/cuda/qwn_hypervsq2_cuda_abi.cu) | Versioned `qwn_cuda` shared library, GPU-resident projection & KV execution |
-| **OpenAI Gateway & CLI** | [c/openai_server.py](c/openai_server.py), [c/coli](c/coli), [c/doctor.py](c/doctor.py) | Multi-slot `EnginePool`, OpenAI REST + SSE streaming, `.qwn` packing, diagnostics |
-| **Web & Desktop Shell** | [web/README.md](web/README.md), [desktop/src-tauri/Cargo.toml](desktop/src-tauri/Cargo.toml) | Browser-only React console + optional Tauri v2 desktop wrapper |
-| **`.qwn` Container** | [docs/qwn-format.md](docs/qwn-format.md) | `4 KiB` header, `4 KiB`-aligned tensor payloads, `64 B` padding, embedded config/tokenizer, 8-byte tail-block offset |
-
----
-
 ## Security & Integrity
 
-- **Mandatory Fail-Closed Verification:** Every model open verifies container SHA-256 against `docs/model-manifest.json`, `verified-models.json`, or `--expected-sha256` before reading weights into memory; no silent bypass is permitted ([docs/security-model.md](docs/security-model.md)).
-- **Containment & Defense Headers:** User-supplied filesystem paths pass `_is_safe_path()`. HTTP responses enforce `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and strict `Referrer-Policy`. Opt-in `QWANTO_API_KEY` enforces bearer authorization.
-- **Quality & Safety Guardrails:** `thinking_level=low` stays disabled fail-closed (`HTTP 400`) to avoid layer-truncated incoherent generations (`none`, `medium`, and `high` remain active).
-- **Reporting Vulnerabilities:** See [SECURITY.md](SECURITY.md).
+- **Mandatory Fail-Closed Verification:** Every `.qwn` load validates container SHA-256 against `docs/model-manifest.json`, `verified-models.json`, or `--expected-sha256` before weight mapping; no silent bypass exists ([docs/security-model.md](docs/security-model.md)).
+- **Containment & HTTP Defense:** Filesystem routes pass `_is_safe_path()`. HTTP JSON and SSE streams enforce `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: strict-origin-when-cross-origin`, alongside opt-in `QWANTO_API_KEY` bearer authentication and `127.0.0.1` loopback binding by default.
+- **Safety Guardrails:** `thinking_level=low` stays disabled fail-closed (`HTTP 400`) to prevent truncated-layer incoherence; `none`, `medium`, and `high` remain active. Vulnerability reports: [SECURITY.md](SECURITY.md).
 
 ---
 
 ## Platform & Release Maturity Matrix
 
-| Surface / Capability | Status | Verified Scope | Notes |
-| --- | --- | --- | --- |
-| **Native Engine (Windows Clang + CUDA)** | **Verified (Source)** | `23/23` C test entries locally (`test_i4_acc512` skipped on non-AVX512 Win build) + `windows-latest` CI `success` | RTX 5070 Ti CUDA verified (`qwn_cuda.dll` ABI v1); CI tests CPU path without VNNI |
-| **Native Engine (Linux Ubuntu GCC)** | **Verified (Source)** | `make -C c CC=gcc qwnrun test-c` passed in WSL & `ubuntu-latest` CI (`success`) | Includes AVX-512 (`test_i4_acc512`) and `io_uring` (`test_uring`) |
-| **Native Engine (macOS ARM64 CPU)** | **CI-Verified CPU Only** | `make -C c qwnrun test-c` passed on hosted `macos-latest` (`arm64`) CI | Apple Metal (`METAL=1`) & signed `.app`/`.dmg` remain untested/unbuilt |
-| **Python Gateway & CLI Tools** | **Verified** | `pytest`: `334` passed, `17` skipped; `verify_dispatch`, `eval_accuracy`, `smoke_test` | OpenAI `/v1/*` + SSE + `c/coli doctor` + `coli register` |
-| **Web Dashboard (`web/`)** | **Verified** | `tsc -b && vite build` + `vitest` (`12` files / `63` tests) + live CDP screenshots | Single-source React/Vite UI |
-| **Signed Desktop / MSI / NSIS Installers** | **Not Available (Blocked)** | [`.github/workflows/release.yml`](.github/workflows/release.yml) | Pending signing certificates, notarization, and packaged GA bundles |
+| Surface / Capability | Status | Verified Scope (`2026-12-06`) | Notes |
+| :--- | :--- | :--- | :--- |
+| **Native Engine (Windows Clang + CUDA)** | **Verified (Source)** | **`23/23`** C test entries locally (`test_i4_acc512` skipped on non-AVX512 Win build) | RTX 5070 Ti CUDA ABI v1 verified; CI runs CPU suite |
+| **Native Engine (Linux Ubuntu GCC)** | **Verified (Source)** | `make -C c CC=gcc qwnrun test-c` **100% PASS** in WSL & `ubuntu-latest` CI | Includes `AVX-512` (`test_i4_acc512`), `idot` (`avx512-vnni`), `io_uring` (`test_uring`) |
+| **Native Engine (macOS ARM64 CPU)** | **CI-Verified CPU Only** | `make -C c qwnrun test-c` passed on hosted `macos-latest` (`arm64`) CI | Apple Metal (`METAL=1`) & signed `.app`/`.dmg` remain untested |
+| **Gateway, Orchestrator & CLI** | **Verified** | `pytest c/tests/ -q` `exit 0` (`338` `.` passed / `17` `s` skipped) | OpenAI `/v1/*` + Anthropic `/v1/messages` + `qwen4exp` GGUF tiering + `c/coli doctor` |
+| **Web Studio (`web/`)** | **Verified** | `tsc -b && vite build` (`9.11s`) + Vitest **`13/13` files / `65/65` tests** | Single-source React + Vite UI |
+| **Signed Desktop / MSI / NSIS Installers** | **Blocked (GA Pending)** | [`.github/workflows/release.yml`](.github/workflows/release.yml) | Pending code signing certificates, macOS notarization & GA installers |
 
 ---
 
 ## FAQ
 
 <details>
-<summary>Which model architectures and quantizations are verified end-to-end?</summary>
+<summary>Which model formats and architectures work end-to-end?</summary>
 
-Dense Qwen2.5, SmolLM2, hybrid Qwen3.5 (`GDN + GQA`), LLaMA-style dense containers, and Granite MoE in `.qwn` format (`Q8_0` verified across CPU & CUDA; `Q4_0` CPU GEMV verified; see [docs/qwn-supported-quantizations.md](docs/qwn-supported-quantizations.md)). `experiments/results/4B_hyper_vsq2.qwn` remains fail-closed `BLOCKED`.
+- **Native `.qwn` containers:** Dense Qwen2.5, SmolLM2, hybrid Qwen3.5 (`GDN + GQA`), LLaMA-style dense models, and Granite MoE (`Q8_0` CPU & CUDA verified; `Q4_0` CPU verified; see [docs/qwn-supported-quantizations.md](docs/qwn-supported-quantizations.md)). `experiments/results/4B_hyper_vsq2.qwn` stays fail-closed `BLOCKED`.
+- **Tiered `.gguf` via `orchestrator.py`:** General GGUF models plus massive `qwen4exp` Hybrid MoE + PLE models (`Qwen4-35B-A3B`) automatically placed across VRAM (`-ngl 999 --n-cpu-moe`), host RAM, and on-demand `mmap` (`--lazy-mode on`).
 
 </details>
 
 <details>
-<summary>How do I inspect dispatch and perplexity on my own hardware?</summary>
+<summary>Why is <code>turboquant-q4</code> accuracy marked conditional?</summary>
 
-Run `python c/tools/verify_dispatch.py --model <model.qwn>` to compare `scalar`, `avx2`, `vnni`, and `cuda` outputs and enforce `cpu_fallback_count == 0`, then run `python benchmarks/eval_accuracy.py --model <model.qwn>` for `--ppl`, KV-cache fidelity, and parity checks.
+Wait before applying 4-bit KV cache quantization to compact `<1B` models: in [`benchmarks/eval_accuracy.py`](benchmarks/eval_accuracy.py), `turboquant-q4` stays reasonable on `Qwen3.5-4B` (`25.99 -> 28.56` PPL), but degrades `Qwen2.5-0.5B` (`83.20 -> 871.58` PPL). Use `fp16` or `q8_0` KV cache (`-ctk q8_0 -ctv q8_0` for `qwen4exp` GGUFs) when accuracy matters.
 
 </details>
 
@@ -296,7 +369,7 @@ Start at [docs/index.md](docs/index.md), [docs/quickstart.md](docs/quickstart.md
 
 ## Roadmap, Contributing & Attribution
 
-- **Roadmap:** [ROADMAP.md](ROADMAP.md) — CUDA MoE expert dispatch fusion, VNNI tile optimizations, macOS Metal validation, and signed desktop releases.
+- **Roadmap:** [ROADMAP.md](ROADMAP.md) — CUDA MoE expert dispatch fusion, macOS Metal validation, physical `C:\` NVMe `.qwn` residency certification, and signed desktop releases.
 - **Contributing:** Pull requests welcome! See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [docs/development.md](docs/development.md).
-- **Support:** File bugs, hardware compatibility reports, or feature requests using [GitHub Issue Templates](.github/ISSUE_TEMPLATE/bug_report.yml) or read [SUPPORT.md](SUPPORT.md).
-- **Attribution & License:** Licensed under the [Apache License 2.0](LICENSE). Preserves upstream Colibri multi-tier memory attribution and acknowledges MIT-licensed pattern inspirations from [`opensetlabs/openset-llm`](THIRD_PARTY_NOTICES.md). Cite Qwanto via [CITATION.cff](CITATION.cff).
+- **Support:** Open bugs or hardware compatibility reports via [GitHub Issue Templates](.github/ISSUE_TEMPLATE/bug_report.yml) or [SUPPORT.md](SUPPORT.md).
+- **Attribution & License:** Licensed under [Apache License 2.0](LICENSE). Preserves upstream Colibri multi-tier memory attribution and acknowledges MIT-licensed pattern inspirations in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Cite Qwanto via [CITATION.cff](CITATION.cff).

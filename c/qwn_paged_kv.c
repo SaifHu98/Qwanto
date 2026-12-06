@@ -11,6 +11,15 @@
 #if defined(__AVX2__)
 #include <immintrin.h>
 #endif
+#if defined(_OPENMP)
+#include <omp.h>
+#endif
+
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__AVX2__) && defined(__F16C__) && (defined(__clang__) || defined(__GNUC__))
+#define QWN_PKV_AVX512_COMPILED 1
+#else
+#define QWN_PKV_AVX512_COMPILED 0
+#endif
 
 static float half_to_float(uint16_t h) {
     uint32_t sign = (h >> 15) & 1, exp = (h >> 10) & 31, mant = h & 1023, bits;
@@ -89,6 +98,10 @@ void qwn_kv_pool_free(QwnKVBlockPool *pool) {
     free(pool->val_data);
 #endif
     free(pool->free_stack);
+    free(pool->flash_part_m);
+    free(pool->flash_part_l);
+    free(pool->flash_part_o);
+    free(pool->flash_qs);
     memset(pool, 0, sizeof(*pool));
 }
 
@@ -378,6 +391,406 @@ void qwn_paged_attention_gather_head(const QwnKVBlockPool *pool, const QwnBlockT
 #else
         for (int j = 0; j < HD; j++) out_ctx_head[j] += sc * half_to_float(vc[j]);
 #endif
+    }
+}
+
+enum { QWN_FLASH_MAX_G = 16, QWN_FLASH_MAX_HD = 512, QWN_FLASH_CH_BLOCKS = 32 };
+
+#if defined(__AVX2__) && defined(__F16C__)
+static inline float hsum_ps_avx2_pkv(__m256 v) {
+    __m128 lo = _mm256_castps256_ps128(v);
+    __m128 hi = _mm256_extractf128_ps(v, 1);
+    __m128 sum = _mm_add_ps(lo, hi);
+    sum = _mm_add_ps(sum, _mm_movehl_ps(sum, sum));
+    sum = _mm_add_ss(sum, _mm_shuffle_ps(sum, sum, 1));
+    return _mm_cvtss_f32(sum);
+}
+#endif
+
+#if QWN_PKV_AVX512_COMPILED
+__attribute__((target("avx512f,f16c,fma")))
+static inline float hsum_ps_avx512_pkv(__m512 v) {
+    __m256 lo = _mm512_castps512_ps256(v);
+    __m256 hi = _mm256_castsi256_ps(
+        _mm512_extracti64x4_epi64(_mm512_castps_si512(v), 1));
+    return hsum_ps_avx2_pkv(_mm256_add_ps(lo, hi));
+}
+
+__attribute__((target("avx512f,f16c,fma")))
+static void flash_gqa_block_avx512(const uint16_t *k_blk, const uint16_t *v_blk,
+                                   int nt, int HD, int G,
+                                   const float *qs, float *m, float *l, float *O) {
+    float scores[QWN_FLASH_MAX_G * QWN_PAGE_BLOCK_SIZE];
+    float probs[QWN_FLASH_MAX_G * QWN_PAGE_BLOCK_SIZE];
+    for (int t = 0; t < nt; t++) {
+        const uint16_t *kc = k_blk + (size_t)t * HD;
+        for (int g = 0; g < G; g++) {
+            const float *qg = qs + (size_t)g * HD;
+            __m512 acc = _mm512_setzero_ps();
+            int j = 0;
+            for (; j + 16 <= HD; j += 16) {
+                __m512 kf = _mm512_cvtph_ps(_mm256_loadu_si256((const __m256i *)(kc + j)));
+                acc = _mm512_fmadd_ps(_mm512_loadu_ps(qg + j), kf, acc);
+            }
+            float dot = hsum_ps_avx512_pkv(acc);
+            for (; j + 8 <= HD; j += 8) {
+                __m256 kf = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *)(kc + j)));
+                dot += hsum_ps_avx2_pkv(_mm256_mul_ps(_mm256_loadu_ps(qg + j), kf));
+            }
+            for (; j < HD; j++) dot += qg[j] * half_to_float(kc[j]);
+            scores[g * QWN_PAGE_BLOCK_SIZE + t] = dot;
+        }
+    }
+    for (int g = 0; g < G; g++) {
+        const float *sr = scores + g * QWN_PAGE_BLOCK_SIZE;
+        float *pr = probs + g * QWN_PAGE_BLOCK_SIZE;
+        float bmax = sr[0];
+        for (int t = 1; t < nt; t++) if (sr[t] > bmax) bmax = sr[t];
+        float mn = (m[g] > bmax) ? m[g] : bmax;
+        float alpha = (l[g] > 0.0f) ? expf(m[g] - mn) : 0.0f;
+        float bsum = 0.0f;
+        for (int t = 0; t < nt; t++) {
+            float e = expf(sr[t] - mn);
+            pr[t] = e;
+            bsum += e;
+        }
+        float *og = O + (size_t)g * HD;
+        if (l[g] > 0.0f && alpha != 1.0f) {
+            const __m512 va = _mm512_set1_ps(alpha);
+            int j = 0;
+            for (; j + 16 <= HD; j += 16)
+                _mm512_storeu_ps(og + j, _mm512_mul_ps(_mm512_loadu_ps(og + j), va));
+            for (; j < HD; j++) og[j] *= alpha;
+        }
+        l[g] = l[g] * alpha + bsum;
+        m[g] = mn;
+    }
+    for (int t = 0; t < nt; t++) {
+        const uint16_t *vc = v_blk + (size_t)t * HD;
+        int j = 0;
+        for (; j + 16 <= HD; j += 16) {
+            const __m512 vf = _mm512_cvtph_ps(_mm256_loadu_si256((const __m256i *)(vc + j)));
+            for (int g = 0; g < G; g++) {
+                const __m512 pv = _mm512_set1_ps(probs[g * QWN_PAGE_BLOCK_SIZE + t]);
+                float *og = O + (size_t)g * HD + j;
+                _mm512_storeu_ps(og, _mm512_fmadd_ps(pv, vf, _mm512_loadu_ps(og)));
+            }
+        }
+        for (; j < HD; j++) {
+            const float vf = half_to_float(vc[j]);
+            for (int g = 0; g < G; g++)
+                O[(size_t)g * HD + j] += probs[g * QWN_PAGE_BLOCK_SIZE + t] * vf;
+        }
+    }
+}
+#endif
+
+static void flash_gqa_block_fallback(const uint16_t *k_blk, const uint16_t *v_blk,
+                                     int nt, int HD, int G,
+                                     const float *qs, float *m, float *l, float *O) {
+    float scores[QWN_FLASH_MAX_G * QWN_PAGE_BLOCK_SIZE];
+    float probs[QWN_FLASH_MAX_G * QWN_PAGE_BLOCK_SIZE];
+    for (int t = 0; t < nt; t++) {
+        const uint16_t *kc = k_blk + (size_t)t * HD;
+        for (int g = 0; g < G; g++) {
+            const float *qg = qs + (size_t)g * HD;
+            float dot = 0.0f;
+#if defined(__AVX2__) && defined(__F16C__)
+            __m256 acc = _mm256_setzero_ps();
+            int j = 0;
+            for (; j + 8 <= HD; j += 8) {
+                __m256 kf = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *)(kc + j)));
+                acc = _mm256_fmadd_ps(_mm256_loadu_ps(qg + j), kf, acc);
+            }
+            dot = hsum_ps_avx2_pkv(acc);
+            for (; j < HD; j++) dot += qg[j] * half_to_float(kc[j]);
+#else
+            for (int j = 0; j < HD; j++) dot += qg[j] * half_to_float(kc[j]);
+#endif
+            scores[g * QWN_PAGE_BLOCK_SIZE + t] = dot;
+        }
+    }
+    for (int g = 0; g < G; g++) {
+        const float *sr = scores + g * QWN_PAGE_BLOCK_SIZE;
+        float *pr = probs + g * QWN_PAGE_BLOCK_SIZE;
+        float bmax = sr[0];
+        for (int t = 1; t < nt; t++) if (sr[t] > bmax) bmax = sr[t];
+        float mn = (m[g] > bmax) ? m[g] : bmax;
+        float alpha = (l[g] > 0.0f) ? expf(m[g] - mn) : 0.0f;
+        float bsum = 0.0f;
+        for (int t = 0; t < nt; t++) {
+            float e = expf(sr[t] - mn);
+            pr[t] = e;
+            bsum += e;
+        }
+        float *og = O + (size_t)g * HD;
+        if (l[g] > 0.0f && alpha != 1.0f) {
+#if defined(__AVX2__)
+            const __m256 va = _mm256_set1_ps(alpha);
+            int j = 0;
+            for (; j + 8 <= HD; j += 8)
+                _mm256_storeu_ps(og + j, _mm256_mul_ps(_mm256_loadu_ps(og + j), va));
+            for (; j < HD; j++) og[j] *= alpha;
+#else
+            for (int j = 0; j < HD; j++) og[j] *= alpha;
+#endif
+        }
+        l[g] = l[g] * alpha + bsum;
+        m[g] = mn;
+    }
+    for (int t = 0; t < nt; t++) {
+        const uint16_t *vc = v_blk + (size_t)t * HD;
+#if defined(__AVX2__) && defined(__F16C__)
+        int j = 0;
+        for (; j + 8 <= HD; j += 8) {
+            const __m256 vf = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *)(vc + j)));
+            for (int g = 0; g < G; g++) {
+                const __m256 pv = _mm256_set1_ps(probs[g * QWN_PAGE_BLOCK_SIZE + t]);
+                float *og = O + (size_t)g * HD + j;
+                _mm256_storeu_ps(og, _mm256_fmadd_ps(pv, vf, _mm256_loadu_ps(og)));
+            }
+        }
+        for (; j < HD; j++) {
+            const float vf = half_to_float(vc[j]);
+            for (int g = 0; g < G; g++)
+                O[(size_t)g * HD + j] += probs[g * QWN_PAGE_BLOCK_SIZE + t] * vf;
+        }
+#else
+        for (int j = 0; j < HD; j++) {
+            const float vf = half_to_float(vc[j]);
+            for (int g = 0; g < G; g++)
+                O[(size_t)g * HD + j] += probs[g * QWN_PAGE_BLOCK_SIZE + t] * vf;
+        }
+#endif
+    }
+}
+
+static void flash_gqa_range(const QwnKVBlockPool *pool, const QwnBlockTable *bt,
+                            int layer, int kv_head_idx, int G, int b_start, int b_end,
+                            const float *qs, float *m, float *l, float *O, int use_avx512) {
+    const int HD = pool->head_dim;
+    const int HK = pool->kv_heads;
+    const int num_tokens = bt->num_tokens;
+    const size_t block_stride = (size_t)pool->layers * HK * QWN_PAGE_BLOCK_SIZE * HD;
+    const size_t kv_off = (size_t)layer * HK * QWN_PAGE_BLOCK_SIZE * HD +
+                          (size_t)kv_head_idx * QWN_PAGE_BLOCK_SIZE * HD;
+    for (int g = 0; g < G; g++) { m[g] = -INFINITY; l[g] = 0.0f; }
+    memset(O, 0, (size_t)G * (size_t)HD * sizeof(float));
+
+    for (int b = b_start; b < b_end; b++) {
+        int phys = bt->block_ids[b];
+        int rem = num_tokens - b * QWN_PAGE_BLOCK_SIZE;
+        int nt = rem < QWN_PAGE_BLOCK_SIZE ? rem : QWN_PAGE_BLOCK_SIZE;
+        size_t base = (size_t)phys * block_stride + kv_off;
+        if (b + 1 < b_end) {
+#if defined(__AVX2__)
+            int nphys = bt->block_ids[b + 1];
+            size_t nbase = (size_t)nphys * block_stride + kv_off;
+            size_t nbytes = (size_t)QWN_PAGE_BLOCK_SIZE * HD * sizeof(uint16_t);
+            const char *kp = (const char *)(pool->key_data + nbase);
+            const char *vp = (const char *)(pool->val_data + nbase);
+            for (size_t o = 0; o < nbytes && o < 4096; o += 64) {
+                _mm_prefetch(kp + o, _MM_HINT_T0);
+                _mm_prefetch(vp + o, _MM_HINT_T0);
+            }
+#endif
+        }
+#if QWN_PKV_AVX512_COMPILED
+        if (use_avx512)
+            flash_gqa_block_avx512(pool->key_data + base, pool->val_data + base,
+                                   nt, HD, G, qs, m, l, O);
+        else
+#endif
+            flash_gqa_block_fallback(pool->key_data + base, pool->val_data + base,
+                                     nt, HD, G, qs, m, l, O);
+    }
+    (void)use_avx512;
+}
+
+static void flash_gqa_merge(int G, int HD, float *m, float *l, float *O,
+                            const float *m2, const float *l2, const float *O2) {
+    for (int g = 0; g < G; g++) {
+        if (l2[g] <= 0.0f) continue;
+        float *og = O + (size_t)g * HD;
+        const float *o2g = O2 + (size_t)g * HD;
+        if (l[g] <= 0.0f) {
+            m[g] = m2[g]; l[g] = l2[g];
+            memcpy(og, o2g, (size_t)HD * sizeof(float));
+            continue;
+        }
+        float mn = (m[g] > m2[g]) ? m[g] : m2[g];
+        float a = expf(m[g] - mn);
+        float b = expf(m2[g] - mn);
+        for (int j = 0; j < HD; j++) og[j] = og[j] * a + o2g[j] * b;
+        l[g] = l[g] * a + l2[g] * b;
+        m[g] = mn;
+    }
+}
+
+void qwn_paged_attention_flash_gqa(const QwnKVBlockPool *pool, const QwnBlockTable *bt,
+                                   int layer, int kv_head_idx, int group_size,
+                                   const float *q_group, float *out_ctx_group,
+                                   int use_avx512) {
+    if (!valid_block_table(pool, bt) || !q_group || !out_ctx_group ||
+        layer < 0 || layer >= pool->layers || kv_head_idx < 0 ||
+        kv_head_idx >= pool->kv_heads || group_size <= 0 ||
+        group_size > QWN_FLASH_MAX_G || pool->head_dim > QWN_FLASH_MAX_HD ||
+        bt->num_tokens <= 0)
+        return;
+    const int HD = pool->head_dim;
+    const float scale = 1.0f / sqrtf((float)HD);
+    float qs[QWN_FLASH_MAX_G * QWN_FLASH_MAX_HD];
+    for (int i = 0; i < group_size * HD; i++) qs[i] = q_group[i] * scale;
+
+    float m[QWN_FLASH_MAX_G], l[QWN_FLASH_MAX_G];
+    const int num_blocks = (bt->num_tokens + QWN_PAGE_BLOCK_SIZE - 1) / QWN_PAGE_BLOCK_SIZE;
+    flash_gqa_range(pool, bt, layer, kv_head_idx, group_size, 0, num_blocks,
+                    qs, m, l, out_ctx_group, use_avx512);
+    for (int g = 0; g < group_size; g++) {
+        float inv = (l[g] > 0.0f) ? (1.0f / l[g]) : 0.0f;
+        float *og = out_ctx_group + (size_t)g * HD;
+        for (int j = 0; j < HD; j++) og[j] *= inv;
+    }
+}
+
+static int flash_ensure_scratch(QwnKVBlockPool *pool, int total_tasks, int G, int n_heads, int HD) {
+    int need_tasks = total_tasks * G;
+    int need_heads = n_heads * HD;
+    if (need_tasks > pool->flash_scratch_tasks) {
+        size_t o_elems = (size_t)need_tasks * (size_t)HD;
+        float *pm = (float *)realloc(pool->flash_part_m, (size_t)need_tasks * sizeof(float));
+        if (!pm) return -1;
+        pool->flash_part_m = pm;
+        float *pl = (float *)realloc(pool->flash_part_l, (size_t)need_tasks * sizeof(float));
+        if (!pl) return -1;
+        pool->flash_part_l = pl;
+        float *po = (float *)realloc(pool->flash_part_o, o_elems * sizeof(float));
+        if (!po) return -1;
+        pool->flash_part_o = po;
+        pool->flash_scratch_tasks = need_tasks;
+    }
+    if (need_heads > pool->flash_scratch_heads) {
+        float *pq = (float *)realloc(pool->flash_qs, (size_t)need_heads * sizeof(float));
+        if (!pq) return -1;
+        pool->flash_qs = pq;
+        pool->flash_scratch_heads = need_heads;
+    }
+    return 0;
+}
+
+void qwn_paged_attention_flash_all(QwnKVBlockPool *pool, const QwnBlockTable *bt,
+                                   int layer, int n_heads, int n_kv_heads,
+                                   const float *q_all, float *out_ctx_all,
+                                   int use_avx512) {
+    if (!valid_block_table(pool, bt) || !q_all || !out_ctx_all ||
+        layer < 0 || layer >= pool->layers || n_kv_heads <= 0 ||
+        n_kv_heads != pool->kv_heads || n_heads <= 0 ||
+        (n_heads % n_kv_heads) != 0 || bt->num_tokens <= 0)
+        return;
+    const int G = n_heads / n_kv_heads;
+    const int HD = pool->head_dim;
+    if (G > QWN_FLASH_MAX_G || HD > QWN_FLASH_MAX_HD) {
+        for (int h = 0; h < n_heads; h++) {
+            int kh = (h * n_kv_heads) / n_heads;
+            float tmp_scores[1];
+            (void)tmp_scores;
+            float *sb = (float *)malloc((size_t)bt->num_tokens * sizeof(float));
+            if (sb) {
+                qwn_paged_attention_head(pool, bt, layer, h, kh,
+                                         q_all + (size_t)h * HD, sb,
+                                         out_ctx_all + (size_t)h * HD);
+                free(sb);
+            }
+        }
+        return;
+    }
+
+    const int num_blocks = (bt->num_tokens + QWN_PAGE_BLOCK_SIZE - 1) / QWN_PAGE_BLOCK_SIZE;
+    int ch_blocks = QWN_FLASH_CH_BLOCKS;
+    if (num_blocks >= 8) {
+        while (ch_blocks > 4 && (n_kv_heads <= 4 || (HD >= 128 && n_kv_heads < 16)) &&
+               n_kv_heads * ((num_blocks + ch_blocks - 1) / ch_blocks) < 16) {
+            ch_blocks >>= 1;
+        }
+        while (n_kv_heads * ((num_blocks + ch_blocks - 1) / ch_blocks) > 256 && ch_blocks < 128) {
+            ch_blocks <<= 1;
+        }
+    }
+    const int n_chunks = (num_blocks + ch_blocks - 1) / ch_blocks;
+    const float scale = 1.0f / sqrtf((float)HD);
+
+    if (n_chunks <= 1 || n_kv_heads * n_chunks > 256) {
+#if defined(_OPENMP)
+        #pragma omp parallel for schedule(static) if(n_kv_heads > 1 && bt->num_tokens >= 64)
+#endif
+        for (int kh = 0; kh < n_kv_heads; kh++) {
+            const int h0 = kh * G;
+            qwn_paged_attention_flash_gqa(pool, bt, layer, kh, G,
+                                          q_all + (size_t)h0 * HD,
+                                          out_ctx_all + (size_t)h0 * HD,
+                                          use_avx512);
+        }
+        return;
+    }
+
+    /* Long/narrow-HK context: fan out across (kv_head x ch_blocks chunks) using
+     * pool-resident scratch (zero hot-path heap allocs), then merge softmax stats. */
+    const int total_tasks = n_kv_heads * n_chunks;
+    if (flash_ensure_scratch(pool, total_tasks, G, n_heads, HD) != 0) {
+#if defined(_OPENMP)
+        #pragma omp parallel for schedule(static) if(n_kv_heads > 1)
+#endif
+        for (int kh = 0; kh < n_kv_heads; kh++) {
+            const int h0 = kh * G;
+            qwn_paged_attention_flash_gqa(pool, bt, layer, kh, G,
+                                          q_all + (size_t)h0 * HD,
+                                          out_ctx_all + (size_t)h0 * HD,
+                                          use_avx512);
+        }
+        return;
+    }
+    float *part_m = pool->flash_part_m;
+    float *part_l = pool->flash_part_l;
+    float *part_O = pool->flash_part_o;
+    float *qs_all = pool->flash_qs;
+    for (int i = 0; i < n_heads * HD; i++) qs_all[i] = q_all[i] * scale;
+
+#if defined(_OPENMP)
+    #pragma omp parallel for schedule(static)
+#endif
+    for (int task = 0; task < total_tasks; task++) {
+        int kh = task / n_chunks;
+        int ch = task % n_chunks;
+        int b0 = ch * ch_blocks;
+        int b1 = b0 + ch_blocks;
+        if (b1 > num_blocks) b1 = num_blocks;
+        flash_gqa_range(pool, bt, layer, kh, G, b0, b1,
+                        qs_all + (size_t)kh * G * HD,
+                        part_m + (size_t)task * G,
+                        part_l + (size_t)task * G,
+                        part_O + (size_t)task * G * HD,
+                        use_avx512);
+    }
+
+    for (int kh = 0; kh < n_kv_heads; kh++) {
+        const size_t base0 = (size_t)kh * n_chunks;
+        float m_acc[QWN_FLASH_MAX_G], l_acc[QWN_FLASH_MAX_G];
+        memcpy(m_acc, part_m + base0 * G, (size_t)G * sizeof(float));
+        memcpy(l_acc, part_l + base0 * G, (size_t)G * sizeof(float));
+        float *out_g = out_ctx_all + (size_t)kh * G * HD;
+        memcpy(out_g, part_O + base0 * G * HD, (size_t)G * HD * sizeof(float));
+        for (int ch = 1; ch < n_chunks; ch++) {
+            size_t t_idx = base0 + (size_t)ch;
+            flash_gqa_merge(G, HD, m_acc, l_acc, out_g,
+                            part_m + t_idx * G,
+                            part_l + t_idx * G,
+                            part_O + t_idx * G * HD);
+        }
+        for (int g = 0; g < G; g++) {
+            float inv = (l_acc[g] > 0.0f) ? (1.0f / l_acc[g]) : 0.0f;
+            float *og = out_g + (size_t)g * HD;
+            for (int j = 0; j < HD; j++) og[j] *= inv;
+        }
     }
 }
 
