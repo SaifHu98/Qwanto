@@ -987,6 +987,41 @@ class ThinkingLevelAndChatFormatTest(unittest.TestCase):
         self.assertIn("q8_0", cmd)
         self.assertNotIn("-ot", cmd)
 
+    def test_pinned_llama_cpp_download_digest_and_reload_cleanup(self):
+        import io
+        import zipfile
+        import openai_server
+
+        self.assertEqual(openai_server.PINNED_LLAMA_CPP_TAG, "b13032")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("dummy.txt", b"hello")
+        raw = buf.getvalue()
+
+        class FakeResp:
+            def read(self):
+                return raw
+
+        with tempfile.TemporaryDirectory() as td:
+            with patch("openai_server.urllib.request.urlopen", return_value=FakeResp()):
+                with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
+                    openai_server._download_verified_zip_asset(
+                        {"browser_download_url": "https://example.com/a.zip", "digest": "sha256:" + ("0" * 64)},
+                        Path(td),
+                    )
+                self.assertFalse((Path(td) / "dummy.txt").exists())
+
+        server = APIServer(("127.0.0.1", 0), None, "empty", max_tokens=16, max_queue=2)
+        try:
+            server.proxy_url = "http://127.0.0.1:9999/v1/"
+            server.ctx_size = 8192
+            server.reload_backend("", "none", runtime_config={"context_size": 2048})
+            self.assertIsNone(server.proxy_url)
+            self.assertEqual(server.ctx_size, 2048)
+        finally:
+            server.scheduler.close()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

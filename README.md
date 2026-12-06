@@ -56,7 +56,7 @@ For hybrid sparse architectures such as `qwen4exp` (40 blocks: 30 Gated-DeltaNet
 
 - **VRAM (`~10.2 GiB` active):** All **40/40** dense/GDN/QSA/mHC/router/head layers (`2.41 GB`) + **16/40** routed MoE expert layers + `q8_0` Flash-Attention KV cache (`~0.17 GB` @ 16K ctx)
 - **Host RAM / NVMe `mmap`:** Remaining **24/40** MoE expert layers (`--n-cpu-moe 24`) + **`14.08 GB`** PLE token lookup table streamed on demand (`--lazy-mode on`)
-- **Result on RTX 5070 Ti Laptop (12 GB) + Ryzen 9 9955HX:** Zero WDDM shared-memory spills, **`179.07 tok/s` `llama-bench` prefill / `46.41 tok/s` decode**, **`44.05 tok/s` warm `llama-server`**, **`30.62 tok/s` cold gateway JSON** & **`911.46 ms` Arabic SSE TTFT** (recorded in [FINAL_LIVE_VERIFICATION_GATE_REPORT.md](FINAL_LIVE_VERIFICATION_GATE_REPORT.md)).
+- **Result on RTX 5070 Ti Laptop (12 GB) + Ryzen 9 9955HX:** Zero WDDM shared-memory spills, **`179.07 tok/s` `llama-bench` prefill / `46.41 tok/s` decode**, **`44.05–47.19 tok/s` warm `llama-server`**, **`38.53 tok/s` warm gateway JSON / `45.41–46.90 tok/s` warm gateway SSE**, **`53.42 tok/s` aggregate across 4 concurrent slots (`0` KV leaks)**, and **`0 MiB` VRAM residual** after `.qwn <-> .gguf` switching & `/v1/qwanto/unload` (see [PRODUCTION_QUALIFICATION_REPORT.md](PRODUCTION_QUALIFICATION_REPORT.md)).
 
 </details>
 
@@ -258,8 +258,9 @@ All numbers below were observed directly on **Windows 11 · AMD Ryzen 9 9955HX (
 | Surface / Configuration | Model (`Quant`) | Prefill | Decode / E2E | Notes |
 | :--- | :--- | ---: | ---: | :--- |
 | **`llama-bench` (`b13032`, `ncmoe=24`, `t=16`)** | `Qwen4-35B-A3B` (`Q4_K_M`) | **179.07 tok/s** (`pp256`) | **46.41 tok/s** (`tg64`) | `16/40` MoE + `40/40` core layers VRAM; `24` MoE host |
-| **`llama-server` Direct (Warm Request)** | `Qwen4-35B-A3B` (`Q4_K_M`) | **73.17 tok/s** | **44.05 tok/s** | `--lazy-mode on --n-cpu-moe 24 -fa on -ctk q8_0 -ctv q8_0` |
-| **Qwanto Gateway (`openai_server.py`)** | `Qwen4-35B-A3B` (`Q4_K_M`) | `23.45s` load | **30.62 tok/s** JSON · **`911.46 ms` SSE TTFT** | Cold first turn (`408`, `Tokyo`); Arabic Python SSE `saw_done=true` |
+| **Direct `llama-server` (Warm)** | `Qwen4-35B-A3B` (`Q4_K_M`) | `52.2–71.4 tok/s` | **40.80 tok/s** JSON · **47.19 tok/s** SSE | `--lazy-mode on --n-cpu-moe 24 -fa on -ctk q8_0 -ctv q8_0` |
+| **Qwanto Gateway (Warm, `ctx=16K`)** | `Qwen4-35B-A3B` (`Q4_K_M`) | **741.85 tok/s** (`7.8K` prompt) | **38.53 tok/s** JSON · **46.90 tok/s** SSE | `+168 ms` JSON overhead (`~0%` SSE overhead); `4K/8K/16K` Passkey `PASS` |
+| **Qwanto Gateway (`--kv-slots 4`, 4 Clients)** | `Qwen4-35B-A3B` (`Q4_K_M`) | — | **53.42 tok/s** agg (`4.79 s`) | `10,486 MiB` VRAM, `0` errors, **`0` cross-slot leaks** |
 
 ### 2. Native `.qwn` Verified 10x Baseline (`2026-11-30`) & Post-Optimization Highlights (`2026-12-04/06`)
 
@@ -269,10 +270,10 @@ All numbers below were observed directly on **Windows 11 · AMD Ryzen 9 9955HX (
 
 | Model (`.qwn`) | Size (MiB) | `10x` CUDA Decode / Prefill | `10x` CPU AVX2 Decode / Prefill | `2026-12-04` AVX-512 / `ADAPT` Speculative CPU Peak | Notes |
 | :--- | ---: | ---: | ---: | ---: | :--- |
-| **SmolLM2-135M** (`Q8_0`) | 138.7 | **261.4** / 6097.1 tok/s | **152.0** / 1128.6 tok/s | Prefix resume `5.9–7x` prefill (`71.8 -> 10.4 ms`) | `0` CPU fallbacks |
+| **SmolLM2-135M** (`Q8_0`) | 138.7 | **261.4** / 6097.1 tok/s | **152.0** / 1128.6 tok/s | Prefix resume `5.9–7x` prefill (`71.8 -> 10.4 ms`) | CUDA Passkey `ctx512` & `ctx1536` `PASS` |
 | **Qwen2.5-0.5B** (`Q8_0`) | 507.1 | **237.6** / 2648.2 tok/s | **41.0** / 423.5 tok/s | Warm CPU **95.6–104.7** / spec **105.3 tok/s** | CUDA Passkey `ctx512` & `ctx1536` `PASS` |
 | **Granite-3.0-1B-A400M** (`MoE`) | 1356.7 | **15.3** / 111.4 tok/s | **67.9** / 316.0 tok/s | Warm CPU **97.5–108.0** / code spec **225.7 tok/s** (`6.86x`) | **Honest disclosure:** CPU beats unbatched MoE CUDA by `4.4x` |
-| **Qwen3.5-4B** (`GDN+GQA Q8_0`) | 4275.5 | **69.1** / 283.1 tok/s | **5.2** / 28.4 tok/s | Warm CPU **11.5–12.0** / code spec **34.88 tok/s** (`4.36x`) | Gateway `24` tok TTFT `107.61 ms` CUDA (`N=10`) |
+| **Qwen3.5-4B** (`GDN+GQA Q8_0`) | 4275.5 | **69.1** / 283.1 tok/s | **5.2** / 28.4 tok/s | Warm CPU **11.5–12.0** / code spec **34.88 tok/s** (`4.36x`) | CUDA Passkey `ctx512` & `ctx1536` `PASS`; PPL `25.99` |
 
 > [!NOTE]
 > **Pure-DRAM Probe & Blocked Asset:** Enlarging `qwnrun --probe` to `288 MiB Q4_0` / `272 MiB Q8_0` reports realistic pure-DRAM rates of **`59.35 GB/s` (`Q4_0`)** and **`61.84 GB/s` (`Q8_0`)** within the `89.6 GB/s` DDR5-5600 physical limit. `experiments/results/4B_hyper_vsq2.qwn` stays fail-closed **`BLOCKED`** (`rc=1`, manifest SHA-256 mismatch).
@@ -284,12 +285,13 @@ All numbers below were observed directly on **Windows 11 · AMD Ryzen 9 9955HX (
 | **Gate 1 — Serve Prefix Resume & Isolation** | **PASS:** `4/4` models exact parity (`thinking=none`), `thinking=medium` (`[True, True]` on `0.5B`/`4B`), `--speculative` on `q35_4b_hf` (`[True, True]`), `0` leaks | [`FINAL_LIVE_VERIFICATION_GATE_REPORT.md`](FINAL_LIVE_VERIFICATION_GATE_REPORT.md) |
 | **Gate 2 — Flash GQA Microbench** | **PASS:** `30/30` page boundaries (`<= 5.36e-07`), `20/20` geometries **`1.00x–24.73x`** AVX-512 speedup (`0` heap allocs/call) | [`c/qwn_paged_kv.c`](c/qwn_paged_kv.c) |
 | **Gate 5 — Multi-Session Stress (`1..16` conc)** | **PASS:** `0` HTTP errors, `0` cross-session leaks, CUDA multi-slot duplication guard active | [`FINAL_LIVE_VERIFICATION_GATE_REPORT.md`](FINAL_LIVE_VERIFICATION_GATE_REPORT.md) |
+| **Production Qualification (`.qwn <-> .gguf`)** | **PASS:** Warm Gateway vs Direct (`45.41–46.90 tok/s` SSE), `4K/8K/16K` Passkey `PASS`, `0 MiB` VRAM leak on switch/unload, pinned `b13032` | [`PRODUCTION_QUALIFICATION_REPORT.md`](PRODUCTION_QUALIFICATION_REPORT.md) |
 | **Dispatch Parity (`verify_dispatch.py`)** | **PASS:** Character-exact output across `scalar`, `avx2`, `vnni`, and `cuda` (`0` CPU fallbacks) | [`c/tools/verify_dispatch.py`](c/tools/verify_dispatch.py) |
 
 <details>
 <summary><b>Historical 2026-08-22 Benchmark Matrix Archive (Pre-Block Reference Disclosure)</b></summary>
 
-Archived entries in [benchmarks/benchmark_matrix.json](benchmarks/benchmark_matrix.json) measured earlier `2026-08-22` prototype runs (`4B_hyper_vsq2.qwn` at `8.154199 tok/s`) prior to the `2026-11-26` integrity closure that marked `experiments/results/4B_hyper_vsq2.qwn` **BLOCKED**. Those records remain strictly for schema regression tests ([`c/tests/test_benchmark_matrix.py`](c/tests/test_benchmark_matrix.py)) and must not be cited as current runtime performance.
+Archived entries in [benchmarks/benchmark_matrix.json](benchmarks/benchmark_matrix.json) measured earlier `2026-08-22` prototype runs (`Backend Actually Used`: `cpu-hypervsq2`, `4B_hyper_vsq2.qwn` at `8.154199 tok/s`) prior to the `2026-11-26` integrity closure that marked `experiments/results/4B_hyper_vsq2.qwn` **BLOCKED**. Those records remain strictly for schema regression tests ([`c/tests/test_benchmark_matrix.py`](c/tests/test_benchmark_matrix.py)) and must not be cited as current runtime performance.
 
 </details>
 

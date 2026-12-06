@@ -453,6 +453,42 @@ def _qwn_executable(engine):
     return PROJECT_ROOT / "c" / ("qwnrun" + suffix)
 
 
+PINNED_LLAMA_CPP_TAG = os.environ.get("QWANTO_LLAMA_CPP_TAG", "b13032")
+
+
+def _download_verified_zip_asset(asset: dict, target_dir: Path) -> list[Path]:
+    """Download a GitHub release zip asset, verify optional SHA-256 digest, and extract safely."""
+    zip_url = asset.get("browser_download_url")
+    if not zip_url or not str(zip_url).startswith("https://"):
+        raise RuntimeError(f"Invalid asset download URL: {zip_url!r}")
+    fname = os.path.basename(zip_url)
+    print(f"[external-runtime] Downloading {fname}...", file=sys.stderr)
+    zip_req = urllib.request.Request(zip_url, headers={"User-Agent": "qwanto/1.0"})
+    zip_resp = urllib.request.urlopen(zip_req, timeout=300)
+    raw = zip_resp.read()
+    digest = str(asset.get("digest") or "")
+    if digest.startswith("sha256:"):
+        expected = digest.split(":", 1)[1].strip().lower()
+        actual = hashlib.sha256(raw).hexdigest().lower()
+        if actual != expected:
+            raise RuntimeError(f"SHA-256 mismatch on {fname}: expected {expected}, got {actual}")
+        print(f"[external-runtime] Verified SHA-256 for {fname}: {actual[:16]}...", file=sys.stderr)
+
+    extracted: list[Path] = []
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        for name in zf.namelist():
+            stem = os.path.basename(name)
+            if not stem or stem in (".", "..") or "/" in stem or "\\" in stem:
+                continue
+            target = (target_dir / stem).resolve()
+            if target.parent != target_dir.resolve():
+                raise RuntimeError(f"Blocked unsafe zip member path: {name!r}")
+            with zf.open(name) as src, open(target, "wb") as dst:
+                dst.write(src.read())
+            extracted.append(target)
+    return extracted
+
+
 def _ensure_llama_server(allow_download: bool = False) -> str | None:
     """Locate an installed llama-server executable (preferring repo-local c/llama-server)."""
     import shutil
@@ -464,7 +500,7 @@ def _ensure_llama_server(allow_download: bool = False) -> str | None:
     exe = shutil.which("llama-server")
     if exe:
         return exe
-    
+
     # 3. If external downloads are disabled (default local-only profile), fail safely
     if not allow_download and not os.environ.get("QWANTO_ALLOW_EXTERNAL_RUNTIME") == "1":
         print(
@@ -488,26 +524,26 @@ def _ensure_llama_server(allow_download: bool = False) -> str | None:
     except Exception:
         pass
     print(f"[external-runtime] Detected GPU vendor: {gpu_vendor}", file=sys.stderr)
-    # 5. Download from GitHub only when explicitly authorized
-    print("[external-runtime] Opt-in download authorized: Downloading llama-server from GitHub...", file=sys.stderr)
+    # 5. Download pinned ggml-org/llama.cpp release only when explicitly authorized
+    tag = PINNED_LLAMA_CPP_TAG
+    print(f"[external-runtime] Opt-in download authorized: fetching pinned llama.cpp {tag}...", file=sys.stderr)
     try:
         req = urllib.request.Request(
-            "https://api.github.com/repos/ggerganov/llama.cpp/releases/latest",
+            f"https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/{tag}",
             headers={"Accept": "application/json", "User-Agent": "qwanto/1.0"}
         )
         resp = urllib.request.urlopen(req, timeout=15)
         release = json.loads(resp.read().decode("utf-8"))
-        tag = release.get("tag_name", "")
         assets = release.get("assets", [])
-        # Find best Windows build based on detected GPU
+
         def asset_score(name):
             n = name.lower()
             if not (n.startswith("llama-") and "win" in n and n.endswith(".zip")):
                 return -1
             score = 0
-            # Prefer CUDA for NVIDIA, Vulkan for AMD/Intel/others
             if gpu_vendor == "nvidia":
-                if "cuda" in n: score = 10
+                if "cuda-12.4" in n: score = 12
+                elif "cuda" in n: score = 10
                 elif "vulkan" in n: score = 5
             else:
                 if "vulkan" in n: score = 10
@@ -516,55 +552,28 @@ def _ensure_llama_server(allow_download: bool = False) -> str | None:
             if "opencl" in n: score = max(score, 1)
             if "arm64" in n: score = 0
             return score
-        zip_url = None
+
+        chosen = None
         best_score = -1
         for a in assets:
             s = asset_score(a.get("name", ""))
             if s > best_score:
                 best_score = s
-                zip_url = a.get("browser_download_url")
-        if not zip_url:
+                chosen = a
+        if not chosen:
             print(f"[external-runtime] Could not find Windows release asset in {tag}", file=sys.stderr)
             return None
-        fname = zip_url.split('/')[-1]
-        print(f"[external-runtime] Downloading {fname}...", file=sys.stderr)
-        zip_req = urllib.request.Request(zip_url, headers={"User-Agent": "qwanto/1.0"})
-        zip_resp = urllib.request.urlopen(zip_req, timeout=300)
-        total = int(zip_resp.headers.get('Content-Length', 0))
-        downloaded = 0
-        chunks = []
-        while True:
-            chunk = zip_resp.read(65536)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            downloaded += len(chunk)
-            if total:
-                pct = int(downloaded * 100 / total)
-                print(f"\r  Downloading {fname}... {pct}% ({downloaded/1024/1024:.0f}/{total/1024/1024:.0f} MB)", file=sys.stderr, end="")
-            else:
-                print(f"\r  Downloading {fname}... {downloaded/1024/1024:.0f} MB", file=sys.stderr, end="")
-        print(file=sys.stderr)
-        data = io.BytesIO(b"".join(chunks))
-        print(f"[external-runtime] Extracting bundle to {HERE}...", file=sys.stderr)
-        extracted = []
-        found = False
-        with zipfile.ZipFile(data) as zf:
-            for name in zf.namelist():
-                stem = os.path.basename(name)
-                if not stem:
-                    continue
-                target = HERE / stem
-                with zf.open(name) as src, open(target, "wb") as dst:
-                    dst.write(src.read())
-                extracted.append(target)
-                if stem == "llama-server.exe":
-                    found = True
-                print(f"  Extracted {stem}", file=sys.stderr)
-        if found:
-            print(f"[external-runtime] Downloaded llama-server.exe (+ dependencies) to {HERE}", file=sys.stderr)
+
+        extracted = _download_verified_zip_asset(chosen, HERE)
+        if "cuda-12.4" in chosen.get("name", "").lower():
+            for a in assets:
+                if a.get("name", "").lower().startswith("cudart-llama-bin-win-cuda-12.4") and a.get("name", "").lower().endswith(".zip"):
+                    extracted.extend(_download_verified_zip_asset(a, HERE))
+                    break
+
+        if local_exe.exists():
+            print(f"[external-runtime] Downloaded pinned llama-server {tag} to {HERE}", file=sys.stderr)
             return str(local_exe)
-        # Clean up partial extraction on failure
         for p in extracted:
             try:
                 p.unlink()
@@ -2644,12 +2653,17 @@ class APIServer(ThreadingHTTPServer):
                     self.runtime_proc.close()
                 elif hasattr(self.runtime_proc, "terminate"):
                     self.runtime_proc.terminate()
-                    self.runtime_proc.wait(timeout=5)
+                    try:
+                        self.runtime_proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        self.runtime_proc.kill()
+                        self.runtime_proc.wait(timeout=5)
             except Exception as e:
                 print(f"Error closing previous runtime: {e}", file=sys.stderr)
             self.runtime_proc = None
         self.engine = None
         self.active_backend = None
+        self.proxy_url = None
         
         # 2. Reset the scheduler
         self.scheduler.close()
@@ -2662,6 +2676,8 @@ class APIServer(ThreadingHTTPServer):
         self.chat_format = detect_chat_format(model_path) if backend_type == "qwn" else "glm"
         if ctx_size is not None:
             self.ctx_size = int(ctx_size)
+        elif runtime_config and runtime_config.get("context_size"):
+            self.ctx_size = int(runtime_config["context_size"])
         elif not hasattr(self, "ctx_size"):
             self.ctx_size = 16384
         if runtime_config is not None:
@@ -3706,9 +3722,15 @@ class APIHandler(BaseHTTPRequestHandler):
                     if not llama_exe:
                         raise APIError(400, "llama-server is not available for GGUF loading.", "model_path", "runtime_unavailable")
                     runtime_config = dict(body.get("runtime_config") or {})
-                    runtime_config.setdefault("context_size", ctx_size or 16384)
+                    target_ctx = int(ctx_size) if ctx_size is not None else int(runtime_config.get("context_size", 16384))
+                    if target_ctx <= 0:
+                        raise APIError(400, "ctx_size must be positive.", "ctx_size")
+                    runtime_config["context_size"] = target_ctx
                     runtime_config.setdefault("max_tokens", body.get("max_tokens", self.server.max_tokens))
-                    self.server.reload_backend(str(p), "llama-cpp", backend_url, ctx_size=runtime_config["context_size"], runtime_config=runtime_config)
+                    try:
+                        self.server.reload_backend(str(p), "llama-cpp", backend_url, ctx_size=target_ctx, runtime_config=runtime_config)
+                    except Exception as e:
+                        raise APIError(500, f"Failed to load GGUF model: {e}", "model_path")
                     self.send_json(200, {"status": "success", "model_id": self.server.model_id, "backend": self.server.backend}, request_id)
                     return
                 runtime_config = body.get("runtime_config", {})

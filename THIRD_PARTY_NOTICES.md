@@ -15,8 +15,19 @@ It builds upon and redistributes interfaces/data derived from the following upst
 
 ## Optional Platform Runtimes (Not Committed to Git)
 
-When built or packaged locally or via CI workflows:
+When built or packaged locally or via CI workflows (automatic downloads remain disabled by default unless explicitly enabled via `QWANTO_ALLOW_EXTERNAL_RUNTIME=1` / `--allow-external-runtime`):
 
+- **llama.cpp GGUF Tiered Backend (`ggml-org/llama.cpp`, `MIT License`):**
+  Pinned release tag **`b13032`** (`commit 845648f8a`, `1.1.1-dev`) for optional `.gguf` and `qwen4exp` tiered execution (`c/llama-server.exe`, `c/llama.dll`, `c/ggml.dll`, `c/ggml-cuda.dll`). Downloads verify GitHub release SHA-256 digests before extraction (`_download_verified_zip_asset`). Qualified Windows CUDA 12.4 binary SHA-256 checksums:
+  - `llama-server.exe`: `89CF6C57EC784E1B214DE8BA8C0AA680F6DD6956488E94A9871D39DAB1D887BF`
+  - `llama.dll`: `003D86C9D40D9FB344D46DE8265FD2AD64DBE2DD9E3661E1A0970E4C72675171`
+  - `ggml.dll`: `11E9C25DBB84B9630C3741956D23EBE25C9DBAF2D4D77BDC3BD247750283C644`
+  - `ggml-cuda.dll`: `C42ECA5AB11326F3DA925CD5E72BE68AFEBB9512D56B6EDE691878B724F45C1D`
+- **NVIDIA CUDA 12.4 Runtime Redistributables (`NVIDIA CUDA Toolkit EULA`):**
+  Bundled alongside the optional `llama.cpp` CUDA 12.4 archive (`cudart-llama-bin-win-cuda-12.4-x64.zip`, `cudart64_12.dll` / `cublas64_12.dll` / `cublasLt64_12.dll`):
+  - `cudart64_12.dll`: `D28E42265DA7462162A54DA6B7A99EA4FA2CAF8139D862BB500DB875D0B32DFC`
+  - `cublas64_12.dll`: `E40202FE4223C1CD2D2DCE7BEEC59E1ED61C7801BD827309183BE9B50E358F4C`
+  - `cublasLt64_12.dll`: `2A896460BEF60ED57EF32B0875812F355A6984E671D638BB632F5E8C1D7A831F`
 - **LLVM OpenMP Runtime (`libomp140.x86_64.dll` on Windows / `libomp` on macOS & Linux):**
   Linked dynamically from the host Visual Studio / LLVM / GCC toolchain for OpenMP thread-pool parallelism. Subject to LLVM Apache-2.0 with LLVM-exception (or MSVC Redistributable terms when staged from Visual Studio Build Tools on Windows).
 - **NVIDIA CUDA Toolkit (`libcudart`, `nvcc`):**
