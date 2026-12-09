@@ -115,6 +115,7 @@ def _qwn_quantization(info):
         3: "HyperVSQ-2",
         4: "TWLA 1.58-bit",
         5: "TurboQuant",
+        6: "Q8_0",
     }.get(dtype, "Unknown")
 
 
@@ -2630,9 +2631,10 @@ class APIServer(ThreadingHTTPServer):
                 "Qwanto Native supports only validated .qwn containers or local GGUF models."
             )
         if backend_type == "llama-cpp" and model_path and not backend_url:
-            candidate = Path(model_path).resolve()
-            if candidate.suffix.lower() != ".gguf" or not candidate.is_file():
-                raise ValueError("llama-cpp backend requires an existing .gguf model file.")
+            entry, _ = orchestrator.resolve_gguf_entry(str(model_path))
+            if not entry:
+                raise ValueError("llama-cpp backend requires an existing .gguf model file or split-shard directory.")
+            model_path = entry
         if backend_type == "qwn":
             candidate = Path(model_path).resolve()
             if candidate.suffix.lower() != ".qwn":
@@ -3285,12 +3287,14 @@ class APIHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/health":
+                is_loading = bool(getattr(self.server, "_loading", False))
+                is_running = bool(not is_loading and self.server.model_path and self.server.active_backend)
                 payload = {
-                    "status": "running" if self.server.model_path and self.server.active_backend else "model_required",
+                    "status": "loading" if is_loading else ("running" if is_running else "model_required"),
                     "gateway": "qwanto",
                     "api_version": GATEWAY_API_VERSION,
                     "gateway_version": GATEWAY_VERSION,
-                    "model_state": "running" if self.server.model_path else "model_required",
+                    "model_state": "loading" if is_loading else ("running" if self.server.model_path else "model_required"),
                     "desktop_sidecar": os.environ.get("QWANTO_DESKTOP_SIDECAR") == "1",
                     "endpoints": {
                         "health": "/health",
@@ -3305,7 +3309,7 @@ class APIHandler(BaseHTTPRequestHandler):
                 if tiers: payload["tiers"] = tiers
                 hwinfo = getattr(self.server.engine, "hwinfo", None) if self.server.engine else None
                 if hwinfo: payload["hwinfo"] = hwinfo
-                self.send_json(200, payload, request_id)
+                self.send_json(503 if is_loading else 200, payload, request_id)
                 return
             if path == "/experts":
                 eng = self.server.engine
@@ -3710,13 +3714,32 @@ class APIHandler(BaseHTTPRequestHandler):
                     raise APIError(403, "Model path is outside allowed directories.", "model_path")
                 if not p.exists():
                     raise APIError(404, f"Path does not exist: {model_path}", "model_path")
-                if not p.is_file() or p.suffix.lower() not in (".qwn", ".gguf"):
-                    raise APIError(
-                        400,
-                        "Source artifacts are conversion inputs only. Convert and validate a .qwn container before activation.",
-                        "model_path",
-                        "qwn_required",
-                    )
+                gguf_entry, _ = orchestrator.resolve_gguf_entry(str(p))
+                if gguf_entry:
+                    p = Path(gguf_entry).resolve()
+                elif not p.is_file() or p.suffix.lower() not in (".qwn", ".gguf"):
+                    if body.get("auto_convert") is True:
+                        quant = str(body.get("quant", "q8_0"))
+                        if quant not in ("q8_0", "q4_0", "hyper_vsq2", "hyper_vsq", "vsq_ultra", "vsq", "none"):
+                            raise APIError(400, f"Unsupported quant: {quant}", "quant")
+                        packed_dir = MODEL_ROOT / "packed"
+                        packed_dir.mkdir(parents=True, exist_ok=True)
+                        base = p.name if p.is_dir() else p.stem
+                        dst_qwn = packed_dir / f"{base}_{quant}.qwn"
+                        try:
+                            convert_to_qwn(str(p), str(dst_qwn), quant=quant)
+                            digest = sha256_file(dst_qwn)
+                            register_verified_qwn(dst_qwn, expected_sha256=digest)
+                        except Exception as exc:
+                            raise APIError(400, f"Auto-conversion to .qwn failed: {exc}", "model_path", "conversion_failed")
+                        p = dst_qwn.resolve()
+                    else:
+                        raise APIError(
+                            400,
+                            "Source artifacts are conversion inputs only. Convert and validate a .qwn container before activation (or set auto_convert=true).",
+                            "model_path",
+                            "qwn_required",
+                        )
                 if p.suffix.lower() == ".gguf":
                     llama_exe = _ensure_llama_server(allow_download=os.environ.get("QWANTO_ALLOW_EXTERNAL_RUNTIME") == "1")
                     if not llama_exe:
@@ -4947,15 +4970,14 @@ def serve(model, host="127.0.0.1", port=8000, model_id=None, api_key=None,
     if host not in ("127.0.0.1", "localhost", "::1") and not api_key:
         print("WARNING: API is listening beyond localhost without QWANTO_API_KEY", file=sys.stderr)
 
-    # Restore last session settings (overrides QWANTO_MODEL env var if saved path exists)
+    # Restore last session settings only when caller did not specify --model
     settings = APIServer._load_settings()
     saved_path = settings.get("model_path", "")
     saved_ctx_size = settings.get("ctx_size", 16384)
-    if saved_path and os.path.exists(saved_path):
+    if not model and saved_path and os.path.exists(saved_path):
         model = saved_path
         model_exists = True
         print(f"Restored model from last session: {model} (ctx_size={saved_ctx_size})", file=sys.stderr)
-        # Model path changed from original arg, force re-detection
         backend = "auto"
     else:
         model_exists = False
@@ -4971,14 +4993,20 @@ def serve(model, host="127.0.0.1", port=8000, model_id=None, api_key=None,
         raise ValueError("Qwanto Native gateway accepts only backend=auto, qwn, llama-cpp, or none.")
 
     if backend == "auto":
+        gguf_entry, _ = orchestrator.resolve_gguf_entry(model) if (model and model_exists) else (None, [])
         if model and model_exists and model.lower().endswith(".qwn"):
             detected = "qwn"
-        elif model and model_exists and model.lower().endswith(".gguf") and _ensure_llama_server(allow_download=False):
+        elif gguf_entry and _ensure_llama_server(allow_download=False):
+            model = gguf_entry
             detected = "llama-cpp"
         else:
             detected = "none"
     else:
         detected = "llama-cpp" if backend == "llama.cpp" else backend
+        if detected == "llama-cpp" and model and model_exists:
+            gguf_entry, _ = orchestrator.resolve_gguf_entry(model)
+            if gguf_entry:
+                model = gguf_entry
 
     if detected == "qwn" and not model_exists:
         print(f"Warning: Model path '{model}' not found. Starting in standby mode with no active model.", file=sys.stderr)
@@ -5040,6 +5068,9 @@ def serve(model, host="127.0.0.1", port=8000, model_id=None, api_key=None,
     
     runtime = None
     previous_sigterm = signal.getsignal(signal.SIGTERM)
+    server._loading = (detected != "none")
+    http_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    http_thread.start()
     try:
         if detected == "none":
             server.active_backend = NoneBackend("none", server)
@@ -5065,13 +5096,20 @@ def serve(model, host="127.0.0.1", port=8000, model_id=None, api_key=None,
             runtime, proxy_url = _spawn_llama_server(llama_exe, model, server.ctx_size, threads, server=server)
             server.proxy_url = proxy_url
             server.active_backend = backends.LlamaCppBackend("llama-cpp", proxy_url)
-                    
+
+        server._loading = False
         server.runtime_proc = runtime
         server._save_settings()
         print(f"OpenAI-compatible API listening on http://{host}:{server.port}/v1", file=sys.stderr)
         signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
-        server.serve_forever()
+        while http_thread.is_alive():
+            http_thread.join(timeout=0.5)
     finally:
+        server._loading = False
+        try:
+            server.shutdown()
+        except Exception:
+            pass
         signal.signal(signal.SIGTERM, previous_sigterm)
         server.scheduler.close()
         server.server_close()

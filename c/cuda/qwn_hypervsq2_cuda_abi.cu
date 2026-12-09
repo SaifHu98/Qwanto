@@ -42,6 +42,11 @@ struct ResidentKvCache {
 
 struct ResidentLayerGpu {
     std::uint32_t is_ssm = 0;
+    std::uint32_t is_moe = 0;
+    std::uint32_t moe_expert_count = 0;
+    std::uint32_t moe_topk = 0;
+    std::uint32_t moe_norm_topk = 0;
+    std::uint32_t moe_intermediate = 0;
     std::uint32_t q_out = 0;
     std::uint32_t q_proj_out = 0;
     std::uint32_t q_gate_out = 0;
@@ -67,6 +72,16 @@ struct ResidentLayerGpu {
     ResidentTensor gate_proj{};
     ResidentTensor up_proj{};
     ResidentTensor down_proj{};
+
+    ResidentTensor moe_router{};
+    void *moe_gate_slab = nullptr;
+    void *moe_up_slab = nullptr;
+    void *moe_down_slab = nullptr;
+    std::uint32_t moe_dtype = 0;
+    std::uint64_t moe_gu_row_bytes = 0;
+    std::uint64_t moe_gu_expert_bytes = 0;
+    std::uint64_t moe_down_row_bytes = 0;
+    std::uint64_t moe_down_expert_bytes = 0;
 
     std::uint16_t *kv_k_cache = nullptr;
     std::uint16_t *kv_v_cache = nullptr;
@@ -102,6 +117,10 @@ struct ResidentModelGpu {
     std::uint32_t ssm_state = 0;
     std::uint32_t ssm_groups = 0;
     std::uint32_t ssm_conv_kernel = 0;
+    std::uint32_t has_moe = 0;
+    std::uint32_t max_moe_experts = 0;
+    std::uint32_t max_moe_topk = 0;
+    std::uint32_t max_moe_inter = 0;
     float rms_eps = 1e-6f;
     float rope_theta = 10000.0f;
     std::uint32_t lm_head_tied = 0;
@@ -120,6 +139,7 @@ struct ResidentModelGpu {
     /* Persistent device workspace for zero-round-trip inference */
     std::uint32_t padded_k = 0;
     int32_t *d_tokens = nullptr;
+    std::uint32_t *d_pos = nullptr;
     float *d_x = nullptr;
     float *d_xb = nullptr;
     float *d_hidden = nullptr;
@@ -131,16 +151,35 @@ struct ResidentModelGpu {
     float *d_ctx = nullptr;
     std::int8_t *d_q8 = nullptr;
     float *d_q8_scale = nullptr;
+    float *d_q8_blk_scales = nullptr;
+    float *d_moe_logits = nullptr;
+    std::int32_t *d_moe_ids = nullptr;
+    float *d_moe_weights = nullptr;
+    float *d_moe_hidden = nullptr;
+    std::int8_t *d_moe_q8 = nullptr;
+    float *d_moe_q8_blk_scales = nullptr;
     float *d_logits = nullptr;
     float *d_stage_val = nullptr;
     int32_t *d_stage_idx = nullptr;
     int32_t *d_token_out = nullptr;
     float *d_conf_out = nullptr;
 
-    /* Pinned tiny scalar readback buffers */
+    /* Pinned tiny scalar readback / upload buffers */
     int32_t *h_tokens_pin = nullptr;
+    std::uint32_t *h_pos_pin = nullptr;
     int32_t *h_token_out_pin = nullptr;
     float *h_conf_out_pin = nullptr;
+
+    /* CUDA Graph decode capture state */
+    bool use_dp4a_q8 = true;
+    bool use_cuda_graph = true;
+    cudaGraphExec_t graph_greedy = nullptr;
+    std::uint32_t graph_greedy_layers = 0;
+    cudaGraphExec_t graph_logits = nullptr;
+    std::uint32_t graph_logits_layers = 0;
+    std::uint64_t per_token_matmuls = 0;
+    std::uint64_t per_token_launches = 0;
+    std::uint64_t per_token_kv_kernels = 0;
 };
 
 struct RuntimeContext {
@@ -290,6 +329,15 @@ __device__ __forceinline__ int load_int8x4(const std::int8_t *ptr) {
                             (static_cast<std::uint32_t>(static_cast<std::uint8_t>(ptr[1])) << 8) |
                             (static_cast<std::uint32_t>(static_cast<std::uint8_t>(ptr[2])) << 16) |
                             (static_cast<std::uint32_t>(static_cast<std::uint8_t>(ptr[3])) << 24));
+}
+
+__device__ __forceinline__ int load_i32_2aligned(const std::uint8_t *ptr) {
+    if ((reinterpret_cast<std::uintptr_t>(ptr) & 3u) == 0u)
+        return __ldg(reinterpret_cast<const int *>(ptr));
+    const std::uint16_t *p16 = reinterpret_cast<const std::uint16_t *>(ptr);
+    const std::uint32_t lo = __ldg(p16);
+    const std::uint32_t hi = __ldg(p16 + 1);
+    return static_cast<int>(lo | (hi << 16));
 }
 
 /* ---------- Legacy Q8 KV kernels (ABI v1) ---------- */

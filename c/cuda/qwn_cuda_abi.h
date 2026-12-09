@@ -62,7 +62,9 @@ enum {
     QWN_CUDA_CAP_Q8_0_GEMV = 1ull << 6,
     QWN_CUDA_CAP_Q4_0_GEMV = 1ull << 7,
     QWN_CUDA_CAP_F32_GEMV = 1ull << 8,
-    QWN_CUDA_CAP_RESIDENT_FORWARD = 1ull << 9
+    QWN_CUDA_CAP_RESIDENT_FORWARD = 1ull << 9,
+    QWN_CUDA_CAP_CUDA_GRAPH = 1ull << 10,
+    QWN_CUDA_CAP_RESIDENT_MOE = 1ull << 11
 };
 
 typedef enum {
@@ -343,6 +345,17 @@ typedef struct {
     QwnCudaTensorUpload ssm_alpha;
     QwnCudaTensorUpload ssm_beta;
     QwnCudaTensorUpload ssm_out;
+    /* Optional additive GPU-resident MoE fields (checked via struct_size). */
+    uint32_t is_moe;
+    uint32_t moe_expert_count;
+    uint32_t moe_topk;
+    uint32_t moe_norm_topk;
+    uint32_t moe_intermediate;
+    uint32_t moe_reserved;
+    QwnCudaTensorUpload moe_router;
+    const QwnCudaTensorUpload *moe_gate_projs;
+    const QwnCudaTensorUpload *moe_up_projs;
+    const QwnCudaTensorUpload *moe_down_projs;
 } QwnCudaResidentLayerDesc;
 
 typedef struct {

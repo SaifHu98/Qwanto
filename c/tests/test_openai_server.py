@@ -1022,6 +1022,31 @@ class ThinkingLevelAndChatFormatTest(unittest.TestCase):
             server.scheduler.close()
             server.server_close()
 
+    def test_universal_format_routing_and_split_gguf_detection(self):
+        import importlib.machinery
+        import importlib.util
+        import openai_server
+
+        coli_path = Path(openai_server.HERE) / "coli"
+        loader = importlib.machinery.SourceFileLoader("coli_mod", str(coli_path))
+        spec = importlib.util.spec_from_loader("coli_mod", loader)
+        coli_mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(coli_mod)
+
+        with tempfile.TemporaryDirectory() as td:
+            tdir = Path(td)
+            shard1 = tdir / "demo-00001-of-00002.gguf"
+            shard2 = tdir / "demo-00002-of-00002.gguf"
+            shard1.write_bytes(b"GGUF")
+            shard2.write_bytes(b"GGUF")
+            hf_dir = tdir / "hf_model"
+            hf_dir.mkdir()
+            (hf_dir / "config.json").write_text("{}", encoding="utf-8")
+            (hf_dir / "model.safetensors").write_bytes(b"{}")
+
+            self.assertEqual(coli_mod.detect_backend(str(tdir), "llama-cpp"), "llama-cpp")
+            self.assertEqual(coli_mod.detect_backend(str(hf_dir), "auto"), "source")
+
 
 if __name__ == "__main__":
     unittest.main()

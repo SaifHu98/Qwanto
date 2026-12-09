@@ -43,6 +43,7 @@ if sys.platform == "win32":
         except (AttributeError, OSError): pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
 
 # Run-in-place (source checkout, "cd c && ./coli ..."): the engine, the
 # support modules (resource_plan.py, doctor.py, openai_server.py) and
@@ -416,13 +417,74 @@ def detect_backend(model_path, backend_option="auto"):
         low = model_path.lower()
         if low.endswith(".qwn") and backend_option in ("auto", "native", "qwn"):
             return "qwn"
-        if low.endswith(".gguf") and backend_option in ("auto", "llama-cpp"):
-            local_srv = os.path.join(HERE, "llama-server" + _EXE)
-            if os.path.isfile(local_srv) or shutil.which("llama-server"):
-                return "llama-cpp"
-            if backend_option == "llama-cpp":
+    if model_path and os.path.exists(model_path) and backend_option in ("auto", "llama-cpp"):
+        try:
+            sys.path.insert(0, HERE)
+            from orchestrator import resolve_gguf_entry
+            entry, _ = resolve_gguf_entry(model_path)
+            if entry:
+                local_srv = os.path.join(HERE, "llama-server" + _EXE)
+                if os.path.isfile(local_srv) or shutil.which("llama-server") or backend_option == "llama-cpp":
+                    return "llama-cpp"
+        except Exception:
+            if os.path.isfile(model_path) and model_path.lower().endswith(".gguf"):
                 return "llama-cpp"
     return "source" if model_path else "none"
+
+
+def _maybe_prepare_model(a, backend):
+    """Resolve split-GGUF directories or optionally auto-pack source models to .qwn."""
+    if backend == "llama-cpp" and a.model and os.path.isdir(a.model):
+        sys.path.insert(0, HERE)
+        from orchestrator import resolve_gguf_entry
+        entry, shards = resolve_gguf_entry(a.model)
+        if entry:
+            if len(shards) > 1:
+                print(f"  {C.teal}◆ resolved {len(shards)}-shard GGUF entry:{C.r} {entry}")
+            a.model = entry
+        return backend
+    if backend == "source" and getattr(a, "auto_pack", False):
+        if a.backend == "llama-cpp":
+            sys.exit("Cannot use --auto-pack with --backend llama-cpp on a non-GGUF source.")
+        src = os.path.abspath(a.model.rstrip("/\\"))
+        quant = getattr(a, "auto_quant", "q8_0")
+        base = os.path.basename(src)
+        for ext in (".safetensors", ".pt", ".pth", ".bin"):
+            if base.lower().endswith(ext):
+                base = base[:-len(ext)]
+        cache_dir = os.path.join(os.path.expanduser("~"), ".local", "share", "qwanto", "models", "packed")
+        if sys.platform == "win32":
+            cache_dir = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~\\AppData\\Local")), "Qwanto", "models", "packed")
+        os.makedirs(cache_dir, exist_ok=True)
+        out_qwn = os.path.join(cache_dir, f"{base}_{quant}.qwn")
+        reuse = False
+        if os.path.isfile(out_qwn):
+            try:
+                sys.path.insert(0, ROOT)
+                from model_acquisition import verify_qwn_integrity
+                verify_qwn_integrity(out_qwn, record_on_first_pass=False)
+                reuse = True
+            except Exception:
+                reuse = False
+        if not reuse:
+            print(f"  {C.teal}◆ auto-packing{C.r} {src} -> {out_qwn} ({quant})...")
+            tool = os.path.join(TOOLS, "qwn_convert.py")
+            rc = subprocess.call([sys.executable, tool, "convert", src, out_qwn, "--quant", quant])
+            if rc != 0 or not os.path.isfile(out_qwn):
+                sys.exit(f"{C.yel}auto-pack failed (exit={rc}){C.r}")
+            sys.path.insert(0, ROOT)
+            from pathlib import Path
+            from model_acquisition import sha256_file, register_verified_qwn
+            digest = sha256_file(Path(out_qwn))
+            manifest_path = Path(out_qwn).with_name(os.path.basename(out_qwn) + ".manifest.json")
+            manifest_path.write_text(json.dumps({
+                "schema": 1, "source": src, "output": out_qwn,
+                "quant": quant, "size_bytes": os.path.getsize(out_qwn), "output_sha256": digest,
+            }, indent=2) + "\n", encoding="utf-8")
+            register_verified_qwn(out_qwn, expected_sha256=digest)
+        a.model = out_qwn
+        return "qwn"
+    return backend
 
 # ---------- comandi ----------
 def cmd_build(a):
@@ -707,7 +769,7 @@ def cmd_chat_generic(a, backend):
 def cmd_run(a):
     if a.model and not os.path.exists(a.model):
         sys.exit(f"{C.yel}model not found:{C.r} {a.model}\n  set QWANTO_MODEL or use --model")
-    backend = detect_backend(a.model, a.backend)
+    backend = _maybe_prepare_model(a, detect_backend(a.model, a.backend))
     if backend == "qwn":
         prompt=" ".join(a.prompt) if a.prompt else sys.exit('usage: qwanto run "your prompt"')
         qwn=_here_qwn if os.path.exists(_here_qwn) else os.path.join(_LIBEXEC,"qwnrun"+_EXE)
@@ -736,12 +798,12 @@ def cmd_run(a):
             except Exception: pass
         return
     if backend != "qwn":
-        sys.exit("Only validated .qwn containers or supported .gguf models can be executed.")
+        sys.exit("Only validated .qwn containers or supported .gguf models can be executed (or pass --auto-pack on a HuggingFace/safetensors directory).")
 
 def cmd_chat(a):
     if a.model and not os.path.exists(a.model):
         sys.exit(f"{C.yel}model not found:{C.r} {a.model}\n  set QWANTO_MODEL or use --model")
-    backend = detect_backend(a.model, a.backend)
+    backend = _maybe_prepare_model(a, detect_backend(a.model, a.backend))
     if backend == "llama-cpp":
         cmd_chat_generic(a, "llama-cpp")
         return
@@ -891,9 +953,9 @@ def cmd_chat(a):
     print(f"  {C.teal}goodbye{C.r} {C.dim}— the hummingbird returns to its nest{C.r} 🐦\n")
 
 def cmd_serve(a):
-    backend = detect_backend(a.model, a.backend)
+    backend = _maybe_prepare_model(a, detect_backend(a.model, a.backend))
     if backend == "source":
-        sys.exit("Only validated .qwn containers or supported .gguf models can be served.")
+        sys.exit("Only validated .qwn containers or supported .gguf models can be served (or pass --auto-pack on a HuggingFace/safetensors directory).")
     if backend == "unsupported":
         sys.exit("Unsupported backend option; use auto, qwn, native, or llama-cpp.")
     from openai_server import serve
@@ -904,9 +966,9 @@ def cmd_serve(a):
 
 def cmd_web(a):
     """serve + open the dashboard in the browser once the API answers."""
-    backend = detect_backend(a.model, a.backend)
+    backend = _maybe_prepare_model(a, detect_backend(a.model, a.backend))
     if backend == "source":
-        sys.exit("Only validated .qwn containers or supported .gguf models can be served.")
+        sys.exit("Only validated .qwn containers or supported .gguf models can be served (or pass --auto-pack on a HuggingFace/safetensors directory).")
     if backend == "unsupported":
         sys.exit("Unsupported backend option; use auto, qwn, native, or llama-cpp.")
     dist = os.path.join(os.path.dirname(os.path.abspath(HERE)), "web", "dist")
@@ -1038,6 +1100,8 @@ def main():
     common.add_argument("--cap", type=int, default=8); common.add_argument("--ngen", type=int, default=1024)  # rete di sicurezza: la fine vera la decidono gli stop token
     common.add_argument("--topp", type=float, default=0); common.add_argument("--topk", type=int, default=0)
     common.add_argument("--temp", type=float, default=None)  # temperatura token (0=greedy, default 1.0+nucleus .95)
+    common.add_argument("--auto-pack", action="store_true", help="auto-convert HuggingFace/safetensors/.pt source to verified .qwn before running")
+    common.add_argument("--auto-quant", choices=("q8_0","q4_0","hyper_vsq2","hyper_vsq","vsq_ultra","vsq","none"), default="q8_0")
     ap=argparse.ArgumentParser(prog="qwanto", parents=[common], description="qwanto — run GLM-5.2 locally & Qwanto Native .qwn models (CUDA / CPU)")
     sub=ap.add_subparsers(dest="cmd")
     sub.add_parser("build", parents=[common]); sub.add_parser("info", parents=[common])

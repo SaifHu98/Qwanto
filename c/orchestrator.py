@@ -19,9 +19,55 @@ this module is the control plane that decides *where* every byte lives.
 from __future__ import annotations
 
 import os
+import re
 import struct
 import subprocess
 import sys
+
+_SHARD_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+
+
+def resolve_gguf_entry(path) -> tuple[str | None, list[str]]:
+    """Resolve a single .gguf, split-shard .gguf family, or directory of shards.
+
+    Returns ``(entry_shard_path, all_shard_paths)`` or ``(None, [])`` when no
+    valid GGUF payload is found. Passing ``entry_shard_path`` to ``llama-server``
+    lets llama.cpp automatically mmap sibling ``-NNNNN-of-MMMMM.gguf`` shards.
+    """
+    if not path:
+        return None, []
+    p = str(path)
+    if os.path.isfile(p):
+        if not p.lower().endswith(".gguf"):
+            return None, []
+        parent = os.path.dirname(os.path.abspath(p))
+        base = os.path.basename(p)
+        m = _SHARD_RE.match(base)
+        if m:
+            prefix, total = m.group(1), m.group(3)
+            pat = re.compile(rf"^{re.escape(prefix)}-(\d{{5}})-of-{re.escape(total)}\.gguf$", re.IGNORECASE)
+            shards = sorted(
+                (os.path.join(parent, f) for f in os.listdir(parent) if pat.match(f)),
+                key=lambda s: pat.match(os.path.basename(s)).group(1),
+            )
+            if shards:
+                return shards[0], shards
+        return os.path.abspath(p), [os.path.abspath(p)]
+    if os.path.isdir(p):
+        ggufs = sorted(
+            os.path.join(p, f)
+            for f in os.listdir(p)
+            if f.lower().endswith(".gguf") and os.path.isfile(os.path.join(p, f))
+        )
+        primary = [g for g in ggufs if "mmproj" not in os.path.basename(g).lower()]
+        cands = primary or ggufs
+        if not cands:
+            return None, []
+        for c in cands:
+            if _SHARD_RE.match(os.path.basename(c)):
+                return resolve_gguf_entry(c)
+        return os.path.abspath(cands[0]), [os.path.abspath(cands[0])]
+    return None, []
 
 # ---------------------------------------------------------------- GGUF parsing
 
@@ -105,17 +151,23 @@ def _scan_gguf_tensors(f, n_tensors: int) -> dict:
 
 
 def parse_gguf_meta(path: str) -> dict:
-    """Read architecture metadata (and tensor tier breakdown) from a GGUF header."""
-    file_bytes = os.path.getsize(path)
+    """Read architecture metadata (and tensor tier breakdown) from a GGUF header or split shard dir."""
+    entry, shards = resolve_gguf_entry(path)
+    if not entry:
+        if os.path.isfile(path):
+            entry, shards = path, [path]
+        else:
+            raise ValueError(f"not a GGUF file or directory: {path}")
+    file_bytes = sum(os.path.getsize(s) for s in shards)
     wanted_suffixes = ("block_count", "embedding_length",
                        "attention.head_count", "attention.head_count_kv",
                        "attention.key_length", "attention.value_length",
                        "context_length", "expert_count", "expert_used_count",
                        "full_attention_interval",
                        "embedding_length_per_layer_input")
-    out = {"arch": "", "file_bytes": file_bytes}
+    out = {"arch": "", "file_bytes": file_bytes, "shard_count": len(shards), "entry_path": entry}
     found = {}
-    with open(path, "rb") as f:
+    with open(entry, "rb") as f:
         if f.read(4) != _GGUF_MAGIC:
             raise ValueError("not a GGUF file")
         (version,) = struct.unpack("<I", f.read(4))
@@ -151,6 +203,34 @@ def parse_gguf_meta(path: str) -> dict:
                 _skip_value(f, vtype)
         if n_tensors > 0:
             out.update(_scan_gguf_tensors(f, n_tensors))
+    if len(shards) > 1:
+        ple = int(out.get("ple_table_bytes") or 0)
+        moe = int(out.get("routed_moe_bytes") or 0)
+        core = int(out.get("active_core_bytes") or 0)
+        for sp in shards[1:]:
+            try:
+                with open(sp, "rb") as sf:
+                    if sf.read(4) != _GGUF_MAGIC:
+                        continue
+                    (sv,) = struct.unpack("<I", sf.read(4))
+                    if sv < 2:
+                        continue
+                    (snt,) = struct.unpack("<Q", sf.read(8))
+                    (snkv,) = struct.unpack("<Q", sf.read(8))
+                    for _ in range(snkv):
+                        _read_str(sf)
+                        (vt,) = struct.unpack("<I", sf.read(4))
+                        _skip_value(sf, vt)
+                    if snt > 0:
+                        t = _scan_gguf_tensors(sf, snt)
+                        ple += int(t.get("ple_table_bytes") or 0)
+                        moe += int(t.get("routed_moe_bytes") or 0)
+                        core += int(t.get("active_core_bytes") or 0)
+            except Exception:
+                continue
+        out["ple_table_bytes"] = ple
+        out["routed_moe_bytes"] = moe
+        out["active_core_bytes"] = core
     out["n_layers"] = int(found.get("block_count", 0)) or None
     out["n_embd"] = int(found.get("embedding_length", 0)) or None
     out["n_head"] = int(found.get("head_count", 0)) or None

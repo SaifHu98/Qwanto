@@ -196,6 +196,23 @@ class Planner(unittest.TestCase):
         self.assertEqual(p["batch"], 2048)
         self.assertIn("ncmoe=", orchestrator.describe(p))
 
+    def test_split_gguf_shard_directory_resolution_and_total_bytes(self):
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            s1 = write_gguf(os.path.join(tmp.name, "big-00001-of-00002.gguf"), pad_bytes=64)
+            s2 = write_gguf(os.path.join(tmp.name, "big-00002-of-00002.gguf"), pad_bytes=128)
+            entry_dir, shards_dir = orchestrator.resolve_gguf_entry(tmp.name)
+            entry_s2, shards_s2 = orchestrator.resolve_gguf_entry(s2)
+            self.assertEqual(os.path.abspath(s1), entry_dir)
+            self.assertEqual(os.path.abspath(s1), entry_s2)
+            self.assertEqual(len(shards_dir), 2)
+            self.assertEqual(len(shards_s2), 2)
+            meta = parse_gguf_meta(tmp.name)
+            self.assertEqual(meta["shard_count"], 2)
+            self.assertEqual(meta["file_bytes"], os.path.getsize(s1) + os.path.getsize(s2))
+        finally:
+            tmp.cleanup()
+
 
 if __name__ == "__main__":
     unittest.main()

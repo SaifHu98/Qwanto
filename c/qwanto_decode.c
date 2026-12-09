@@ -603,7 +603,7 @@ static int qwn_cuda_fill_upload(const QwnModel *m, const QwnTensorDesc *t,
 static void init_cuda_resident(QwnDecoder *d) {
     if (!d || !d->qwn_cuda.available || !d->qwn_cuda.resident_create ||
         !d->qwn_cuda.resident_forward || d->use_q8_kv || d->use_turboquant ||
-        d->use_turboquant_paper || decoder_has_moe(d) ||
+        d->use_turboquant_paper ||
         qwn_decoder_has_native_mtp(d) || getenv("QWN_DUMP_DIR") ||
         d->runtime_config.backend == QWN_RUNTIME_BACKEND_CPU)
         return;
@@ -616,6 +616,16 @@ static void init_cuda_resident(QwnDecoder *d) {
     QwnCudaResidentLayerDesc *ldescs = (QwnCudaResidentLayerDesc *)calloc(
         (size_t)c->layers, sizeof(QwnCudaResidentLayerDesc));
     if (!ldescs) return;
+    QwnCudaTensorUpload **moe_gate_arrs = (QwnCudaTensorUpload **)calloc(
+        (size_t)c->layers, sizeof(QwnCudaTensorUpload *));
+    QwnCudaTensorUpload **moe_up_arrs = (QwnCudaTensorUpload **)calloc(
+        (size_t)c->layers, sizeof(QwnCudaTensorUpload *));
+    QwnCudaTensorUpload **moe_down_arrs = (QwnCudaTensorUpload **)calloc(
+        (size_t)c->layers, sizeof(QwnCudaTensorUpload *));
+    if (!moe_gate_arrs || !moe_up_arrs || !moe_down_arrs) {
+        free(ldescs); free(moe_gate_arrs); free(moe_up_arrs); free(moe_down_arrs);
+        return;
+    }
 
     QwnCudaResidentModelDesc mdesc;
     memset(&mdesc, 0, sizeof(mdesc));
@@ -667,10 +677,46 @@ static void init_cuda_resident(QwnDecoder *d) {
         ld->input_norm_f32 = lt->input_norm_f32 ? lt->input_norm_f32 : (d->norm_weights + (size_t)(2 * l) * D);
         ld->post_norm_f32 = lt->post_norm_f32 ? lt->post_norm_f32 : (d->norm_weights + (size_t)(2 * l + 1) * D);
         ld->o_bias_f32 = lt->o_bias_f32;
-        if (qwn_cuda_fill_upload(&d->model, lt->gate_proj, 0, &ld->gate_proj) != 0 ||
-            qwn_cuda_fill_upload(&d->model, lt->up_proj, 0, &ld->up_proj) != 0 ||
-            qwn_cuda_fill_upload(&d->model, lt->down_proj, 0, &ld->down_proj) != 0) {
+        if (lt->gate_proj && lt->up_proj && lt->down_proj) {
+            if (qwn_cuda_fill_upload(&d->model, lt->gate_proj, 0, &ld->gate_proj) != 0 ||
+                qwn_cuda_fill_upload(&d->model, lt->up_proj, 0, &ld->up_proj) != 0 ||
+                qwn_cuda_fill_upload(&d->model, lt->down_proj, 0, &ld->down_proj) != 0) {
+                ok = 0; break;
+            }
+        } else if (!lt->is_moe) {
             ok = 0; break;
+        }
+        if (lt->is_moe) {
+            int E = lt->moe_expert_count;
+            int K = lt->moe_topk;
+            if (!lt->moe_router || E < 1 || E > QWN_MOE_MAX_EXPERTS || K < 1 || K > 16 ||
+                qwn_cuda_fill_upload(&d->model, lt->moe_router, 0, &ld->moe_router) != 0) {
+                ok = 0; break;
+            }
+            ld->is_moe = 1u;
+            ld->moe_expert_count = (uint32_t)E;
+            ld->moe_topk = (uint32_t)K;
+            ld->moe_norm_topk = (uint32_t)lt->moe_norm_topk;
+            ld->moe_intermediate = (lt->moe_experts[0].gate_proj && lt->moe_experts[0].gate_proj->n_dims == 2)
+                ? (uint32_t)lt->moe_experts[0].gate_proj->shape[1]
+                : (uint32_t)c->intermediate;
+            moe_gate_arrs[l] = (QwnCudaTensorUpload *)calloc((size_t)E, sizeof(QwnCudaTensorUpload));
+            moe_up_arrs[l] = (QwnCudaTensorUpload *)calloc((size_t)E, sizeof(QwnCudaTensorUpload));
+            moe_down_arrs[l] = (QwnCudaTensorUpload *)calloc((size_t)E, sizeof(QwnCudaTensorUpload));
+            if (!moe_gate_arrs[l] || !moe_up_arrs[l] || !moe_down_arrs[l]) {
+                ok = 0; break;
+            }
+            for (int e = 0; e < E; e++) {
+                if (qwn_cuda_fill_upload(&d->model, lt->moe_experts[e].gate_proj, 0, &moe_gate_arrs[l][e]) != 0 ||
+                    qwn_cuda_fill_upload(&d->model, lt->moe_experts[e].up_proj, 0, &moe_up_arrs[l][e]) != 0 ||
+                    qwn_cuda_fill_upload(&d->model, lt->moe_experts[e].down_proj, 0, &moe_down_arrs[l][e]) != 0) {
+                    ok = 0; break;
+                }
+            }
+            if (!ok) break;
+            ld->moe_gate_projs = moe_gate_arrs[l];
+            ld->moe_up_projs = moe_up_arrs[l];
+            ld->moe_down_projs = moe_down_arrs[l];
         }
         if (lt->is_ssm) {
             if (!lt->ssm_a_f32 || !lt->ssm_dt_f32 || !lt->ssm_norm_f32 || !lt->ssm_conv_f32 ||
@@ -720,6 +766,14 @@ static void init_cuda_resident(QwnDecoder *d) {
                 qwn_cuda_sync_telemetry(d, &telemetry);
         }
     }
+    for (int l = 0; l < c->layers; l++) {
+        free(moe_gate_arrs[l]);
+        free(moe_up_arrs[l]);
+        free(moe_down_arrs[l]);
+    }
+    free(moe_gate_arrs);
+    free(moe_up_arrs);
+    free(moe_down_arrs);
     free(ldescs);
 }
 
