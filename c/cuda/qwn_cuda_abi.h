@@ -421,6 +421,17 @@ typedef int (*QwnCudaResidentForwardGreedyFn)(QwnCudaContextHandle *context,
                                               int32_t *out_exit_layer,
                                               float *out_confidence,
                                               QwnCudaTelemetry *telemetry);
+typedef int (*QwnCudaResidentCheckpointSaveFn)(
+    QwnCudaContextHandle *context, QwnCudaResidentHandle *resident,
+    uint32_t *out_position);
+typedef int (*QwnCudaResidentCheckpointRestoreFn)(
+    QwnCudaContextHandle *context, QwnCudaResidentHandle *resident,
+    uint32_t keep_tokens);
+typedef int (*QwnCudaResidentVerifyGreedyFn)(
+    QwnCudaContextHandle *context, QwnCudaResidentHandle *resident,
+    const int32_t *tokens, uint32_t count, uint32_t max_layers,
+    int32_t record_ssm_history, int32_t *out_next_tokens,
+    QwnCudaTelemetry *telemetry);
 
 QWN_CUDA_ABI_API int qwn_cuda_abi_resident_create(
     QwnCudaContextHandle *context, const QwnCudaResidentModelDesc *desc,
@@ -444,6 +455,17 @@ QWN_CUDA_ABI_API int qwn_cuda_abi_resident_forward_greedy(
     int32_t token, uint32_t max_layers, int32_t checkpoint1, int32_t checkpoint2,
     float think_threshold, float think_temp, int32_t *out_next_token,
     int32_t *out_exit_layer, float *out_confidence, QwnCudaTelemetry *telemetry);
+QWN_CUDA_ABI_API int qwn_cuda_abi_resident_checkpoint_save(
+    QwnCudaContextHandle *context, QwnCudaResidentHandle *resident,
+    uint32_t *out_position);
+QWN_CUDA_ABI_API int qwn_cuda_abi_resident_checkpoint_restore(
+    QwnCudaContextHandle *context, QwnCudaResidentHandle *resident,
+    uint32_t keep_tokens);
+QWN_CUDA_ABI_API int qwn_cuda_abi_resident_verify_greedy(
+    QwnCudaContextHandle *context, QwnCudaResidentHandle *resident,
+    const int32_t *tokens, uint32_t count, uint32_t max_layers,
+    int32_t record_ssm_history, int32_t *out_next_tokens,
+    QwnCudaTelemetry *telemetry);
 
 #ifdef __cplusplus
 }

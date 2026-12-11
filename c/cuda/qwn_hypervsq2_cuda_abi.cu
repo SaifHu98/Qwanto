@@ -2,6 +2,9 @@
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
+#include <mma.h>
+
+#define QWN_CUDA_SPEC_MAX_BATCH 16u
 
 #include <algorithm>
 #include <chrono>
@@ -43,6 +46,7 @@ struct ResidentKvCache {
 struct ResidentLayerGpu {
     std::uint32_t is_ssm = 0;
     std::uint32_t is_moe = 0;
+    bool has_shared_ffn = false;
     std::uint32_t moe_expert_count = 0;
     std::uint32_t moe_topk = 0;
     std::uint32_t moe_norm_topk = 0;
@@ -78,6 +82,7 @@ struct ResidentLayerGpu {
     void *moe_up_slab = nullptr;
     void *moe_down_slab = nullptr;
     std::uint32_t moe_dtype = 0;
+    std::uint32_t moe_down_dtype = 0;
     std::uint64_t moe_gu_row_bytes = 0;
     std::uint64_t moe_gu_expert_bytes = 0;
     std::uint64_t moe_down_row_bytes = 0;
@@ -100,6 +105,12 @@ struct ResidentLayerGpu {
     float *ssm_conv_state = nullptr;
     std::uint64_t ssm_state_bytes = 0;
     std::uint64_t ssm_conv_bytes = 0;
+    /* Lazy GPU speculative checkpoint + replay history for SSM layers */
+    float *ssm_state_cp = nullptr;
+    float *ssm_conv_cp = nullptr;
+    float *ssm_qkv_hist = nullptr;
+    float *ssm_alpha_hist = nullptr;
+    float *ssm_beta_hist = nullptr;
 };
 
 struct ResidentModelGpu {
@@ -158,6 +169,10 @@ struct ResidentModelGpu {
     float *d_moe_hidden = nullptr;
     std::int8_t *d_moe_q8 = nullptr;
     float *d_moe_q8_blk_scales = nullptr;
+    std::int32_t *d_moe_exp_offsets = nullptr;
+    std::int32_t *d_moe_sorted_tok = nullptr;
+    std::int32_t *d_moe_sorted_slot = nullptr;
+    float *d_moe_out_tmp = nullptr;
     float *d_logits = nullptr;
     float *d_stage_val = nullptr;
     int32_t *d_stage_idx = nullptr;
@@ -170,13 +185,25 @@ struct ResidentModelGpu {
     int32_t *h_token_out_pin = nullptr;
     float *h_conf_out_pin = nullptr;
 
-    /* CUDA Graph decode capture state */
+    /* CUDA Graph decode capture & kernel policy state */
     bool use_dp4a_q8 = true;
+    bool use_wmma_prefill = true;
     bool use_cuda_graph = true;
+    /* Lazy GPU speculative verification & rollback state */
+    bool spec_cp_valid = false;
+    std::uint32_t spec_cp_pos = 0;
+    std::uint32_t spec_record_count = 0;
+    bool spec_buffers_allocated = false;
+    float *d_verify_logits = nullptr;
+    float *d_verify_stage_val = nullptr;
+    int32_t *d_verify_stage_idx = nullptr;
+    int32_t *d_verify_tokens_out = nullptr;
+    int32_t *h_verify_tokens_pin = nullptr;
     cudaGraphExec_t graph_greedy = nullptr;
     std::uint32_t graph_greedy_layers = 0;
     cudaGraphExec_t graph_logits = nullptr;
     std::uint32_t graph_logits_layers = 0;
+    float *graph_logits_host_ptr = nullptr;
     std::uint64_t per_token_matmuls = 0;
     std::uint64_t per_token_launches = 0;
     std::uint64_t per_token_kv_kernels = 0;
@@ -574,8 +601,8 @@ __global__ void hypervsq2_gemm_q8_tiled(const std::uint8_t *weights,
 }
 
 /*
- * Vectorized Q8_0 GEMV (fp16 scale + 32 int8 weights per block, fp32 input).
- * 8 threads per Q8_0 block (4 blocks = 128 elements per warp iteration), 4 warps/block.
+ * High-ILP Vectorized Q8_0 GEMV (fp16 scale + 32 int8 weights per block, fp32 input).
+ * 4 threads per Q8_0 block -> 8 weights/lane -> 8 blocks (256 elements) per warp iter.
  */
 __global__ void q8_0_gemv_f32(const std::uint8_t *weights,
                               const float *input,
@@ -595,42 +622,129 @@ __global__ void q8_0_gemv_f32(const std::uint8_t *weights,
     const std::uint8_t *row_ptr = weights + static_cast<std::uint64_t>(row) * row_bytes;
     const float *input_ptr = input + static_cast<std::uint64_t>(token) * input_stride;
     const std::uint32_t blocks = (cols + 31u) / 32u;
-    const std::uint32_t blk_in_warp = lane >> 3;
-    const std::uint32_t sub = lane & 7u;
+    const std::uint32_t blk_in_warp = lane >> 2;
+    const std::uint32_t sub = lane & 3u;
     float total = 0.0f;
 
-    for (std::uint32_t block = blk_in_warp; block < blocks; block += 4u) {
-        const std::uint32_t idx = block * 32u + sub * 4u;
+    for (std::uint32_t block = blk_in_warp; block < blocks; block += 8u) {
+        const std::uint32_t idx = block * 32u + sub * 8u;
         if (idx >= cols) break;
         const std::uint8_t *packed = row_ptr + static_cast<std::uint64_t>(block) * 34u;
         const float scale = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(packed)));
-        const std::uint16_t wlo = __ldg(reinterpret_cast<const std::uint16_t *>(packed + 2u + sub * 4u));
-        const std::uint16_t whi = __ldg(reinterpret_cast<const std::uint16_t *>(packed + 4u + sub * 4u));
-        const float w0 = static_cast<float>(static_cast<std::int8_t>(wlo & 0xffu));
-        const float w1 = static_cast<float>(static_cast<std::int8_t>(wlo >> 8));
-        const float w2 = static_cast<float>(static_cast<std::int8_t>(whi & 0xffu));
-        const float w3 = static_cast<float>(static_cast<std::int8_t>(whi >> 8));
-        if (idx + 3u < cols) {
-            float4 x4;
+        if (idx + 7u < cols) {
+            const int w04 = load_i32_2aligned(packed + 2u + sub * 8u);
+            const int w48 = load_i32_2aligned(packed + 6u + sub * 8u);
+            const float w0 = static_cast<float>(static_cast<std::int8_t>(w04 & 0xff));
+            const float w1 = static_cast<float>(static_cast<std::int8_t>((w04 >> 8) & 0xff));
+            const float w2 = static_cast<float>(static_cast<std::int8_t>((w04 >> 16) & 0xff));
+            const float w3 = static_cast<float>(static_cast<std::int8_t>((w04 >> 24) & 0xff));
+            const float w4 = static_cast<float>(static_cast<std::int8_t>(w48 & 0xff));
+            const float w5 = static_cast<float>(static_cast<std::int8_t>((w48 >> 8) & 0xff));
+            const float w6 = static_cast<float>(static_cast<std::int8_t>((w48 >> 16) & 0xff));
+            const float w7 = static_cast<float>(static_cast<std::int8_t>((w48 >> 24) & 0xff));
+            float4 xa, xb;
             if ((reinterpret_cast<std::uintptr_t>(input_ptr + idx) & 15u) == 0u) {
-                x4 = *reinterpret_cast<const float4 *>(input_ptr + idx);
+                xa = *reinterpret_cast<const float4 *>(input_ptr + idx);
+                xb = *reinterpret_cast<const float4 *>(input_ptr + idx + 4u);
             } else {
-                x4.x = __ldg(input_ptr + idx);
-                x4.y = __ldg(input_ptr + idx + 1u);
-                x4.z = __ldg(input_ptr + idx + 2u);
-                x4.w = __ldg(input_ptr + idx + 3u);
+                xa.x = __ldg(input_ptr + idx);      xa.y = __ldg(input_ptr + idx + 1u);
+                xa.z = __ldg(input_ptr + idx + 2u); xa.w = __ldg(input_ptr + idx + 3u);
+                xb.x = __ldg(input_ptr + idx + 4u); xb.y = __ldg(input_ptr + idx + 5u);
+                xb.z = __ldg(input_ptr + idx + 6u); xb.w = __ldg(input_ptr + idx + 7u);
             }
-            total += scale * (w0 * x4.x + w1 * x4.y + w2 * x4.z + w3 * x4.w);
+            total += scale * ((w0 * xa.x + w1 * xa.y + w2 * xa.z + w3 * xa.w) +
+                              (w4 * xb.x + w5 * xb.y + w6 * xb.z + w7 * xb.w));
         } else {
-            float partial = w0 * __ldg(input_ptr + idx);
-            if (idx + 1u < cols) partial += w1 * __ldg(input_ptr + idx + 1u);
-            if (idx + 2u < cols) partial += w2 * __ldg(input_ptr + idx + 2u);
+            float partial = 0.0f;
+            for (std::uint32_t j = 0u; j < 8u && idx + j < cols; j++) {
+                partial += static_cast<float>(static_cast<std::int8_t>(packed[2u + sub * 8u + j])) *
+                           __ldg(input_ptr + idx + j);
+            }
             total += scale * partial;
         }
     }
     total = warp_sum_f32(total);
     if (lane == 0u)
         output[static_cast<std::uint64_t>(token) * output_stride + row] = total;
+}
+
+__global__ void q8_0_gate_up_swiglu_f32(const std::uint8_t *gate_w,
+                                        const std::uint8_t *up_w,
+                                        const float *input,
+                                        float *output,
+                                        std::uint32_t rows,
+                                        std::uint32_t cols,
+                                        std::uint64_t gate_row_bytes,
+                                        std::uint64_t up_row_bytes) {
+    const std::uint32_t warp = threadIdx.x >> 5;
+    const std::uint32_t lane = threadIdx.x & 31u;
+    const std::uint32_t row = blockIdx.x * 4u + warp;
+    if (row >= rows) return;
+
+    const std::uint8_t *gp = gate_w + static_cast<std::uint64_t>(row) * gate_row_bytes;
+    const std::uint8_t *up = up_w + static_cast<std::uint64_t>(row) * up_row_bytes;
+    const std::uint32_t blocks = (cols + 31u) / 32u;
+    const std::uint32_t blk_in_warp = lane >> 2;
+    const std::uint32_t sub = lane & 3u;
+    float acc_g = 0.0f;
+    float acc_u = 0.0f;
+
+    for (std::uint32_t block = blk_in_warp; block < blocks; block += 8u) {
+        const std::uint32_t idx = block * 32u + sub * 8u;
+        if (idx >= cols) break;
+        const std::uint8_t *pg = gp + static_cast<std::uint64_t>(block) * 34u;
+        const std::uint8_t *pu = up + static_cast<std::uint64_t>(block) * 34u;
+        const float sg = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(pg)));
+        const float su = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(pu)));
+        if (idx + 7u < cols) {
+            float4 xa, xb;
+            if ((reinterpret_cast<std::uintptr_t>(input + idx) & 15u) == 0u) {
+                xa = *reinterpret_cast<const float4 *>(input + idx);
+                xb = *reinterpret_cast<const float4 *>(input + idx + 4u);
+            } else {
+                xa.x = __ldg(input + idx);      xa.y = __ldg(input + idx + 1u);
+                xa.z = __ldg(input + idx + 2u); xa.w = __ldg(input + idx + 3u);
+                xb.x = __ldg(input + idx + 4u); xb.y = __ldg(input + idx + 5u);
+                xb.z = __ldg(input + idx + 6u); xb.w = __ldg(input + idx + 7u);
+            }
+            const int g04 = load_i32_2aligned(pg + 2u + sub * 8u);
+            const int g48 = load_i32_2aligned(pg + 6u + sub * 8u);
+            const int u04 = load_i32_2aligned(pu + 2u + sub * 8u);
+            const int u48 = load_i32_2aligned(pu + 6u + sub * 8u);
+            acc_g += sg * (
+                (static_cast<float>(static_cast<std::int8_t>(g04 & 0xff)) * xa.x +
+                 static_cast<float>(static_cast<std::int8_t>((g04 >> 8) & 0xff)) * xa.y +
+                 static_cast<float>(static_cast<std::int8_t>((g04 >> 16) & 0xff)) * xa.z +
+                 static_cast<float>(static_cast<std::int8_t>((g04 >> 24) & 0xff)) * xa.w) +
+                (static_cast<float>(static_cast<std::int8_t>(g48 & 0xff)) * xb.x +
+                 static_cast<float>(static_cast<std::int8_t>((g48 >> 8) & 0xff)) * xb.y +
+                 static_cast<float>(static_cast<std::int8_t>((g48 >> 16) & 0xff)) * xb.z +
+                 static_cast<float>(static_cast<std::int8_t>((g48 >> 24) & 0xff)) * xb.w));
+            acc_u += su * (
+                (static_cast<float>(static_cast<std::int8_t>(u04 & 0xff)) * xa.x +
+                 static_cast<float>(static_cast<std::int8_t>((u04 >> 8) & 0xff)) * xa.y +
+                 static_cast<float>(static_cast<std::int8_t>((u04 >> 16) & 0xff)) * xa.z +
+                 static_cast<float>(static_cast<std::int8_t>((u04 >> 24) & 0xff)) * xa.w) +
+                (static_cast<float>(static_cast<std::int8_t>(u48 & 0xff)) * xb.x +
+                 static_cast<float>(static_cast<std::int8_t>((u48 >> 8) & 0xff)) * xb.y +
+                 static_cast<float>(static_cast<std::int8_t>((u48 >> 16) & 0xff)) * xb.z +
+                 static_cast<float>(static_cast<std::int8_t>((u48 >> 24) & 0xff)) * xb.w));
+        } else {
+            float pg_s = 0.0f, pu_s = 0.0f;
+            for (std::uint32_t j = 0u; j < 8u && idx + j < cols; j++) {
+                const float xv = __ldg(input + idx + j);
+                pg_s += static_cast<float>(static_cast<std::int8_t>(pg[2u + sub * 8u + j])) * xv;
+                pu_s += static_cast<float>(static_cast<std::int8_t>(pu[2u + sub * 8u + j])) * xv;
+            }
+            acc_g += sg * pg_s;
+            acc_u += su * pu_s;
+        }
+    }
+    acc_g = warp_sum_f32(acc_g);
+    acc_u = warp_sum_f32(acc_u);
+    if (lane == 0u) {
+        output[row] = (acc_g / (1.0f + expf(-acc_g))) * acc_u;
+    }
 }
 
 /* Tiled batched Q8_0 GEMM: loads each 34B block ONCE per 8-token batch tile */
@@ -698,6 +812,375 @@ __global__ void q8_0_gemm_f32_tiled(const std::uint8_t *weights,
     }
 }
 
+/*
+ * Tensor Core (WMMA FP16->FP32) Tiled Q8_0 GEMM for Prefill & Speculative Verify.
+ * Reads weights ONCE per BM_TOK token tile (16x less DRAM traffic vs 4x8 scalar
+ * while accumulating in exact FP32 WMMA registers without activation quantization).
+ */
+template <int BM_TOK, int BN_OUT, int NTHREADS>
+__global__ void q8_0_gemm_wmma_f32(const std::uint8_t * __restrict__ weights,
+                                   const float * __restrict__ input,
+                                   float * __restrict__ output,
+                                   std::uint32_t batch,
+                                   std::uint32_t rows,
+                                   std::uint32_t cols,
+                                   std::uint32_t input_stride,
+                                   std::uint32_t output_stride,
+                                   std::uint64_t row_bytes) {
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 700
+    const std::uint32_t tid = threadIdx.x;
+    const std::uint32_t warp = tid >> 5;
+    const std::uint32_t n0 = blockIdx.x * static_cast<std::uint32_t>(BN_OUT);
+    const std::uint32_t t0 = blockIdx.y * static_cast<std::uint32_t>(BM_TOK);
+    if (n0 >= rows || t0 >= batch) return;
+
+    __shared__ union {
+        struct {
+            __half A[BM_TOK][40];
+            __half W[BN_OUT][40];
+        } in;
+        float C[BM_TOK][BN_OUT];
+    } sh;
+
+    const std::uint32_t wm = (BN_OUT == 64) ? 0u : (warp >> 1);
+    const std::uint32_t wn = (BN_OUT == 64) ? warp : (warp & 1u);
+
+    nvcuda::wmma::fragment<nvcuda::wmma::accumulator, 16, 16, 16, float> acc;
+    nvcuda::wmma::fill_fragment(acc, 0.0f);
+
+    const std::uint32_t nblocks = cols >> 5;
+    const std::uint32_t sub = tid & 7u;
+    const std::uint32_t w_row_base = tid >> 3;
+    const std::uint32_t w_row_step = static_cast<std::uint32_t>(NTHREADS) >> 3;
+
+    for (std::uint32_t k_blk = 0u; k_blk < nblocks; k_blk++) {
+        const std::uint32_t k_base = k_blk << 5;
+        for (std::uint32_t idx = tid * 4u;
+             idx < static_cast<std::uint32_t>(BM_TOK) * 32u;
+             idx += static_cast<std::uint32_t>(NTHREADS) * 4u) {
+            const std::uint32_t m_loc = idx >> 5;
+            const std::uint32_t k_loc = idx & 31u;
+            const std::uint32_t g_tok = t0 + m_loc;
+            float4 fv = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            if (g_tok < batch) {
+                const float *ip = input + static_cast<std::uint64_t>(g_tok) * input_stride + k_base + k_loc;
+                if ((reinterpret_cast<std::uintptr_t>(ip) & 15u) == 0u) {
+                    fv = *reinterpret_cast<const float4 *>(ip);
+                } else {
+                    fv.x = __ldg(ip);
+                    fv.y = __ldg(ip + 1u);
+                    fv.z = __ldg(ip + 2u);
+                    fv.w = __ldg(ip + 3u);
+                }
+            }
+            *reinterpret_cast<__half2 *>(&sh.in.A[m_loc][k_loc]) = __floats2half2_rn(fv.x, fv.y);
+            *reinterpret_cast<__half2 *>(&sh.in.A[m_loc][k_loc + 2u]) = __floats2half2_rn(fv.z, fv.w);
+        }
+
+        for (std::uint32_t r_loc = w_row_base; r_loc < static_cast<std::uint32_t>(BN_OUT); r_loc += w_row_step) {
+            const std::uint32_t g_row = n0 + r_loc;
+            if (g_row < rows) {
+                const std::uint8_t *bp = weights + static_cast<std::uint64_t>(g_row) * row_bytes +
+                                         static_cast<std::uint64_t>(k_blk) * 34u;
+                const float ws = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bp)));
+                const int w4 = load_i32_2aligned(bp + 2u + sub * 4u);
+                const float f0 = static_cast<float>(static_cast<std::int8_t>(w4 & 0xff)) * ws;
+                const float f1 = static_cast<float>(static_cast<std::int8_t>((w4 >> 8) & 0xff)) * ws;
+                const float f2 = static_cast<float>(static_cast<std::int8_t>((w4 >> 16) & 0xff)) * ws;
+                const float f3 = static_cast<float>(static_cast<std::int8_t>((w4 >> 24) & 0xff)) * ws;
+                *reinterpret_cast<__half2 *>(&sh.in.W[r_loc][sub * 4u]) = __floats2half2_rn(f0, f1);
+                *reinterpret_cast<__half2 *>(&sh.in.W[r_loc][sub * 4u + 2u]) = __floats2half2_rn(f2, f3);
+            } else {
+                const __half2 hz = __floats2half2_rn(0.0f, 0.0f);
+                *reinterpret_cast<__half2 *>(&sh.in.W[r_loc][sub * 4u]) = hz;
+                *reinterpret_cast<__half2 *>(&sh.in.W[r_loc][sub * 4u + 2u]) = hz;
+            }
+        }
+        __syncthreads();
+
+        nvcuda::wmma::fragment<nvcuda::wmma::matrix_a, 16, 16, 16, __half, nvcuda::wmma::row_major> af0, af1;
+        nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, 16, 16, 16, __half, nvcuda::wmma::col_major> bf0, bf1;
+        nvcuda::wmma::load_matrix_sync(af0, &sh.in.A[wm * 16u][0], 40);
+        nvcuda::wmma::load_matrix_sync(bf0, &sh.in.W[wn * 16u][0], 40);
+        nvcuda::wmma::mma_sync(acc, af0, bf0, acc);
+        nvcuda::wmma::load_matrix_sync(af1, &sh.in.A[wm * 16u][16], 40);
+        nvcuda::wmma::load_matrix_sync(bf1, &sh.in.W[wn * 16u][16], 40);
+        nvcuda::wmma::mma_sync(acc, af1, bf1, acc);
+        __syncthreads();
+    }
+
+    nvcuda::wmma::store_matrix_sync(&sh.C[wm * 16u][wn * 16u], acc, BN_OUT, nvcuda::wmma::mem_row_major);
+    __syncthreads();
+
+    const std::uint32_t m_rem = qwn_min_u32(static_cast<std::uint32_t>(BM_TOK), batch - t0);
+    for (std::uint32_t idx = tid; idx < m_rem * static_cast<std::uint32_t>(BN_OUT); idx += NTHREADS) {
+        const std::uint32_t r_loc = idx & static_cast<std::uint32_t>(BN_OUT - 1);
+        const std::uint32_t m_loc = idx / static_cast<std::uint32_t>(BN_OUT);
+        const std::uint32_t g_row = n0 + r_loc;
+        if (g_row < rows) {
+            output[static_cast<std::uint64_t>(t0 + m_loc) * output_stride + g_row] = sh.C[m_loc][r_loc];
+        }
+    }
+#endif
+}
+
+/*
+ * High-ILP Double-K (BK=64) 64x64 WMMA Tensor Core Q8_0 GEMM for large prefill.
+ * Halves __syncthreads() barriers and halves global input reads vs 64x32x32.
+ */
+__global__ void q8_0_gemm_wmma_bk64_64x64(const std::uint8_t * __restrict__ weights,
+                                          const float * __restrict__ input,
+                                          float * __restrict__ output,
+                                          std::uint32_t batch,
+                                          std::uint32_t rows,
+                                          std::uint32_t cols,
+                                          std::uint32_t input_stride,
+                                          std::uint32_t output_stride,
+                                          std::uint64_t row_bytes) {
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 700
+    const std::uint32_t tid = threadIdx.x;
+    const std::uint32_t warp = tid >> 5;
+    const std::uint32_t n0 = blockIdx.x * 64u;
+    const std::uint32_t t0 = blockIdx.y * 64u;
+    if (n0 >= rows || t0 >= batch) return;
+
+    __shared__ union {
+        struct {
+            __half A[64][72];
+            __half W[64][72];
+        } in;
+        float C[64][64];
+    } sh;
+
+    const std::uint32_t wm = warp >> 1;      /* 0..3 -> 16 M rows each */
+    const std::uint32_t wn_base = (warp & 1u) * 32u; /* 0 or 32 -> 2x16 N cols */
+
+    nvcuda::wmma::fragment<nvcuda::wmma::accumulator, 16, 16, 16, float> acc0, acc1;
+    nvcuda::wmma::fill_fragment(acc0, 0.0f);
+    nvcuda::wmma::fill_fragment(acc1, 0.0f);
+
+    const std::uint32_t nblocks = cols >> 5;
+    const std::uint32_t w_blk_tile = tid >> 1;    /* 0..127 across 64 rows x 2 K-blks */
+    const std::uint32_t r_loc = w_blk_tile >> 1;  /* 0..63 */
+    const std::uint32_t k_sub_blk = w_blk_tile & 1u; /* 0 or 1 within BK=64 */
+    const std::uint32_t half_blk = tid & 1u;      /* 0 (elems 0..15) or 1 (16..31) */
+    const std::uint32_t w_k_dst = k_sub_blk * 32u + half_blk * 16u;
+    const std::uint32_t g_w_row = n0 + r_loc;
+
+    for (std::uint32_t k_blk = 0u; k_blk < nblocks; k_blk += 2u) {
+        const std::uint32_t k_base = k_blk << 5;
+        /* Load A[64][64]: 256 threads x 4 float4 iterations = 4096 floats */
+        for (std::uint32_t idx = tid * 4u; idx < 4096u; idx += 1024u) {
+            const std::uint32_t m_loc = idx >> 6;
+            const std::uint32_t k_loc = idx & 63u;
+            const std::uint32_t g_tok = t0 + m_loc;
+            float4 fv = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            if (g_tok < batch) {
+                const float *ip = input + static_cast<std::uint64_t>(g_tok) * input_stride + k_base + k_loc;
+                if ((reinterpret_cast<std::uintptr_t>(ip) & 15u) == 0u) {
+                    fv = *reinterpret_cast<const float4 *>(ip);
+                } else {
+                    fv.x = __ldg(ip); fv.y = __ldg(ip + 1u);
+                    fv.z = __ldg(ip + 2u); fv.w = __ldg(ip + 3u);
+                }
+            }
+            *reinterpret_cast<__half2 *>(&sh.in.A[m_loc][k_loc]) = __floats2half2_rn(fv.x, fv.y);
+            *reinterpret_cast<__half2 *>(&sh.in.A[m_loc][k_loc + 2u]) = __floats2half2_rn(fv.z, fv.w);
+        }
+
+        /* Load W[64][64]: 1 pass, zero loops (16 weights per thread) */
+        if (g_w_row < rows) {
+            const std::uint8_t *bp = weights + static_cast<std::uint64_t>(g_w_row) * row_bytes +
+                                     static_cast<std::uint64_t>(k_blk + k_sub_blk) * 34u;
+            const float ws = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bp)));
+            const std::uint8_t *qp = bp + 2u + half_blk * 16u;
+            #pragma unroll
+            for (int q = 0; q < 4; q++) {
+                const int w4 = load_i32_2aligned(qp + q * 4);
+                *reinterpret_cast<__half2 *>(&sh.in.W[r_loc][w_k_dst + q * 4]) = __floats2half2_rn(
+                    static_cast<float>(static_cast<std::int8_t>(w4 & 0xff)) * ws,
+                    static_cast<float>(static_cast<std::int8_t>((w4 >> 8) & 0xff)) * ws);
+                *reinterpret_cast<__half2 *>(&sh.in.W[r_loc][w_k_dst + q * 4 + 2]) = __floats2half2_rn(
+                    static_cast<float>(static_cast<std::int8_t>((w4 >> 16) & 0xff)) * ws,
+                    static_cast<float>(static_cast<std::int8_t>((w4 >> 24) & 0xff)) * ws);
+            }
+        } else {
+            const __half2 hz = __floats2half2_rn(0.0f, 0.0f);
+            #pragma unroll
+            for (int q = 0; q < 8; q++)
+                *reinterpret_cast<__half2 *>(&sh.in.W[r_loc][w_k_dst + q * 2]) = hz;
+        }
+        __syncthreads();
+
+        #pragma unroll
+        for (int ks = 0; ks < 64; ks += 16) {
+            nvcuda::wmma::fragment<nvcuda::wmma::matrix_a, 16, 16, 16, __half, nvcuda::wmma::row_major> af;
+            nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, 16, 16, 16, __half, nvcuda::wmma::col_major> bf0, bf1;
+            nvcuda::wmma::load_matrix_sync(af, &sh.in.A[wm * 16u][ks], 72);
+            nvcuda::wmma::load_matrix_sync(bf0, &sh.in.W[wn_base][ks], 72);
+            nvcuda::wmma::mma_sync(acc0, af, bf0, acc0);
+            nvcuda::wmma::load_matrix_sync(bf1, &sh.in.W[wn_base + 16u][ks], 72);
+            nvcuda::wmma::mma_sync(acc1, af, bf1, acc1);
+        }
+        __syncthreads();
+    }
+
+    nvcuda::wmma::store_matrix_sync(&sh.C[wm * 16u][wn_base], acc0, 64, nvcuda::wmma::mem_row_major);
+    nvcuda::wmma::store_matrix_sync(&sh.C[wm * 16u][wn_base + 16u], acc1, 64, nvcuda::wmma::mem_row_major);
+    __syncthreads();
+
+    const std::uint32_t m_rem = qwn_min_u32(64u, batch - t0);
+    for (std::uint32_t idx = tid; idx < m_rem * 64u; idx += 256u) {
+        const std::uint32_t r_loc_out = idx & 63u;
+        const std::uint32_t m_loc_out = idx >> 6;
+        const std::uint32_t g_row = n0 + r_loc_out;
+        if (g_row < rows) {
+            output[static_cast<std::uint64_t>(t0 + m_loc_out) * output_stride + g_row] = sh.C[m_loc_out][r_loc_out];
+        }
+    }
+#endif
+}
+
+/* Fused 3-projection & 4-projection Q8_0 decode GEMV sharing the same input */
+__global__ void q8_0_gemv3_f32(const std::uint8_t *w0, float *out0, std::uint32_t r0, std::uint64_t rb0,
+                               const std::uint8_t *w1, float *out1, std::uint32_t r1, std::uint64_t rb1,
+                               const std::uint8_t *w2, float *out2, std::uint32_t r2, std::uint64_t rb2,
+                               const float *input, std::uint32_t cols) {
+    const std::uint32_t warp = threadIdx.x >> 5;
+    const std::uint32_t lane = threadIdx.x & 31u;
+    const std::uint32_t grow = blockIdx.x * 4u + warp;
+
+    const std::uint8_t *weights = nullptr;
+    float *out = nullptr;
+    std::uint32_t row = 0u;
+    std::uint64_t row_bytes = 0u;
+    if (grow < r0) {
+        weights = w0; out = out0; row = grow; row_bytes = rb0;
+    } else if (grow < r0 + r1) {
+        weights = w1; out = out1; row = grow - r0; row_bytes = rb1;
+    } else if (grow < r0 + r1 + r2) {
+        weights = w2; out = out2; row = grow - r0 - r1; row_bytes = rb2;
+    } else {
+        return;
+    }
+
+    const std::uint8_t *row_ptr = weights + static_cast<std::uint64_t>(row) * row_bytes;
+    const std::uint32_t blocks = (cols + 31u) / 32u;
+    const std::uint32_t blk_in_warp = lane >> 2;
+    const std::uint32_t sub = lane & 3u;
+    float total = 0.0f;
+
+    for (std::uint32_t block = blk_in_warp; block < blocks; block += 8u) {
+        const std::uint32_t idx = block * 32u + sub * 8u;
+        if (idx >= cols) break;
+        const std::uint8_t *packed = row_ptr + static_cast<std::uint64_t>(block) * 34u;
+        const float scale = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(packed)));
+        if (idx + 7u < cols) {
+            const int w04 = load_i32_2aligned(packed + 2u + sub * 8u);
+            const int w48 = load_i32_2aligned(packed + 6u + sub * 8u);
+            float4 xa, xb;
+            if ((reinterpret_cast<std::uintptr_t>(input + idx) & 15u) == 0u) {
+                xa = *reinterpret_cast<const float4 *>(input + idx);
+                xb = *reinterpret_cast<const float4 *>(input + idx + 4u);
+            } else {
+                xa.x = __ldg(input + idx);      xa.y = __ldg(input + idx + 1u);
+                xa.z = __ldg(input + idx + 2u); xa.w = __ldg(input + idx + 3u);
+                xb.x = __ldg(input + idx + 4u); xb.y = __ldg(input + idx + 5u);
+                xb.z = __ldg(input + idx + 6u); xb.w = __ldg(input + idx + 7u);
+            }
+            total += scale * (
+                (static_cast<float>(static_cast<std::int8_t>(w04 & 0xff)) * xa.x +
+                 static_cast<float>(static_cast<std::int8_t>((w04 >> 8) & 0xff)) * xa.y +
+                 static_cast<float>(static_cast<std::int8_t>((w04 >> 16) & 0xff)) * xa.z +
+                 static_cast<float>(static_cast<std::int8_t>((w04 >> 24) & 0xff)) * xa.w) +
+                (static_cast<float>(static_cast<std::int8_t>(w48 & 0xff)) * xb.x +
+                 static_cast<float>(static_cast<std::int8_t>((w48 >> 8) & 0xff)) * xb.y +
+                 static_cast<float>(static_cast<std::int8_t>((w48 >> 16) & 0xff)) * xb.z +
+                 static_cast<float>(static_cast<std::int8_t>((w48 >> 24) & 0xff)) * xb.w));
+        } else {
+            float partial = 0.0f;
+            for (std::uint32_t j = 0u; j < 8u && idx + j < cols; j++) {
+                partial += static_cast<float>(static_cast<std::int8_t>(packed[2u + sub * 8u + j])) *
+                           __ldg(input + idx + j);
+            }
+            total += scale * partial;
+        }
+    }
+    total = warp_sum_f32(total);
+    if (lane == 0u) out[row] = total;
+}
+
+__global__ void q8_0_gemv4_f32(const std::uint8_t *w0, float *out0, std::uint32_t r0, std::uint64_t rb0,
+                               const std::uint8_t *w1, float *out1, std::uint32_t r1, std::uint64_t rb1,
+                               const std::uint8_t *w2, float *out2, std::uint32_t r2, std::uint64_t rb2,
+                               const std::uint8_t *w3, float *out3, std::uint32_t r3, std::uint64_t rb3,
+                               const float *input, std::uint32_t cols) {
+    const std::uint32_t warp = threadIdx.x >> 5;
+    const std::uint32_t lane = threadIdx.x & 31u;
+    const std::uint32_t grow = blockIdx.x * 4u + warp;
+
+    const std::uint8_t *weights = nullptr;
+    float *out = nullptr;
+    std::uint32_t row = 0u;
+    std::uint64_t row_bytes = 0u;
+    if (grow < r0) {
+        weights = w0; out = out0; row = grow; row_bytes = rb0;
+    } else if (grow < r0 + r1) {
+        weights = w1; out = out1; row = grow - r0; row_bytes = rb1;
+    } else if (grow < r0 + r1 + r2) {
+        weights = w2; out = out2; row = grow - r0 - r1; row_bytes = rb2;
+    } else if (grow < r0 + r1 + r2 + r3) {
+        weights = w3; out = out3; row = grow - r0 - r1 - r2; row_bytes = rb3;
+    } else {
+        return;
+    }
+
+    const std::uint8_t *row_ptr = weights + static_cast<std::uint64_t>(row) * row_bytes;
+    const std::uint32_t blocks = (cols + 31u) / 32u;
+    const std::uint32_t blk_in_warp = lane >> 2;
+    const std::uint32_t sub = lane & 3u;
+    float total = 0.0f;
+
+    for (std::uint32_t block = blk_in_warp; block < blocks; block += 8u) {
+        const std::uint32_t idx = block * 32u + sub * 8u;
+        if (idx >= cols) break;
+        const std::uint8_t *packed = row_ptr + static_cast<std::uint64_t>(block) * 34u;
+        const float scale = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(packed)));
+        if (idx + 7u < cols) {
+            const int w04 = load_i32_2aligned(packed + 2u + sub * 8u);
+            const int w48 = load_i32_2aligned(packed + 6u + sub * 8u);
+            float4 xa, xb;
+            if ((reinterpret_cast<std::uintptr_t>(input + idx) & 15u) == 0u) {
+                xa = *reinterpret_cast<const float4 *>(input + idx);
+                xb = *reinterpret_cast<const float4 *>(input + idx + 4u);
+            } else {
+                xa.x = __ldg(input + idx);      xa.y = __ldg(input + idx + 1u);
+                xa.z = __ldg(input + idx + 2u); xa.w = __ldg(input + idx + 3u);
+                xb.x = __ldg(input + idx + 4u); xb.y = __ldg(input + idx + 5u);
+                xb.z = __ldg(input + idx + 6u); xb.w = __ldg(input + idx + 7u);
+            }
+            total += scale * (
+                (static_cast<float>(static_cast<std::int8_t>(w04 & 0xff)) * xa.x +
+                 static_cast<float>(static_cast<std::int8_t>((w04 >> 8) & 0xff)) * xa.y +
+                 static_cast<float>(static_cast<std::int8_t>((w04 >> 16) & 0xff)) * xa.z +
+                 static_cast<float>(static_cast<std::int8_t>((w04 >> 24) & 0xff)) * xa.w) +
+                (static_cast<float>(static_cast<std::int8_t>(w48 & 0xff)) * xb.x +
+                 static_cast<float>(static_cast<std::int8_t>((w48 >> 8) & 0xff)) * xb.y +
+                 static_cast<float>(static_cast<std::int8_t>((w48 >> 16) & 0xff)) * xb.z +
+                 static_cast<float>(static_cast<std::int8_t>((w48 >> 24) & 0xff)) * xb.w));
+        } else {
+            float partial = 0.0f;
+            for (std::uint32_t j = 0u; j < 8u && idx + j < cols; j++) {
+                partial += static_cast<float>(static_cast<std::int8_t>(packed[2u + sub * 8u + j])) *
+                           __ldg(input + idx + j);
+            }
+            total += scale * partial;
+        }
+    }
+    total = warp_sum_f32(total);
+    if (lane == 0u) out[row] = total;
+}
+
 /* Vectorized Q4_0 GEMV with __dp4a */
 __global__ void q4_0_gemv_q8(const std::uint8_t *weights,
                              const std::int8_t *input,
@@ -750,6 +1233,272 @@ __global__ void q4_0_gemv_q8(const std::uint8_t *weights,
     if (lane == 0u) {
         const float activation_scale = input_scales ? input_scales[token] : input_scale;
         output[static_cast<std::uint64_t>(token) * output_stride + row] = total * activation_scale;
+    }
+}
+
+__global__ void k_q8_1_quantize_blocks(const float *input,
+                                           std::int8_t *q8,
+                                           float *blk_scales,
+                                           std::uint32_t batch,
+                                           std::uint32_t cols,
+                                           std::uint32_t padded_k,
+                                           std::uint32_t scale_stride) {
+    const std::uint32_t warp = threadIdx.x >> 5;
+    const std::uint32_t lane = threadIdx.x & 31u;
+    const std::uint32_t blk = blockIdx.x * 4u + warp;
+    const std::uint32_t token = blockIdx.y;
+    const std::uint32_t nblocks = (cols + 31u) >> 5;
+    if (token >= batch || blk >= nblocks) return;
+
+    const std::uint32_t col = blk * 32u + lane;
+    const float v = (col < cols)
+        ? input[static_cast<std::uint64_t>(token) * cols + col]
+        : 0.0f;
+    const float amax = warp_allreduce_max_f32(fabsf(v));
+    const float scale = amax / 127.0f;
+    const float inv = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+    int q = __float2int_rn(v * inv);
+    if (q > 127) q = 127;
+    if (q < -127) q = -127;
+    q8[static_cast<std::uint64_t>(token) * padded_k + col] = static_cast<std::int8_t>(q);
+    if (lane == 0u) {
+        blk_scales[static_cast<std::uint64_t>(token) * scale_stride + blk] = scale;
+    }
+}
+
+__global__ void q8_0_gemv_q8_1_dp4a(const std::uint8_t *weights,
+                                    const std::int8_t *q8_input,
+                                    const float *blk_scales,
+                                    float *output,
+                                    std::uint32_t rows,
+                                    std::uint32_t cols,
+                                    std::uint64_t weight_row_bytes) {
+    const std::uint32_t warp = threadIdx.x >> 5;
+    const std::uint32_t lane = threadIdx.x & 31u;
+    const std::uint32_t row = blockIdx.x * 4u + warp;
+    if (row >= rows) return;
+
+    const std::uint8_t *rp = weights + static_cast<std::uint64_t>(row) * weight_row_bytes;
+    const std::uint32_t full_blocks = cols >> 5;
+    const std::uint32_t loop_limit = (full_blocks + 3u) & ~3u;
+    const std::uint32_t sub_blk = lane >> 3;
+    const std::uint32_t sub_q = lane & 7u;
+
+    float acc = 0.0f;
+    for (std::uint32_t base_blk = 0u; base_blk < loop_limit; base_blk += 4u) {
+        const std::uint32_t blk = base_blk + sub_blk;
+        const bool active = (blk < full_blocks);
+        int d = 0;
+        float ws = 0.0f, as = 0.0f;
+        if (active) {
+            const int a4 = *reinterpret_cast<const int *>(q8_input + blk * 32u + sub_q * 4u);
+            as = __ldg(blk_scales + blk);
+            const std::uint8_t *bp = rp + static_cast<std::uint64_t>(blk) * 34u;
+            ws = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bp)));
+            d = __dp4a(load_i32_2aligned(bp + 2u + sub_q * 4u), a4, 0);
+        }
+        d += __shfl_xor_sync(0xffffffffu, d, 4);
+        d += __shfl_xor_sync(0xffffffffu, d, 2);
+        d += __shfl_xor_sync(0xffffffffu, d, 1);
+        if (active && sub_q == 0u) {
+            acc += static_cast<float>(d) * (ws * as);
+        }
+    }
+    const std::uint32_t rem = cols & 31u;
+    if (rem > 0u && lane < rem) {
+        const std::uint32_t base = full_blocks * 32u;
+        const float as = __ldg(blk_scales + full_blocks);
+        const std::uint8_t *bp = rp + static_cast<std::uint64_t>(full_blocks) * 34u;
+        const float ws = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bp)));
+        acc += static_cast<float>(static_cast<std::int8_t>(bp[2u + lane])) *
+               static_cast<float>(q8_input[base + lane]) * (ws * as);
+    }
+    acc = warp_sum_f32(acc);
+    if (lane == 0u) output[row] = acc;
+}
+
+__global__ void q8_0_gemm_q8_1_dp4a_tiled(const std::uint8_t *weights,
+                                          const std::int8_t *q8_input,
+                                          const float *blk_scales,
+                                          float *output,
+                                          std::uint32_t batch,
+                                          std::uint32_t rows,
+                                          std::uint32_t cols,
+                                          std::uint32_t padded_k,
+                                          std::uint32_t scale_stride,
+                                          std::uint32_t output_stride,
+                                          std::uint64_t weight_row_bytes) {
+    const std::uint32_t warp = threadIdx.x >> 5;
+    const std::uint32_t lane = threadIdx.x & 31u;
+    const std::uint32_t row = blockIdx.x * 4u + warp;
+    const std::uint32_t token_base = blockIdx.y * 8u;
+    if (row >= rows || token_base >= batch) return;
+
+    const std::uint32_t tile_tokens = qwn_min_u32(8u, batch - token_base);
+    const std::uint8_t *row_ptr = weights + static_cast<std::uint64_t>(row) * weight_row_bytes;
+    const std::uint32_t full_blocks = cols >> 5;
+    const std::uint32_t loop_limit = (full_blocks + 3u) & ~3u;
+    const std::uint32_t sub_blk = lane >> 3;
+    const std::uint32_t sub_q = lane & 7u;
+
+    float acc[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+    for (std::uint32_t base_blk = 0u; base_blk < loop_limit; base_blk += 4u) {
+        const std::uint32_t blk = base_blk + sub_blk;
+        const bool active = (blk < full_blocks);
+        float ws = 0.0f;
+        int w4 = 0;
+        if (active) {
+            const std::uint8_t *bp = row_ptr + static_cast<std::uint64_t>(blk) * 34u;
+            ws = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bp)));
+            w4 = load_i32_2aligned(bp + 2u + sub_q * 4u);
+        }
+        for (std::uint32_t t = 0u; t < tile_tokens; t++) {
+            const std::uint32_t tok = token_base + t;
+            int d = 0;
+            float as = 0.0f;
+            if (active) {
+                const std::int8_t *qp = q8_input + static_cast<std::uint64_t>(tok) * padded_k + blk * 32u + sub_q * 4u;
+                as = __ldg(blk_scales + static_cast<std::uint64_t>(tok) * scale_stride + blk);
+                d = __dp4a(w4, *reinterpret_cast<const int *>(qp), 0);
+            }
+            acc[t] += static_cast<float>(d) * (ws * as);
+        }
+    }
+    const std::uint32_t rem = cols & 31u;
+    if (rem > 0u && lane < rem) {
+        const std::uint8_t *bp = row_ptr + static_cast<std::uint64_t>(full_blocks) * 34u;
+        const float ws = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bp)));
+        const float wv = static_cast<float>(static_cast<std::int8_t>(bp[2u + lane])) * ws;
+        const std::uint32_t base = full_blocks * 32u + lane;
+        for (std::uint32_t t = 0u; t < tile_tokens; t++) {
+            const std::uint32_t tok = token_base + t;
+            const float as = __ldg(blk_scales + static_cast<std::uint64_t>(tok) * scale_stride + full_blocks);
+            acc[t] += wv * static_cast<float>(q8_input[static_cast<std::uint64_t>(tok) * padded_k + base]) * as;
+        }
+    }
+    for (std::uint32_t t = 0u; t < tile_tokens; t++) {
+        const float s = warp_sum_f32(acc[t]);
+        if (lane == 0u) output[static_cast<std::uint64_t>(token_base + t) * output_stride + row] = s;
+    }
+}
+
+__global__ void q8_0_gate_up_swiglu_q8_1_dp4a(const std::uint8_t *gate_w,
+                                              const std::uint8_t *up_w,
+                                              const std::int8_t *q8_input,
+                                              const float *blk_scales,
+                                              float *output,
+                                              std::uint32_t rows,
+                                              std::uint32_t cols,
+                                              std::uint64_t gate_row_bytes,
+                                              std::uint64_t up_row_bytes) {
+    const std::uint32_t warp = threadIdx.x >> 5;
+    const std::uint32_t lane = threadIdx.x & 31u;
+    const std::uint32_t row = blockIdx.x * 4u + warp;
+    if (row >= rows) return;
+
+    const std::uint8_t *gp = gate_w + static_cast<std::uint64_t>(row) * gate_row_bytes;
+    const std::uint8_t *up = up_w + static_cast<std::uint64_t>(row) * up_row_bytes;
+    const std::uint32_t full_blocks = cols >> 5;
+    const std::uint32_t loop_limit = (full_blocks + 3u) & ~3u;
+    const std::uint32_t sub_blk = lane >> 3;
+    const std::uint32_t sub_q = lane & 7u;
+
+    float acc_g = 0.0f;
+    float acc_u = 0.0f;
+    for (std::uint32_t base_blk = 0u; base_blk < loop_limit; base_blk += 4u) {
+        const std::uint32_t blk = base_blk + sub_blk;
+        const bool active = (blk < full_blocks);
+        int dg = 0, du = 0;
+        float wsg = 0.0f, wsu = 0.0f, as = 0.0f;
+        if (active) {
+            const int a4 = *reinterpret_cast<const int *>(q8_input + blk * 32u + sub_q * 4u);
+            as = __ldg(blk_scales + blk);
+            const std::uint8_t *bg = gp + static_cast<std::uint64_t>(blk) * 34u;
+            const std::uint8_t *bu = up + static_cast<std::uint64_t>(blk) * 34u;
+            wsg = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bg)));
+            wsu = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bu)));
+            dg = __dp4a(load_i32_2aligned(bg + 2u + sub_q * 4u), a4, 0);
+            du = __dp4a(load_i32_2aligned(bu + 2u + sub_q * 4u), a4, 0);
+        }
+        dg += __shfl_xor_sync(0xffffffffu, dg, 4);
+        dg += __shfl_xor_sync(0xffffffffu, dg, 2);
+        dg += __shfl_xor_sync(0xffffffffu, dg, 1);
+        du += __shfl_xor_sync(0xffffffffu, du, 4);
+        du += __shfl_xor_sync(0xffffffffu, du, 2);
+        du += __shfl_xor_sync(0xffffffffu, du, 1);
+        if (active && sub_q == 0u) {
+            acc_g += static_cast<float>(dg) * (wsg * as);
+            acc_u += static_cast<float>(du) * (wsu * as);
+        }
+    }
+    const std::uint32_t rem = cols & 31u;
+    if (rem > 0u && lane < rem) {
+        const std::uint32_t base = full_blocks * 32u;
+        const float as = __ldg(blk_scales + full_blocks);
+        const float a = static_cast<float>(q8_input[base + lane]);
+        const std::uint8_t *bg = gp + static_cast<std::uint64_t>(full_blocks) * 34u;
+        const std::uint8_t *bu = up + static_cast<std::uint64_t>(full_blocks) * 34u;
+        const float wsg = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bg)));
+        const float wsu = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bu)));
+        acc_g += static_cast<float>(static_cast<std::int8_t>(bg[2u + lane])) * a * (wsg * as);
+        acc_u += static_cast<float>(static_cast<std::int8_t>(bu[2u + lane])) * a * (wsu * as);
+    }
+    acc_g = warp_sum_f32(acc_g);
+    acc_u = warp_sum_f32(acc_u);
+    if (lane == 0u) output[row] = (acc_g / (1.0f + expf(-acc_g))) * acc_u;
+}
+
+__global__ void q4_0_gemm_q8_tiled(const std::uint8_t *weights,
+                                   const std::int8_t *q8_input,
+                                   const float *input_scales,
+                                   float *output,
+                                   std::uint32_t batch,
+                                   std::uint32_t rows,
+                                   std::uint32_t cols,
+                                   std::uint32_t input_stride,
+                                   std::uint32_t output_stride,
+                                   std::uint64_t weight_row_bytes) {
+    const std::uint32_t warp = threadIdx.x >> 5;
+    const std::uint32_t lane = threadIdx.x & 31u;
+    const std::uint32_t row = blockIdx.x * 4u + warp;
+    const std::uint32_t token_base = blockIdx.y * 8u;
+    if (row >= rows || token_base >= batch) return;
+
+    const std::uint32_t tile_tokens = qwn_min_u32(8u, batch - token_base);
+    const std::uint8_t *row_ptr = weights + static_cast<std::uint64_t>(row) * weight_row_bytes;
+    float acc[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+
+    for (std::uint32_t idx = lane * 4u; idx < cols; idx += 128u) {
+        const std::uint32_t blk = idx >> 5;
+        const std::uint32_t sub = (idx & 31u) >> 2;
+        const std::uint8_t *packed = row_ptr + static_cast<std::uint64_t>(blk) * 18u;
+        const float scale = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(packed)));
+        const std::uint16_t nib16 = __ldg(reinterpret_cast<const std::uint16_t *>(packed + 2u + sub * 2u));
+        const int b0 = nib16 & 0xff;
+        const int b1 = nib16 >> 8;
+        if (idx + 3u < cols) {
+            const int q0 = (b0 & 15) - 8;
+            const int q1 = (b0 >> 4) - 8;
+            const int q2 = (b1 & 15) - 8;
+            const int q3 = (b1 >> 4) - 8;
+            const int w4 = (q0 & 0xff) | ((q1 & 0xff) << 8) | ((q2 & 0xff) << 16) | ((q3 & 0xff) << 24);
+            for (std::uint32_t t = 0u; t < tile_tokens; t++) {
+                const int a4 = load_int8x4(q8_input + static_cast<std::uint64_t>(token_base + t) * input_stride + idx);
+                acc[t] += static_cast<float>(__dp4a(w4, a4, 0)) * scale;
+            }
+        } else {
+            for (std::uint32_t t = 0u; t < tile_tokens; t++) {
+                const std::int8_t *ip = q8_input + static_cast<std::uint64_t>(token_base + t) * input_stride;
+                int dot = ((b0 & 15) - 8) * static_cast<int>(ip[idx]);
+                if (idx + 1u < cols) dot += ((b0 >> 4) - 8) * static_cast<int>(ip[idx + 1u]);
+                if (idx + 2u < cols) dot += ((b1 & 15) - 8) * static_cast<int>(ip[idx + 2u]);
+                acc[t] += static_cast<float>(dot) * scale;
+            }
+        }
+    }
+    for (std::uint32_t t = 0u; t < tile_tokens; t++) {
+        const float s = warp_sum_f32(acc[t]);
+        if (lane == 0u) output[static_cast<std::uint64_t>(token_base + t) * output_stride + row] = s * input_scales[token_base + t];
     }
 }
 
@@ -902,6 +1651,43 @@ __global__ void k_rmsnorm(const float *x, const float *w, float *out,
         dst[i] = src[i] * inv * __ldg(w + i);
 }
 
+/* Fused residual add (+ optional bias) followed immediately by RMSNorm. */
+__global__ void k_vec_add_bias_rmsnorm(float * __restrict__ x,
+                                       float * __restrict__ xb,
+                                       const float * __restrict__ bias,
+                                       const float * __restrict__ norm_w,
+                                       std::uint32_t batch,
+                                       std::uint32_t dim,
+                                       float eps) {
+    const std::uint32_t b = blockIdx.x;
+    if (b >= batch) return;
+    float *rx = x + static_cast<std::uint64_t>(b) * dim;
+    float *rxb = xb + static_cast<std::uint64_t>(b) * dim;
+
+    float ss = 0.0f;
+    for (std::uint32_t i = threadIdx.x; i < dim; i += blockDim.x) {
+        float v = rx[i] + rxb[i] + (bias ? __ldg(bias + i) : 0.0f);
+        rx[i] = v;
+        ss += v * v;
+    }
+    ss = warp_allreduce_sum_f32(ss);
+    __shared__ float sm[8];
+    const int warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x & 31;
+    if (lane == 0) sm[warp] = ss;
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float tot = 0.0f;
+        const int nwarps = blockDim.x >> 5;
+        for (int w = 0; w < nwarps; w++) tot += sm[w];
+        sm[0] = rsqrtf(tot / static_cast<float>(dim) + eps);
+    }
+    __syncthreads();
+    const float inv = sm[0];
+    for (std::uint32_t i = threadIdx.x; i < dim; i += blockDim.x)
+        rxb[i] = rx[i] * inv * __ldg(norm_w + i);
+}
+
 __global__ void k_head_rmsnorm(float *x, const float *w, std::uint32_t batch,
                                std::uint32_t heads, std::uint32_t dim, float eps) {
     const std::uint32_t h = blockIdx.x;
@@ -967,17 +1753,24 @@ __global__ void k_add_bias_split_qgate(const float *hidden, const float *bias,
     }
 }
 
-__global__ void k_rope_batch(float *vec, const float *cos_tab, const float *sin_tab,
-                             std::uint32_t start_pos, std::uint32_t batch,
-                             std::uint32_t heads, std::uint32_t stride,
-                             std::uint32_t rotary_dim, std::uint32_t rope_half,
-                             std::uint32_t max_ctx, float theta) {
-    const std::uint32_t h = blockIdx.x;
+__global__ void k_rope_qk_batch(float *q_vec, float *k_vec,
+                                const float *cos_tab, const float *sin_tab,
+                                std::uint32_t start_pos, const std::uint32_t *d_pos,
+                                std::uint32_t batch, std::uint32_t q_heads,
+                                std::uint32_t kv_heads, std::uint32_t stride,
+                                std::uint32_t rotary_dim, std::uint32_t rope_half,
+                                std::uint32_t max_ctx, float theta) {
+    const std::uint32_t gh = blockIdx.x;
     const std::uint32_t b = blockIdx.y;
-    if (h >= heads || b >= batch) return;
-    const std::uint32_t pos = start_pos + b;
+    if (gh >= q_heads + kv_heads || b >= batch) return;
+    const std::uint32_t base_pos = d_pos ? *d_pos : start_pos;
+    const std::uint32_t pos = base_pos + b;
     const std::uint32_t half = rotary_dim >> 1;
-    float *row = vec + (static_cast<std::uint64_t>(b) * heads + h) * stride;
+    const bool is_q = (gh < q_heads);
+    const std::uint32_t h = is_q ? gh : (gh - q_heads);
+    const std::uint32_t heads = is_q ? q_heads : kv_heads;
+    float *base_ptr = is_q ? q_vec : k_vec;
+    float *row = base_ptr + (static_cast<std::uint64_t>(b) * heads + h) * stride;
     const bool use_tab = (cos_tab != nullptr && pos < max_ctx && rope_half >= half);
     for (std::uint32_t i = threadIdx.x; i < half; i += blockDim.x) {
         float c, s;
@@ -998,13 +1791,14 @@ __global__ void k_rope_batch(float *vec, const float *cos_tab, const float *sin_
 
 __global__ void k_kv_append_fp16(const float *k, const float *v,
                                  std::uint16_t *k_cache, std::uint16_t *v_cache,
-                                 std::uint32_t start_pos, std::uint32_t batch,
-                                 std::uint32_t kv_dim) {
+                                 std::uint32_t start_pos, const std::uint32_t *d_pos,
+                                 std::uint32_t batch, std::uint32_t kv_dim) {
     const std::uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
     const std::uint32_t b = blockIdx.y;
     if (b >= batch || i >= kv_dim) return;
+    const std::uint32_t base_pos = d_pos ? *d_pos : start_pos;
     const std::uint64_t src_off = static_cast<std::uint64_t>(b) * kv_dim + i;
-    const std::uint64_t dst_off = static_cast<std::uint64_t>(start_pos + b) * kv_dim + i;
+    const std::uint64_t dst_off = static_cast<std::uint64_t>(base_pos + b) * kv_dim + i;
     __half hk = __float2half(k[src_off]);
     __half hv = __float2half(v[src_off]);
     std::uint16_t uk, uv;
@@ -1025,6 +1819,7 @@ __global__ void k_attention_fp16_online(const float *q,
                                         const float *gate,
                                         float *ctx,
                                         std::uint32_t start_pos,
+                                        const std::uint32_t *d_pos,
                                         std::uint32_t batch,
                                         std::uint32_t H,
                                         std::uint32_t HK,
@@ -1036,7 +1831,7 @@ __global__ void k_attention_fp16_online(const float *q,
     if (h >= H || b >= batch) return;
     const std::uint32_t warp = threadIdx.x >> 5;
     const std::uint32_t lane = threadIdx.x & 31u;
-    const std::uint32_t pos_max = start_pos + b;
+    const std::uint32_t pos_max = (d_pos ? *d_pos : start_pos) + b;
     const std::uint32_t kh = (HK > 0u) ? ((h * HK) / H) : 0u;
     const std::uint32_t kv_dim = HK * hd;
     const std::uint32_t kv_head_off = kh * hd;
@@ -1241,6 +2036,66 @@ __global__ void k_gdn_recurrent_batch(const float *qkv, float *state,
     if (tid + 128u < sd) row_ptr[tid + 128u] = s1;
 }
 
+/* Warp-per-row GDN recurrence for sd==128: zero __syncthreads() per token! */
+__global__ void k_gdn_recurrent_batch_sd128(const float * __restrict__ qkv,
+                                            float * __restrict__ state,
+                                            const float * __restrict__ alpha_in,
+                                            const float * __restrict__ beta_in,
+                                            const float * __restrict__ a_vec,
+                                            const float * __restrict__ dt_vec,
+                                            float * __restrict__ out,
+                                            std::uint32_t batch,
+                                            std::uint32_t inner, std::uint32_t qk,
+                                            std::uint32_t groups, std::uint32_t q_heads) {
+    const std::uint32_t warp = threadIdx.x >> 5;
+    const std::uint32_t lane = threadIdx.x & 31u;
+    const std::uint32_t h = blockIdx.x;
+    const std::uint32_t j = blockIdx.y * 4u + warp;
+    if (h >= groups || j >= 128u) return;
+    const std::uint32_t kh = h / (groups / q_heads);
+    const std::uint32_t vdim = groups * 128u;
+    const float ah = __ldg(a_vec + h);
+    const float dth = __ldg(dt_vec + h);
+    const float inv_sqrt_sd = rsqrtf(128.0f);
+
+    float *row_ptr = state + (static_cast<std::uint64_t>(h) * 128u + j) * 128u;
+    float s0 = row_ptr[lane];
+    float s1 = row_ptr[lane + 32u];
+    float s2 = row_ptr[lane + 64u];
+    float s3 = row_ptr[lane + 96u];
+
+    for (std::uint32_t b = 0; b < batch; b++) {
+        const float *qkv_b = qkv + static_cast<std::uint64_t>(b) * inner;
+        const float *qr = qkv_b + kh * 128u;
+        const float *kr = qkv_b + qk + kh * 128u;
+        const float vrj = __ldg(qkv_b + 2u * qk + h * 128u + j);
+        const float decay_arg = __ldg(alpha_in + static_cast<std::uint64_t>(b) * groups + h) + dth;
+        const float decay = expf(fmaxf(-60.0f, fminf(20.0f, ah * dev_softplus(decay_arg))));
+        const float beta = dev_sigmoid(__ldg(beta_in + static_cast<std::uint64_t>(b) * groups + h));
+
+        const float k0 = __ldg(kr + lane);
+        const float k1 = __ldg(kr + lane + 32u);
+        const float k2 = __ldg(kr + lane + 64u);
+        const float k3 = __ldg(kr + lane + 96u);
+        const float q0 = __ldg(qr + lane);
+        const float q1 = __ldg(qr + lane + 32u);
+        const float q2 = __ldg(qr + lane + 64u);
+        const float q3 = __ldg(qr + lane + 96u);
+
+        s0 *= decay; s1 *= decay; s2 *= decay; s3 *= decay;
+        const float dot = warp_allreduce_sum_f32(s0 * k0 + s1 * k1 + s2 * k2 + s3 * k3);
+        const float delta = (vrj - dot) * beta;
+        s0 += delta * k0; s1 += delta * k1; s2 += delta * k2; s3 += delta * k3;
+        const float qdot = warp_allreduce_sum_f32(s0 * q0 + s1 * q1 + s2 * q2 + s3 * q3);
+        if (lane == 0u)
+            out[static_cast<std::uint64_t>(b) * vdim + h * 128u + j] = qdot * inv_sqrt_sd;
+    }
+    row_ptr[lane] = s0;
+    row_ptr[lane + 32u] = s1;
+    row_ptr[lane + 64u] = s2;
+    row_ptr[lane + 96u] = s3;
+}
+
 __global__ void k_gdn_norm_gate_batch(float *out, const float *gate, const float *norm_w,
                                       std::uint32_t batch, std::uint32_t groups,
                                       std::uint32_t sd, float eps) {
@@ -1294,6 +2149,568 @@ __global__ void k_vec_add_bias(float *dst, const float *src, const float *bias,
     float s = src[off];
     if (bias) s += __ldg(bias + i);
     dst[off] += s;
+}
+
+__global__ void k_moe_topk_softmax(const float *scores,
+                                     std::uint32_t batch,
+                                     std::uint32_t expert_count,
+                                     std::uint32_t topk,
+                                     std::uint32_t norm_topk,
+                                     std::int32_t *out_ids,
+                                     float *out_weights) {
+    const std::uint32_t b = blockIdx.x;
+    if (b >= batch || threadIdx.x != 0u) return;
+    const float *srow = scores + static_cast<std::uint64_t>(b) * expert_count;
+    std::int32_t sel[16];
+    float w[16];
+    const std::uint32_t K = qwn_min_u32(topk, 16u);
+    for (std::uint32_t k = 0u; k < K; k++) { sel[k] = -1; w[k] = -INFINITY; }
+    for (std::uint32_t e = 0u; e < expert_count; e++) {
+        const float sc = srow[e];
+        for (std::uint32_t k = 0u; k < K; k++) {
+            if (sc > w[k]) {
+                for (std::uint32_t move = K - 1u; move > k; move--) {
+                    sel[move] = sel[move - 1u]; w[move] = w[move - 1u];
+                }
+                sel[k] = static_cast<std::int32_t>(e); w[k] = sc;
+                break;
+            }
+        }
+    }
+    const float peak = w[0];
+    float denom = 0.0f;
+    if (norm_topk) {
+        for (std::uint32_t k = 0u; k < K; k++) { w[k] = expf(w[k] - peak); denom += w[k]; }
+    } else {
+        float all_peak = srow[0];
+        for (std::uint32_t e = 1u; e < expert_count; e++) if (srow[e] > all_peak) all_peak = srow[e];
+        for (std::uint32_t e = 0u; e < expert_count; e++) denom += expf(srow[e] - all_peak);
+        for (std::uint32_t k = 0u; k < K; k++) w[k] = expf(w[k] - all_peak);
+    }
+    const float inv_d = (denom > 0.0f && isfinite(denom)) ? (1.0f / denom) : 0.0f;
+    std::int32_t *id_out = out_ids + static_cast<std::uint64_t>(b) * K;
+    float *w_out = out_weights + static_cast<std::uint64_t>(b) * K;
+    for (std::uint32_t k = 0u; k < K; k++) { id_out[k] = sel[k]; w_out[k] = w[k] * inv_d; }
+}
+
+__global__ void k_moe_gate_up_swiglu_q8_0_q8_1_dp4a(const std::uint8_t *gate_slab,
+                                                    const std::uint8_t *up_slab,
+                                                    std::uint64_t expert_bytes,
+                                                    std::uint64_t row_bytes,
+                                                    const std::int8_t *q8_input,
+                                                    const float *blk_scales,
+                                                    const std::int32_t *expert_ids,
+                                                    float *out_hidden,
+                                                    std::uint32_t batch,
+                                                    std::uint32_t topk,
+                                                    std::uint32_t rows,
+                                                    std::uint32_t cols,
+                                                    std::uint32_t padded_k,
+                                                    std::uint32_t scale_stride) {
+    const std::uint32_t warp = threadIdx.x >> 5;
+    const std::uint32_t lane = threadIdx.x & 31u;
+    const std::uint32_t row = blockIdx.x * 4u + warp;
+    const std::uint32_t k = blockIdx.y;
+    const std::uint32_t b = blockIdx.z;
+    if (b >= batch || k >= topk || row >= rows) return;
+
+    const std::int32_t eid = __ldg(expert_ids + static_cast<std::uint64_t>(b) * topk + k);
+    if (eid < 0) return;
+
+    const std::uint64_t w_off = static_cast<std::uint64_t>(eid) * expert_bytes +
+                                static_cast<std::uint64_t>(row) * row_bytes;
+    const std::uint8_t *gp = gate_slab + w_off;
+    const std::uint8_t *up = up_slab + w_off;
+    const std::int8_t *x_q8 = q8_input + static_cast<std::uint64_t>(b) * padded_k;
+    const float *x_sc = blk_scales + static_cast<std::uint64_t>(b) * scale_stride;
+    const std::uint32_t full_blocks = cols >> 5;
+    const std::uint32_t loop_limit = (full_blocks + 3u) & ~3u;
+    const std::uint32_t sub_blk = lane >> 3;
+    const std::uint32_t sub_q = lane & 7u;
+
+    float acc_g = 0.0f, acc_u = 0.0f;
+    for (std::uint32_t base_blk = 0u; base_blk < loop_limit; base_blk += 4u) {
+        const std::uint32_t blk = base_blk + sub_blk;
+        const bool active = (blk < full_blocks);
+        int dg = 0, du = 0;
+        float wsg = 0.0f, wsu = 0.0f, as = 0.0f;
+        if (active) {
+            const int a4 = *reinterpret_cast<const int *>(x_q8 + blk * 32u + sub_q * 4u);
+            as = __ldg(x_sc + blk);
+            const std::uint8_t *bg = gp + static_cast<std::uint64_t>(blk) * 34u;
+            const std::uint8_t *bu = up + static_cast<std::uint64_t>(blk) * 34u;
+            wsg = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bg)));
+            wsu = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bu)));
+            dg = __dp4a(load_i32_2aligned(bg + 2u + sub_q * 4u), a4, 0);
+            du = __dp4a(load_i32_2aligned(bu + 2u + sub_q * 4u), a4, 0);
+        }
+        dg += __shfl_xor_sync(0xffffffffu, dg, 4); dg += __shfl_xor_sync(0xffffffffu, dg, 2); dg += __shfl_xor_sync(0xffffffffu, dg, 1);
+        du += __shfl_xor_sync(0xffffffffu, du, 4); du += __shfl_xor_sync(0xffffffffu, du, 2); du += __shfl_xor_sync(0xffffffffu, du, 1);
+        if (active && sub_q == 0u) {
+            acc_g += static_cast<float>(dg) * (wsg * as);
+            acc_u += static_cast<float>(du) * (wsu * as);
+        }
+    }
+    acc_g = warp_sum_f32(acc_g); acc_u = warp_sum_f32(acc_u);
+    if (lane == 0u) {
+        out_hidden[(static_cast<std::uint64_t>(b) * topk + k) * rows + row] =
+            (acc_g / (1.0f + expf(-acc_g))) * acc_u;
+    }
+}
+
+__global__ void k_moe_gate_up_swiglu_q8_0_f32(const std::uint8_t *gate_slab,
+                                              const std::uint8_t *up_slab,
+                                              std::uint64_t expert_bytes,
+                                              std::uint64_t row_bytes,
+                                              const float *f32_input,
+                                              const std::int32_t *expert_ids,
+                                              float *out_hidden,
+                                              std::uint32_t batch,
+                                              std::uint32_t topk,
+                                              std::uint32_t rows,
+                                              std::uint32_t cols) {
+    const std::uint32_t warp = threadIdx.x >> 5;
+    const std::uint32_t lane = threadIdx.x & 31u;
+    const std::uint32_t row = blockIdx.x * 4u + warp;
+    const std::uint32_t k = blockIdx.y;
+    const std::uint32_t b = blockIdx.z;
+    if (b >= batch || k >= topk || row >= rows) return;
+
+    const std::int32_t eid = __ldg(expert_ids + static_cast<std::uint64_t>(b) * topk + k);
+    if (eid < 0) return;
+
+    const std::uint64_t w_off = static_cast<std::uint64_t>(eid) * expert_bytes +
+                                static_cast<std::uint64_t>(row) * row_bytes;
+    const std::uint8_t *gp = gate_slab + w_off;
+    const std::uint8_t *up = up_slab + w_off;
+    const float *xp = f32_input + static_cast<std::uint64_t>(b) * cols;
+    const std::uint32_t blocks = (cols + 31u) / 32u;
+    const std::uint32_t blk_in_warp = lane >> 2;
+    const std::uint32_t sub = lane & 3u;
+
+    float acc_g = 0.0f, acc_u = 0.0f;
+    for (std::uint32_t blk = blk_in_warp; blk < blocks; blk += 8u) {
+        const std::uint32_t idx = blk * 32u + sub * 8u;
+        if (idx >= cols) break;
+        const std::uint8_t *bg = gp + static_cast<std::uint64_t>(blk) * 34u;
+        const std::uint8_t *bu = up + static_cast<std::uint64_t>(blk) * 34u;
+        const float wsg = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bg)));
+        const float wsu = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bu)));
+        if (idx + 7u < cols) {
+            float4 xa, xb;
+            if ((reinterpret_cast<std::uintptr_t>(xp + idx) & 15u) == 0u) {
+                xa = *reinterpret_cast<const float4 *>(xp + idx);
+                xb = *reinterpret_cast<const float4 *>(xp + idx + 4u);
+            } else {
+                xa.x = __ldg(xp + idx);      xa.y = __ldg(xp + idx + 1u);
+                xa.z = __ldg(xp + idx + 2u); xa.w = __ldg(xp + idx + 3u);
+                xb.x = __ldg(xp + idx + 4u); xb.y = __ldg(xp + idx + 5u);
+                xb.z = __ldg(xp + idx + 6u); xb.w = __ldg(xp + idx + 7u);
+            }
+            const int g04 = load_i32_2aligned(bg + 2u + sub * 8u);
+            const int g48 = load_i32_2aligned(bg + 6u + sub * 8u);
+            const int u04 = load_i32_2aligned(bu + 2u + sub * 8u);
+            const int u48 = load_i32_2aligned(bu + 6u + sub * 8u);
+            acc_g += wsg * (
+                (static_cast<float>(static_cast<std::int8_t>(g04 & 0xff)) * xa.x +
+                 static_cast<float>(static_cast<std::int8_t>((g04 >> 8) & 0xff)) * xa.y +
+                 static_cast<float>(static_cast<std::int8_t>((g04 >> 16) & 0xff)) * xa.z +
+                 static_cast<float>(static_cast<std::int8_t>((g04 >> 24) & 0xff)) * xa.w) +
+                (static_cast<float>(static_cast<std::int8_t>(g48 & 0xff)) * xb.x +
+                 static_cast<float>(static_cast<std::int8_t>((g48 >> 8) & 0xff)) * xb.y +
+                 static_cast<float>(static_cast<std::int8_t>((g48 >> 16) & 0xff)) * xb.z +
+                 static_cast<float>(static_cast<std::int8_t>((g48 >> 24) & 0xff)) * xb.w));
+            acc_u += wsu * (
+                (static_cast<float>(static_cast<std::int8_t>(u04 & 0xff)) * xa.x +
+                 static_cast<float>(static_cast<std::int8_t>((u04 >> 8) & 0xff)) * xa.y +
+                 static_cast<float>(static_cast<std::int8_t>((u04 >> 16) & 0xff)) * xa.z +
+                 static_cast<float>(static_cast<std::int8_t>((u04 >> 24) & 0xff)) * xa.w) +
+                (static_cast<float>(static_cast<std::int8_t>(u48 & 0xff)) * xb.x +
+                 static_cast<float>(static_cast<std::int8_t>((u48 >> 8) & 0xff)) * xb.y +
+                 static_cast<float>(static_cast<std::int8_t>((u48 >> 16) & 0xff)) * xb.z +
+                 static_cast<float>(static_cast<std::int8_t>((u48 >> 24) & 0xff)) * xb.w));
+        } else {
+            for (std::uint32_t j = 0u; j < 8u && idx + j < cols; j++) {
+                const float xv = __ldg(xp + idx + j);
+                acc_g += static_cast<float>(static_cast<std::int8_t>(bg[2u + sub * 8u + j])) * wsg * xv;
+                acc_u += static_cast<float>(static_cast<std::int8_t>(bu[2u + sub * 8u + j])) * wsu * xv;
+            }
+        }
+    }
+    acc_g = warp_sum_f32(acc_g); acc_u = warp_sum_f32(acc_u);
+    if (lane == 0u) {
+        out_hidden[(static_cast<std::uint64_t>(b) * topk + k) * rows + row] =
+            (acc_g / (1.0f + expf(-acc_g))) * acc_u;
+    }
+}
+
+__global__ void k_moe_down_combine_q8_0_q8_1_dp4a(const std::uint8_t *down_slab,
+                                                  std::uint64_t expert_bytes,
+                                                  std::uint64_t row_bytes,
+                                                  const std::int8_t *moe_q8,
+                                                  const float *moe_blk_scales,
+                                                  const std::int32_t *expert_ids,
+                                                  const float *expert_weights,
+                                                  float *d_x,
+                                                  std::uint32_t batch,
+                                                  std::uint32_t topk,
+                                                  std::uint32_t rows,
+                                                  std::uint32_t cols,
+                                                  std::uint32_t padded_k,
+                                                  std::uint32_t scale_stride) {
+    const std::uint32_t warp = threadIdx.x >> 5;
+    const std::uint32_t lane = threadIdx.x & 31u;
+    const std::uint32_t row = blockIdx.x * 4u + warp;
+    const std::uint32_t b = blockIdx.y;
+    if (b >= batch || row >= rows) return;
+
+    const std::uint32_t full_blocks = cols >> 5;
+    const std::uint32_t loop_limit = (full_blocks + 3u) & ~3u;
+    const std::uint32_t sub_blk = lane >> 3;
+    const std::uint32_t sub_q = lane & 7u;
+
+    float total = 0.0f;
+    for (std::uint32_t k = 0u; k < topk; k++) {
+        const std::int32_t eid = __ldg(expert_ids + static_cast<std::uint64_t>(b) * topk + k);
+        if (eid < 0) continue;
+        const float wt = __ldg(expert_weights + static_cast<std::uint64_t>(b) * topk + k);
+        const std::uint8_t *dp = down_slab + static_cast<std::uint64_t>(eid) * expert_bytes +
+                                 static_cast<std::uint64_t>(row) * row_bytes;
+        const std::int8_t *mq = moe_q8 + (static_cast<std::uint64_t>(b) * topk + k) * padded_k;
+        const float *ms = moe_blk_scales + (static_cast<std::uint64_t>(b) * topk + k) * scale_stride;
+
+        float acc = 0.0f;
+        for (std::uint32_t base_blk = 0u; base_blk < loop_limit; base_blk += 4u) {
+            const std::uint32_t blk = base_blk + sub_blk;
+            const bool active = (blk < full_blocks);
+            int d = 0;
+            float ws = 0.0f, as = 0.0f;
+            if (active) {
+                const int a4 = *reinterpret_cast<const int *>(mq + blk * 32u + sub_q * 4u);
+                as = __ldg(ms + blk);
+                const std::uint8_t *bd = dp + static_cast<std::uint64_t>(blk) * 34u;
+                ws = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bd)));
+                d = __dp4a(load_i32_2aligned(bd + 2u + sub_q * 4u), a4, 0);
+            }
+            d += __shfl_xor_sync(0xffffffffu, d, 4); d += __shfl_xor_sync(0xffffffffu, d, 2); d += __shfl_xor_sync(0xffffffffu, d, 1);
+            if (active && sub_q == 0u) acc += static_cast<float>(d) * (ws * as);
+        }
+        total += wt * acc;
+    }
+    total = warp_sum_f32(total);
+    if (lane == 0u) d_x[static_cast<std::uint64_t>(b) * rows + row] += total;
+}
+
+__global__ void k_moe_down_combine_q8_0_f32(const std::uint8_t *down_slab,
+                                            std::uint64_t expert_bytes,
+                                            std::uint64_t row_bytes,
+                                            const float *moe_hidden,
+                                            const std::int32_t *expert_ids,
+                                            const float *expert_weights,
+                                            float *d_x,
+                                            std::uint32_t batch,
+                                            std::uint32_t topk,
+                                            std::uint32_t rows,
+                                            std::uint32_t cols) {
+    const std::uint32_t warp = threadIdx.x >> 5;
+    const std::uint32_t lane = threadIdx.x & 31u;
+    const std::uint32_t row = blockIdx.x * 4u + warp;
+    const std::uint32_t b = blockIdx.y;
+    if (b >= batch || row >= rows) return;
+
+    const std::uint32_t blocks = (cols + 31u) / 32u;
+    const std::uint32_t blk_in_warp = lane >> 2;
+    const std::uint32_t sub = lane & 3u;
+    float total = 0.0f;
+    for (std::uint32_t k = 0u; k < topk; k++) {
+        const std::int32_t eid = __ldg(expert_ids + static_cast<std::uint64_t>(b) * topk + k);
+        if (eid < 0) continue;
+        const float wt = __ldg(expert_weights + static_cast<std::uint64_t>(b) * topk + k);
+        const std::uint8_t *dp = down_slab + static_cast<std::uint64_t>(eid) * expert_bytes +
+                                 static_cast<std::uint64_t>(row) * row_bytes;
+        const float *mh = moe_hidden + (static_cast<std::uint64_t>(b) * topk + k) * cols;
+        float acc = 0.0f;
+        for (std::uint32_t blk = blk_in_warp; blk < blocks; blk += 8u) {
+            const std::uint32_t idx = blk * 32u + sub * 8u;
+            if (idx >= cols) break;
+            const std::uint8_t *bd = dp + static_cast<std::uint64_t>(blk) * 34u;
+            const float ws = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bd)));
+            if (idx + 7u < cols) {
+                float4 xa, xb;
+                if ((reinterpret_cast<std::uintptr_t>(mh + idx) & 15u) == 0u) {
+                    xa = *reinterpret_cast<const float4 *>(mh + idx);
+                    xb = *reinterpret_cast<const float4 *>(mh + idx + 4u);
+                } else {
+                    xa.x = __ldg(mh + idx);      xa.y = __ldg(mh + idx + 1u);
+                    xa.z = __ldg(mh + idx + 2u); xa.w = __ldg(mh + idx + 3u);
+                    xb.x = __ldg(mh + idx + 4u); xb.y = __ldg(mh + idx + 5u);
+                    xb.z = __ldg(mh + idx + 6u); xb.w = __ldg(mh + idx + 7u);
+                }
+                const int d04 = load_i32_2aligned(bd + 2u + sub * 8u);
+                const int d48 = load_i32_2aligned(bd + 6u + sub * 8u);
+                acc += ws * (
+                    (static_cast<float>(static_cast<std::int8_t>(d04 & 0xff)) * xa.x +
+                     static_cast<float>(static_cast<std::int8_t>((d04 >> 8) & 0xff)) * xa.y +
+                     static_cast<float>(static_cast<std::int8_t>((d04 >> 16) & 0xff)) * xa.z +
+                     static_cast<float>(static_cast<std::int8_t>((d04 >> 24) & 0xff)) * xa.w) +
+                    (static_cast<float>(static_cast<std::int8_t>(d48 & 0xff)) * xb.x +
+                     static_cast<float>(static_cast<std::int8_t>((d48 >> 8) & 0xff)) * xb.y +
+                     static_cast<float>(static_cast<std::int8_t>((d48 >> 16) & 0xff)) * xb.z +
+                     static_cast<float>(static_cast<std::int8_t>((d48 >> 24) & 0xff)) * xb.w));
+            } else {
+                for (std::uint32_t j = 0u; j < 8u && idx + j < cols; j++) {
+                    acc += static_cast<float>(static_cast<std::int8_t>(bd[2u + sub * 8u + j])) * ws * __ldg(mh + idx + j);
+                }
+            }
+        }
+        total += wt * acc;
+    }
+    total = warp_sum_f32(total);
+    if (lane == 0u) d_x[static_cast<std::uint64_t>(b) * rows + row] += total;
+}
+
+/* Expert-grouped MoE prefill: 256-thread shared-memory histogram + scatter */
+__global__ void k_moe_build_expert_groups(const std::int32_t * __restrict__ expert_ids,
+                                          std::uint32_t batch, std::uint32_t topk,
+                                          std::uint32_t num_experts,
+                                          std::int32_t * __restrict__ exp_offsets,
+                                          std::int32_t * __restrict__ sorted_tok,
+                                          std::int32_t * __restrict__ sorted_slot) {
+    __shared__ std::int32_t s_cnt[256];
+    __shared__ std::int32_t s_pos[256];
+    const std::uint32_t tid = threadIdx.x;
+    if (tid < num_experts) s_cnt[tid] = 0;
+    __syncthreads();
+
+    const std::uint32_t total = batch * topk;
+    for (std::uint32_t s = tid; s < total; s += blockDim.x) {
+        const std::int32_t eid = expert_ids[s];
+        if (eid >= 0 && static_cast<std::uint32_t>(eid) < num_experts)
+            atomicAdd(&s_cnt[eid], 1);
+    }
+    __syncthreads();
+
+    if (tid == 0u) {
+        std::int32_t cur = 0;
+        for (std::uint32_t e = 0u; e < num_experts; e++) {
+            exp_offsets[e] = cur;
+            s_pos[e] = cur;
+            cur += s_cnt[e];
+        }
+        exp_offsets[num_experts] = cur;
+    }
+    __syncthreads();
+
+    for (std::uint32_t s = tid; s < total; s += blockDim.x) {
+        const std::int32_t eid = expert_ids[s];
+        if (eid >= 0 && static_cast<std::uint32_t>(eid) < num_experts) {
+            const std::int32_t dst = atomicAdd(&s_pos[eid], 1);
+            sorted_tok[dst] = static_cast<std::int32_t>(s / topk);
+            sorted_slot[dst] = static_cast<std::int32_t>(s);
+        }
+    }
+}
+
+__global__ void k_moe_gate_up_swiglu_grouped_f32(const std::uint8_t * __restrict__ gate_slab,
+                                                  const std::uint8_t * __restrict__ up_slab,
+                                                  std::uint64_t expert_bytes,
+                                                  std::uint64_t row_bytes,
+                                                  const float * __restrict__ f32_input,
+                                                  const std::int32_t * __restrict__ exp_offsets,
+                                                  const std::int32_t * __restrict__ sorted_tok,
+                                                  const std::int32_t * __restrict__ sorted_slot,
+                                                  float * __restrict__ out_hidden,
+                                                  std::uint32_t rows, std::uint32_t cols) {
+    const std::uint32_t warp = threadIdx.x >> 5;
+    const std::uint32_t lane = threadIdx.x & 31u;
+    const std::uint32_t row = blockIdx.x * 4u + warp;
+    const std::uint32_t eid = blockIdx.y;
+    if (row >= rows) return;
+
+    const std::int32_t beg = exp_offsets[eid];
+    const std::int32_t end = exp_offsets[eid + 1u];
+    if (beg >= end) return;
+
+    const std::uint64_t w_off = static_cast<std::uint64_t>(eid) * expert_bytes +
+                                static_cast<std::uint64_t>(row) * row_bytes;
+    const std::uint8_t *gp = gate_slab + w_off;
+    const std::uint8_t *up = up_slab + w_off;
+    const std::uint32_t blocks = (cols + 31u) / 32u;
+    const std::uint32_t blk_in_warp = lane >> 2;
+    const std::uint32_t sub = lane & 3u;
+
+    for (std::int32_t base = beg; base < end; base += 8) {
+        const std::uint32_t nt = static_cast<std::uint32_t>(end - base < 8 ? (end - base) : 8);
+        std::int32_t toks[8], slots[8];
+        for (std::uint32_t t = 0u; t < nt; t++) {
+            toks[t] = sorted_tok[base + t];
+            slots[t] = sorted_slot[base + t];
+        }
+        float acc_g[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+        float acc_u[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+
+        for (std::uint32_t blk = blk_in_warp; blk < blocks; blk += 8u) {
+            const std::uint32_t idx = blk * 32u + sub * 8u;
+            if (idx >= cols) break;
+            const std::uint8_t *bg = gp + static_cast<std::uint64_t>(blk) * 34u;
+            const std::uint8_t *bu = up + static_cast<std::uint64_t>(blk) * 34u;
+            const float wsg = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bg)));
+            const float wsu = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bu)));
+            if (idx + 7u < cols) {
+                const int g04 = load_i32_2aligned(bg + 2u + sub * 8u);
+                const int g48 = load_i32_2aligned(bg + 6u + sub * 8u);
+                const int u04 = load_i32_2aligned(bu + 2u + sub * 8u);
+                const int u48 = load_i32_2aligned(bu + 6u + sub * 8u);
+                const float gw0 = static_cast<float>(static_cast<std::int8_t>(g04 & 0xff)) * wsg;
+                const float gw1 = static_cast<float>(static_cast<std::int8_t>((g04 >> 8) & 0xff)) * wsg;
+                const float gw2 = static_cast<float>(static_cast<std::int8_t>((g04 >> 16) & 0xff)) * wsg;
+                const float gw3 = static_cast<float>(static_cast<std::int8_t>((g04 >> 24) & 0xff)) * wsg;
+                const float gw4 = static_cast<float>(static_cast<std::int8_t>(g48 & 0xff)) * wsg;
+                const float gw5 = static_cast<float>(static_cast<std::int8_t>((g48 >> 8) & 0xff)) * wsg;
+                const float gw6 = static_cast<float>(static_cast<std::int8_t>((g48 >> 16) & 0xff)) * wsg;
+                const float gw7 = static_cast<float>(static_cast<std::int8_t>((g48 >> 24) & 0xff)) * wsg;
+                const float uw0 = static_cast<float>(static_cast<std::int8_t>(u04 & 0xff)) * wsu;
+                const float uw1 = static_cast<float>(static_cast<std::int8_t>((u04 >> 8) & 0xff)) * wsu;
+                const float uw2 = static_cast<float>(static_cast<std::int8_t>((u04 >> 16) & 0xff)) * wsu;
+                const float uw3 = static_cast<float>(static_cast<std::int8_t>((u04 >> 24) & 0xff)) * wsu;
+                const float uw4 = static_cast<float>(static_cast<std::int8_t>(u48 & 0xff)) * wsu;
+                const float uw5 = static_cast<float>(static_cast<std::int8_t>((u48 >> 8) & 0xff)) * wsu;
+                const float uw6 = static_cast<float>(static_cast<std::int8_t>((u48 >> 16) & 0xff)) * wsu;
+                const float uw7 = static_cast<float>(static_cast<std::int8_t>((u48 >> 24) & 0xff)) * wsu;
+
+                for (std::uint32_t t = 0u; t < nt; t++) {
+                    const float *xp = f32_input + static_cast<std::uint64_t>(toks[t]) * cols + idx;
+                    float4 xa, xb;
+                    if ((reinterpret_cast<std::uintptr_t>(xp) & 15u) == 0u) {
+                        xa = *reinterpret_cast<const float4 *>(xp);
+                        xb = *reinterpret_cast<const float4 *>(xp + 4u);
+                    } else {
+                        xa.x = __ldg(xp);      xa.y = __ldg(xp + 1u);
+                        xa.z = __ldg(xp + 2u); xa.w = __ldg(xp + 3u);
+                        xb.x = __ldg(xp + 4u); xb.y = __ldg(xp + 5u);
+                        xb.z = __ldg(xp + 6u); xb.w = __ldg(xp + 7u);
+                    }
+                    acc_g[t] += gw0*xa.x + gw1*xa.y + gw2*xa.z + gw3*xa.w + gw4*xb.x + gw5*xb.y + gw6*xb.z + gw7*xb.w;
+                    acc_u[t] += uw0*xa.x + uw1*xa.y + uw2*xa.z + uw3*xa.w + uw4*xb.x + uw5*xb.y + uw6*xb.z + uw7*xb.w;
+                }
+            } else {
+                for (std::uint32_t t = 0u; t < nt; t++) {
+                    const float *xp = f32_input + static_cast<std::uint64_t>(toks[t]) * cols + idx;
+                    for (std::uint32_t j = 0u; j < 8u && idx + j < cols; j++) {
+                        const float xv = __ldg(xp + j);
+                        acc_g[t] += static_cast<float>(static_cast<std::int8_t>(bg[2u + sub * 8u + j])) * wsg * xv;
+                        acc_u[t] += static_cast<float>(static_cast<std::int8_t>(bu[2u + sub * 8u + j])) * wsu * xv;
+                    }
+                }
+            }
+        }
+        for (std::uint32_t t = 0u; t < nt; t++) {
+            const float sg = warp_sum_f32(acc_g[t]);
+            const float su = warp_sum_f32(acc_u[t]);
+            if (lane == 0u) {
+                out_hidden[static_cast<std::uint64_t>(slots[t]) * rows + row] =
+                    (sg / (1.0f + expf(-sg))) * su;
+            }
+        }
+    }
+}
+
+__global__ void k_moe_down_grouped_f32(const std::uint8_t * __restrict__ down_slab,
+                                       std::uint64_t expert_bytes,
+                                       std::uint64_t row_bytes,
+                                       const float * __restrict__ moe_hidden,
+                                       const float * __restrict__ expert_weights,
+                                       const std::int32_t * __restrict__ exp_offsets,
+                                       const std::int32_t * __restrict__ sorted_slot,
+                                       float * __restrict__ out_tmp,
+                                       std::uint32_t rows, std::uint32_t cols) {
+    const std::uint32_t warp = threadIdx.x >> 5;
+    const std::uint32_t lane = threadIdx.x & 31u;
+    const std::uint32_t row = blockIdx.x * 4u + warp;
+    const std::uint32_t eid = blockIdx.y;
+    if (row >= rows) return;
+
+    const std::int32_t beg = exp_offsets[eid];
+    const std::int32_t end = exp_offsets[eid + 1u];
+    if (beg >= end) return;
+
+    const std::uint8_t *dp = down_slab + static_cast<std::uint64_t>(eid) * expert_bytes +
+                             static_cast<std::uint64_t>(row) * row_bytes;
+    const std::uint32_t blocks = (cols + 31u) / 32u;
+    const std::uint32_t blk_in_warp = lane >> 2;
+    const std::uint32_t sub = lane & 3u;
+
+    for (std::int32_t base = beg; base < end; base += 8) {
+        const std::uint32_t nt = static_cast<std::uint32_t>(end - base < 8 ? (end - base) : 8);
+        std::int32_t slots[8];
+        float wts[8];
+        for (std::uint32_t t = 0u; t < nt; t++) {
+            slots[t] = sorted_slot[base + t];
+            wts[t] = __ldg(expert_weights + slots[t]);
+        }
+        float acc[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+        for (std::uint32_t blk = blk_in_warp; blk < blocks; blk += 8u) {
+            const std::uint32_t idx = blk * 32u + sub * 8u;
+            if (idx >= cols) break;
+            const std::uint8_t *bd = dp + static_cast<std::uint64_t>(blk) * 34u;
+            const float ws = half_to_float_u16(__ldg(reinterpret_cast<const std::uint16_t *>(bd)));
+            if (idx + 7u < cols) {
+                const int d04 = load_i32_2aligned(bd + 2u + sub * 8u);
+                const int d48 = load_i32_2aligned(bd + 6u + sub * 8u);
+                const float w0 = static_cast<float>(static_cast<std::int8_t>(d04 & 0xff)) * ws;
+                const float w1 = static_cast<float>(static_cast<std::int8_t>((d04 >> 8) & 0xff)) * ws;
+                const float w2 = static_cast<float>(static_cast<std::int8_t>((d04 >> 16) & 0xff)) * ws;
+                const float w3 = static_cast<float>(static_cast<std::int8_t>((d04 >> 24) & 0xff)) * ws;
+                const float w4 = static_cast<float>(static_cast<std::int8_t>(d48 & 0xff)) * ws;
+                const float w5 = static_cast<float>(static_cast<std::int8_t>((d48 >> 8) & 0xff)) * ws;
+                const float w6 = static_cast<float>(static_cast<std::int8_t>((d48 >> 16) & 0xff)) * ws;
+                const float w7 = static_cast<float>(static_cast<std::int8_t>((d48 >> 24) & 0xff)) * ws;
+                for (std::uint32_t t = 0u; t < nt; t++) {
+                    const float *mh = moe_hidden + static_cast<std::uint64_t>(slots[t]) * cols + idx;
+                    float4 xa, xb;
+                    if ((reinterpret_cast<std::uintptr_t>(mh) & 15u) == 0u) {
+                        xa = *reinterpret_cast<const float4 *>(mh);
+                        xb = *reinterpret_cast<const float4 *>(mh + 4u);
+                    } else {
+                        xa.x = __ldg(mh);      xa.y = __ldg(mh + 1u);
+                        xa.z = __ldg(mh + 2u); xa.w = __ldg(mh + 3u);
+                        xb.x = __ldg(mh + 4u); xb.y = __ldg(mh + 5u);
+                        xb.z = __ldg(mh + 6u); xb.w = __ldg(mh + 7u);
+                    }
+                    acc[t] += w0*xa.x + w1*xa.y + w2*xa.z + w3*xa.w + w4*xb.x + w5*xb.y + w6*xb.z + w7*xb.w;
+                }
+            } else {
+                for (std::uint32_t t = 0u; t < nt; t++) {
+                    const float *mh = moe_hidden + static_cast<std::uint64_t>(slots[t]) * cols + idx;
+                    for (std::uint32_t j = 0u; j < 8u && idx + j < cols; j++) {
+                        acc[t] += static_cast<float>(static_cast<std::int8_t>(bd[2u + sub * 8u + j])) * ws * __ldg(mh + j);
+                    }
+                }
+            }
+        }
+        for (std::uint32_t t = 0u; t < nt; t++) {
+            const float sum = warp_sum_f32(acc[t]);
+            if (lane == 0u) {
+                out_tmp[static_cast<std::uint64_t>(slots[t]) * rows + row] = wts[t] * sum;
+            }
+        }
+    }
+}
+
+__global__ void k_moe_reduce_slots(const float * __restrict__ out_tmp,
+                                   const std::int32_t * __restrict__ expert_ids,
+                                   float * __restrict__ d_x,
+                                   std::uint32_t batch, std::uint32_t topk,
+                                   std::uint32_t dim) {
+    const std::uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    const std::uint32_t b = blockIdx.y;
+    if (b >= batch || i >= dim) return;
+    float sum = 0.0f;
+    for (std::uint32_t k = 0u; k < topk; k++) {
+        const std::uint32_t slot = b * topk + k;
+        if (expert_ids[slot] >= 0) sum += out_tmp[static_cast<std::uint64_t>(slot) * dim + i];
+    }
+    d_x[static_cast<std::uint64_t>(b) * dim + i] += sum;
 }
 
 __global__ void k_argmax_stage1(const float *logits, std::uint32_t vocab,
@@ -1364,6 +2781,83 @@ __global__ void k_argmax_stage2(const float *vals, const int32_t *idxs,
         __syncthreads();
     }
     if (threadIdx.x == 0u) *out_tok = sm_i[0];
+}
+
+__global__ void k_argmax_stage1_batch(const float *logits, std::uint32_t vocab,
+                                      float *out_vals, int32_t *out_idxs,
+                                      std::uint32_t st_blocks) {
+    const std::uint32_t row = blockIdx.y;
+    const float *lrow = logits + static_cast<std::uint64_t>(row) * vocab;
+    float best_v = -INFINITY;
+    int32_t best_i = 0;
+    const std::uint32_t gtid = blockIdx.x * blockDim.x + threadIdx.x;
+    const std::uint32_t stride = gridDim.x * blockDim.x;
+    for (std::uint32_t i = gtid; i < vocab; i += stride) {
+        const float v = lrow[i];
+        if (v > best_v || (v == best_v && static_cast<int32_t>(i) < best_i)) {
+            best_v = v;
+            best_i = static_cast<int32_t>(i);
+        }
+    }
+    __shared__ float sm_v[256];
+    __shared__ int32_t sm_i[256];
+    sm_v[threadIdx.x] = best_v;
+    sm_i[threadIdx.x] = best_i;
+    __syncthreads();
+    for (std::uint32_t s = blockDim.x >> 1; s > 0; s >>= 1) {
+        if (threadIdx.x < s) {
+            const float rv = sm_v[threadIdx.x + s];
+            const int32_t ri = sm_i[threadIdx.x + s];
+            const float lv = sm_v[threadIdx.x];
+            const int32_t li = sm_i[threadIdx.x];
+            if (rv > lv || (rv == lv && ri < li)) {
+                sm_v[threadIdx.x] = rv;
+                sm_i[threadIdx.x] = ri;
+            }
+        }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0u) {
+        const std::uint32_t out_off = row * st_blocks + blockIdx.x;
+        out_vals[out_off] = sm_v[0];
+        out_idxs[out_off] = sm_i[0];
+    }
+}
+
+__global__ void k_argmax_stage2_batch(const float *vals, const int32_t *idxs,
+                                      std::uint32_t st_blocks, int32_t *out_toks) {
+    const std::uint32_t row = blockIdx.x;
+    const float *vrow = vals + row * st_blocks;
+    const int32_t *irow = idxs + row * st_blocks;
+    float best_v = -INFINITY;
+    int32_t best_i = 0;
+    for (std::uint32_t i = threadIdx.x; i < st_blocks; i += blockDim.x) {
+        const float v = vrow[i];
+        const int32_t idx = irow[i];
+        if (v > best_v || (v == best_v && idx < best_i)) {
+            best_v = v;
+            best_i = idx;
+        }
+    }
+    __shared__ float sm_v[256];
+    __shared__ int32_t sm_i[256];
+    sm_v[threadIdx.x] = best_v;
+    sm_i[threadIdx.x] = best_i;
+    __syncthreads();
+    for (std::uint32_t s = blockDim.x >> 1; s > 0; s >>= 1) {
+        if (threadIdx.x < s) {
+            const float rv = sm_v[threadIdx.x + s];
+            const int32_t ri = sm_i[threadIdx.x + s];
+            const float lv = sm_v[threadIdx.x];
+            const int32_t li = sm_i[threadIdx.x];
+            if (rv > lv || (rv == lv && ri < li)) {
+                sm_v[threadIdx.x] = rv;
+                sm_i[threadIdx.x] = ri;
+            }
+        }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0u) out_toks[row] = sm_i[0];
 }
 
 __global__ void k_thinking_confidence(const float *logits, std::uint32_t vocab,
@@ -1969,6 +3463,8 @@ int upload_f32_async(RuntimeContext *ctx, ResidentModelGpu *rm,
 
 void free_resident_model(RuntimeContext *ctx, ResidentModelGpu *rm) {
     if (!rm) return;
+    if (rm->graph_greedy) cudaGraphExecDestroy(rm->graph_greedy);
+    if (rm->graph_logits) cudaGraphExecDestroy(rm->graph_logits);
     if (rm->embed.device) cudaFree(rm->embed.device);
     if (!rm->lm_head_tied && rm->lm_head.device) cudaFree(rm->lm_head.device);
     if (rm->final_norm) cudaFree(rm->final_norm);
@@ -1981,19 +3477,33 @@ void free_resident_model(RuntimeContext *ctx, ResidentModelGpu *rm) {
         cudaFree(l.q_proj.device); cudaFree(l.k_proj.device);
         cudaFree(l.v_proj.device); cudaFree(l.o_proj.device);
         cudaFree(l.gate_proj.device); cudaFree(l.up_proj.device); cudaFree(l.down_proj.device);
+        cudaFree(l.moe_router.device);
+        cudaFree(l.moe_gate_slab); cudaFree(l.moe_up_slab); cudaFree(l.moe_down_slab);
         cudaFree(l.kv_k_cache); cudaFree(l.kv_v_cache);
         cudaFree(l.ssm_a); cudaFree(l.ssm_dt); cudaFree(l.ssm_norm); cudaFree(l.ssm_conv);
         cudaFree(l.ssm_qkv.device); cudaFree(l.ssm_gate.device);
         cudaFree(l.ssm_alpha.device); cudaFree(l.ssm_beta.device); cudaFree(l.ssm_out.device);
         cudaFree(l.ssm_state); cudaFree(l.ssm_conv_state);
+        cudaFree(l.ssm_state_cp); cudaFree(l.ssm_conv_cp);
+        cudaFree(l.ssm_qkv_hist); cudaFree(l.ssm_alpha_hist); cudaFree(l.ssm_beta_hist);
     }
-    cudaFree(rm->d_tokens); cudaFree(rm->d_x); cudaFree(rm->d_xb);
+    cudaFree(rm->d_tokens); cudaFree(rm->d_pos);
+    cudaFree(rm->d_x); cudaFree(rm->d_xb);
     cudaFree(rm->d_hidden); cudaFree(rm->d_q); cudaFree(rm->d_gate); cudaFree(rm->d_up);
     cudaFree(rm->d_k); cudaFree(rm->d_v); cudaFree(rm->d_ctx);
-    cudaFree(rm->d_q8); cudaFree(rm->d_q8_scale); cudaFree(rm->d_logits);
+    cudaFree(rm->d_q8); cudaFree(rm->d_q8_scale); cudaFree(rm->d_q8_blk_scales);
+    cudaFree(rm->d_moe_logits); cudaFree(rm->d_moe_ids); cudaFree(rm->d_moe_weights);
+    cudaFree(rm->d_moe_hidden); cudaFree(rm->d_moe_q8); cudaFree(rm->d_moe_q8_blk_scales);
+    cudaFree(rm->d_moe_exp_offsets); cudaFree(rm->d_moe_sorted_tok);
+    cudaFree(rm->d_moe_sorted_slot); cudaFree(rm->d_moe_out_tmp);
+    cudaFree(rm->d_logits);
+    cudaFree(rm->d_verify_logits); cudaFree(rm->d_verify_stage_val);
+    cudaFree(rm->d_verify_stage_idx); cudaFree(rm->d_verify_tokens_out);
     cudaFree(rm->d_stage_val); cudaFree(rm->d_stage_idx);
     cudaFree(rm->d_token_out); cudaFree(rm->d_conf_out);
+    if (rm->h_verify_tokens_pin) cudaFreeHost(rm->h_verify_tokens_pin);
     if (rm->h_tokens_pin) cudaFreeHost(rm->h_tokens_pin);
+    if (rm->h_pos_pin) cudaFreeHost(rm->h_pos_pin);
     if (rm->h_token_out_pin) cudaFreeHost(rm->h_token_out_pin);
     if (rm->h_conf_out_pin) cudaFreeHost(rm->h_conf_out_pin);
     if (ctx) {
@@ -2005,6 +3515,21 @@ void free_resident_model(RuntimeContext *ctx, ResidentModelGpu *rm) {
     delete rm;
 }
 
+static inline void ensure_q8_1_quantized_async(RuntimeContext *ctx, ResidentModelGpu *rm,
+                                               const float *d_in, std::uint32_t batch,
+                                               std::uint32_t in,
+                                               const float **q8_src,
+                                               std::uint32_t *q8_cols) {
+    if (!q8_src || !q8_cols || *q8_src != d_in || *q8_cols != in) {
+        const std::uint32_t nblocks = (in + 31u) >> 5;
+        const std::uint32_t scale_stride = (rm->padded_k + 31u) >> 5;
+        k_q8_1_quantize_blocks<<<dim3((nblocks + 3u) / 4u, batch, 1), 128, 0, ctx->stream>>>(
+            d_in, rm->d_q8, rm->d_q8_blk_scales, batch, in, rm->padded_k, scale_stride);
+        ctx->telemetry.gpu_kernel_launch_count++;
+        if (q8_src && q8_cols) { *q8_src = d_in; *q8_cols = in; }
+    }
+}
+
 void gpu_linear_async(RuntimeContext *ctx, ResidentModelGpu *rm,
                       const ResidentTensor &w, const float *d_in,
                       std::uint32_t batch, float *d_out,
@@ -2013,16 +3538,55 @@ void gpu_linear_async(RuntimeContext *ctx, ResidentModelGpu *rm,
     const std::uint32_t in = w.cols;
     const std::uint32_t out = w.rows;
     if (w.dtype == QWN_CUDA_TENSOR_Q8_0_34) {
-        if (batch > 1u) {
-            const dim3 grid((out + 3u) / 4u, (batch + 7u) / 8u, 1);
-            q8_0_gemm_f32_tiled<<<grid, 128, 0, ctx->stream>>>(
-                static_cast<const std::uint8_t *>(w.device), d_in, d_out,
-                batch, out, in, in, out, w.row_bytes);
+        if (rm->use_dp4a_q8) {
+            ensure_q8_1_quantized_async(ctx, rm, d_in, batch, in, q8_src, q8_cols);
+            if (batch == 1u) {
+                const dim3 grid((out + 3u) / 4u, 1, 1);
+                q8_0_gemv_q8_1_dp4a<<<grid, 128, 0, ctx->stream>>>(
+                    static_cast<const std::uint8_t *>(w.device),
+                    rm->d_q8, rm->d_q8_blk_scales, d_out, out, in, w.row_bytes);
+            } else {
+                const std::uint32_t scale_stride = (rm->padded_k + 31u) >> 5;
+                const dim3 grid((out + 3u) / 4u, (batch + 7u) / 8u, 1);
+                q8_0_gemm_q8_1_dp4a_tiled<<<grid, 128, 0, ctx->stream>>>(
+                    static_cast<const std::uint8_t *>(w.device),
+                    rm->d_q8, rm->d_q8_blk_scales, d_out,
+                    batch, out, in, rm->padded_k, scale_stride, out, w.row_bytes);
+            }
         } else {
-            const dim3 grid((out + 3u) / 4u, 1, 1);
-            q8_0_gemv_f32<<<grid, 128, 0, ctx->stream>>>(
-                static_cast<const std::uint8_t *>(w.device), d_in, d_out,
-                1u, out, in, in, out, w.row_bytes);
+            if (rm->use_wmma_prefill && (in & 31u) == 0u && batch >= 5u) {
+                if (batch >= 33u && (in & 63u) == 0u) {
+                    const dim3 grid((out + 63u) / 64u, (batch + 63u) / 64u, 1);
+                    q8_0_gemm_wmma_bk64_64x64<<<grid, 256, 0, ctx->stream>>>(
+                        static_cast<const std::uint8_t *>(w.device), d_in, d_out,
+                        batch, out, in, in, out, w.row_bytes);
+                } else if (batch >= 33u) {
+                    const dim3 grid((out + 31u) / 32u, (batch + 63u) / 64u, 1);
+                    q8_0_gemm_wmma_f32<64, 32, 256><<<grid, 256, 0, ctx->stream>>>(
+                        static_cast<const std::uint8_t *>(w.device), d_in, d_out,
+                        batch, out, in, in, out, w.row_bytes);
+                } else if (batch >= 17u) {
+                    const dim3 grid((out + 31u) / 32u, (batch + 31u) / 32u, 1);
+                    q8_0_gemm_wmma_f32<32, 32, 128><<<grid, 128, 0, ctx->stream>>>(
+                        static_cast<const std::uint8_t *>(w.device), d_in, d_out,
+                        batch, out, in, in, out, w.row_bytes);
+                } else {
+                    const dim3 grid((out + 63u) / 64u, (batch + 15u) / 16u, 1);
+                    q8_0_gemm_wmma_f32<16, 64, 128><<<grid, 128, 0, ctx->stream>>>(
+                        static_cast<const std::uint8_t *>(w.device), d_in, d_out,
+                        batch, out, in, in, out, w.row_bytes);
+                }
+            } else if (batch > 1u) {
+                const dim3 grid((out + 3u) / 4u, (batch + 7u) / 8u, 1);
+                q8_0_gemm_f32_tiled<<<grid, 128, 0, ctx->stream>>>(
+                    static_cast<const std::uint8_t *>(w.device), d_in, d_out,
+                    batch, out, in, in, out, w.row_bytes);
+            } else {
+                const dim3 grid((out + 3u) / 4u, 1, 1);
+                q8_0_gemv_f32<<<grid, 128, 0, ctx->stream>>>(
+                    static_cast<const std::uint8_t *>(w.device), d_in, d_out,
+                    1u, out, in, in, out, w.row_bytes);
+            }
         }
         ctx->telemetry.gpu_kernel_launch_count++;
     } else if (w.dtype == QWN_CUDA_TENSOR_HYPERVSQ2_74) {
@@ -2051,10 +3615,17 @@ void gpu_linear_async(RuntimeContext *ctx, ResidentModelGpu *rm,
             ctx->telemetry.gpu_kernel_launch_count++;
             if (q8_src && q8_cols) { *q8_src = d_in; *q8_cols = in; }
         }
-        const dim3 grid((out + 3u) / 4u, batch, 1);
-        q4_0_gemv_q8<<<grid, 128, 0, ctx->stream>>>(
-            static_cast<const std::uint8_t *>(w.device), rm->d_q8,
-            0.0f, rm->d_q8_scale, d_out, batch, out, in, rm->padded_k, out, w.row_bytes);
+        if (batch > 1u) {
+            const dim3 grid((out + 3u) / 4u, (batch + 7u) / 8u, 1);
+            q4_0_gemm_q8_tiled<<<grid, 128, 0, ctx->stream>>>(
+                static_cast<const std::uint8_t *>(w.device), rm->d_q8,
+                rm->d_q8_scale, d_out, batch, out, in, rm->padded_k, out, w.row_bytes);
+        } else {
+            const dim3 grid((out + 3u) / 4u, 1, 1);
+            q4_0_gemv_q8<<<grid, 128, 0, ctx->stream>>>(
+                static_cast<const std::uint8_t *>(w.device), rm->d_q8,
+                0.0f, rm->d_q8_scale, d_out, 1u, out, in, rm->padded_k, out, w.row_bytes);
+        }
         ctx->telemetry.gpu_kernel_launch_count++;
     } else if (w.dtype == QWN_CUDA_TENSOR_F32_4) {
         const dim3 grid((out + 3u) / 4u, batch, 1);
@@ -2068,19 +3639,25 @@ void gpu_linear_async(RuntimeContext *ctx, ResidentModelGpu *rm,
 
 int resident_run_layers_async(RuntimeContext *ctx, ResidentModelGpu *rm,
                               std::uint32_t batch, std::uint32_t start_pos,
-                              std::uint32_t start_layer, std::uint32_t end_layer) {
+                              const std::uint32_t *d_pos,
+                              std::uint32_t start_layer, std::uint32_t end_layer,
+                              bool record_ssm_history = false) {
     const std::uint32_t D = rm->hidden;
     const std::uint32_t H = rm->heads;
     const std::uint32_t HK = rm->kv_heads;
     const std::uint32_t stop = end_layer < rm->layers ? end_layer : rm->layers;
+    bool norm_fused_in = false;
 
     for (std::uint32_t l = start_layer; l < stop; l++) {
         const ResidentLayerGpu &lt = rm->layer_gpu[l];
         const float *q8_src = nullptr;
         std::uint32_t q8_cols = 0u;
-        k_rmsnorm<<<batch, 256, 0, ctx->stream>>>(
-            rm->d_x, lt.input_norm, rm->d_xb, batch, D, rm->rms_eps);
-        ctx->telemetry.gpu_kernel_launch_count++;
+        if (!norm_fused_in) {
+            k_rmsnorm<<<batch, 256, 0, ctx->stream>>>(
+                rm->d_x, lt.input_norm, rm->d_xb, batch, D, rm->rms_eps);
+            ctx->telemetry.gpu_kernel_launch_count++;
+        }
+        norm_fused_in = false;
 
         if (lt.is_ssm) {
             const std::uint32_t inner = rm->ssm_inner;
@@ -2091,25 +3668,67 @@ int resident_run_layers_async(RuntimeContext *ctx, ResidentModelGpu *rm,
             const std::uint32_t qk = (inner - vdim) / 2u;
             const std::uint32_t q_heads = qk / sd;
 
-            gpu_linear_async(ctx, rm, lt.ssm_qkv, rm->d_xb, batch, rm->d_hidden, &q8_src, &q8_cols);
-            gpu_linear_async(ctx, rm, lt.ssm_gate, rm->d_xb, batch, rm->d_gate, &q8_src, &q8_cols);
-            gpu_linear_async(ctx, rm, lt.ssm_alpha, rm->d_xb, batch, rm->d_k, &q8_src, &q8_cols);
-            gpu_linear_async(ctx, rm, lt.ssm_beta, rm->d_xb, batch, rm->d_v, &q8_src, &q8_cols);
+            if (batch == 1u && !rm->use_dp4a_q8 &&
+                lt.ssm_qkv.dtype == QWN_CUDA_TENSOR_Q8_0_34 &&
+                lt.ssm_gate.dtype == QWN_CUDA_TENSOR_Q8_0_34 &&
+                lt.ssm_alpha.dtype == QWN_CUDA_TENSOR_Q8_0_34 &&
+                lt.ssm_beta.dtype == QWN_CUDA_TENSOR_Q8_0_34) {
+                const std::uint32_t total_rows =
+                    lt.ssm_qkv.rows + lt.ssm_gate.rows + lt.ssm_alpha.rows + lt.ssm_beta.rows;
+                q8_0_gemv4_f32<<<(total_rows + 3u) / 4u, 128, 0, ctx->stream>>>(
+                    static_cast<const std::uint8_t *>(lt.ssm_qkv.device), rm->d_xb ? rm->d_hidden : nullptr,
+                    lt.ssm_qkv.rows, lt.ssm_qkv.row_bytes,
+                    static_cast<const std::uint8_t *>(lt.ssm_gate.device), rm->d_gate,
+                    lt.ssm_gate.rows, lt.ssm_gate.row_bytes,
+                    static_cast<const std::uint8_t *>(lt.ssm_alpha.device), rm->d_k,
+                    lt.ssm_alpha.rows, lt.ssm_alpha.row_bytes,
+                    static_cast<const std::uint8_t *>(lt.ssm_beta.device), rm->d_v,
+                    lt.ssm_beta.rows, lt.ssm_beta.row_bytes,
+                    rm->d_xb, D);
+                ctx->telemetry.gpu_kernel_launch_count++;
+                ctx->telemetry.gpu_matmul_count += 4u;
+                ctx->telemetry.gpu_projection_count += 4u;
+            } else {
+                gpu_linear_async(ctx, rm, lt.ssm_qkv, rm->d_xb, batch, rm->d_hidden, &q8_src, &q8_cols);
+                gpu_linear_async(ctx, rm, lt.ssm_gate, rm->d_xb, batch, rm->d_gate, &q8_src, &q8_cols);
+                gpu_linear_async(ctx, rm, lt.ssm_alpha, rm->d_xb, batch, rm->d_k, &q8_src, &q8_cols);
+                gpu_linear_async(ctx, rm, lt.ssm_beta, rm->d_xb, batch, rm->d_v, &q8_src, &q8_cols);
+            }
+
+            if (record_ssm_history && batch <= QWN_CUDA_SPEC_MAX_BATCH &&
+                lt.ssm_qkv_hist && lt.ssm_alpha_hist && lt.ssm_beta_hist) {
+                cudaMemcpyAsync(lt.ssm_qkv_hist, rm->d_hidden,
+                                static_cast<std::size_t>(batch) * inner * sizeof(float),
+                                cudaMemcpyDeviceToDevice, ctx->stream);
+                cudaMemcpyAsync(lt.ssm_alpha_hist, rm->d_k,
+                                static_cast<std::size_t>(batch) * groups * sizeof(float),
+                                cudaMemcpyDeviceToDevice, ctx->stream);
+                cudaMemcpyAsync(lt.ssm_beta_hist, rm->d_v,
+                                static_cast<std::size_t>(batch) * groups * sizeof(float),
+                                cudaMemcpyDeviceToDevice, ctx->stream);
+            }
 
             k_gdn_conv_silu_batch<<<(inner + 255u) / 256u, 256, 0, ctx->stream>>>(
                 rm->d_hidden, lt.ssm_conv_state, lt.ssm_conv, batch, inner, ck);
             k_gdn_l2norm_batch<<<dim3(q_heads * 2u, batch), 128, 0, ctx->stream>>>(
                 rm->d_hidden, batch, inner, qk, q_heads, sd);
-            k_gdn_recurrent_batch<<<dim3(groups, sd), 128, 0, ctx->stream>>>(
-                rm->d_hidden, lt.ssm_state, rm->d_k, rm->d_v,
-                lt.ssm_a, lt.ssm_dt, rm->d_ctx,
-                batch, inner, qk, groups, q_heads, sd);
+            if (sd == 128u) {
+                k_gdn_recurrent_batch_sd128<<<dim3(groups, 32u), 128, 0, ctx->stream>>>(
+                    rm->d_hidden, lt.ssm_state, rm->d_k, rm->d_v,
+                    lt.ssm_a, lt.ssm_dt, rm->d_ctx,
+                    batch, inner, qk, groups, q_heads);
+            } else {
+                k_gdn_recurrent_batch<<<dim3(groups, sd), 128, 0, ctx->stream>>>(
+                    rm->d_hidden, lt.ssm_state, rm->d_k, rm->d_v,
+                    lt.ssm_a, lt.ssm_dt, rm->d_ctx,
+                    batch, inner, qk, groups, q_heads, sd);
+            }
             k_gdn_norm_gate_batch<<<dim3(groups, batch), 128, 0, ctx->stream>>>(
                 rm->d_ctx, rm->d_gate, lt.ssm_norm, batch, groups, sd, rm->rms_eps);
             q8_src = nullptr;
             gpu_linear_async(ctx, rm, lt.ssm_out, rm->d_ctx, batch, rm->d_xb, &q8_src, &q8_cols);
-            k_vec_add_bias<<<dim3((D + 255u) / 256u, batch), 256, 0, ctx->stream>>>(
-                rm->d_x, rm->d_xb, lt.o_bias, batch, D);
+            k_vec_add_bias_rmsnorm<<<batch, 256, 0, ctx->stream>>>(
+                rm->d_x, rm->d_xb, lt.o_bias, lt.post_norm, batch, D, rm->rms_eps);
             ctx->telemetry.gpu_kernel_launch_count += 5u;
         } else {
             const std::uint32_t Q = lt.q_out;
@@ -2117,9 +3736,28 @@ int resident_run_layers_async(RuntimeContext *ctx, ResidentModelGpu *rm,
             const std::uint32_t hd = (Q && H) ? (Q / H) : rm->head_dim;
             const std::uint32_t has_gate = (lt.q_gate_out == Q) ? 1u : 0u;
 
-            gpu_linear_async(ctx, rm, lt.q_proj, rm->d_xb, batch, rm->d_hidden, &q8_src, &q8_cols);
-            gpu_linear_async(ctx, rm, lt.k_proj, rm->d_xb, batch, rm->d_k, &q8_src, &q8_cols);
-            gpu_linear_async(ctx, rm, lt.v_proj, rm->d_xb, batch, rm->d_v, &q8_src, &q8_cols);
+            if (batch == 1u && !rm->use_dp4a_q8 &&
+                lt.q_proj.dtype == QWN_CUDA_TENSOR_Q8_0_34 &&
+                lt.k_proj.dtype == QWN_CUDA_TENSOR_Q8_0_34 &&
+                lt.v_proj.dtype == QWN_CUDA_TENSOR_Q8_0_34) {
+                const std::uint32_t total_rows =
+                    lt.q_proj.rows + lt.k_proj.rows + lt.v_proj.rows;
+                q8_0_gemv3_f32<<<(total_rows + 3u) / 4u, 128, 0, ctx->stream>>>(
+                    static_cast<const std::uint8_t *>(lt.q_proj.device), rm->d_hidden,
+                    lt.q_proj.rows, lt.q_proj.row_bytes,
+                    static_cast<const std::uint8_t *>(lt.k_proj.device), rm->d_k,
+                    lt.k_proj.rows, lt.k_proj.row_bytes,
+                    static_cast<const std::uint8_t *>(lt.v_proj.device), rm->d_v,
+                    lt.v_proj.rows, lt.v_proj.row_bytes,
+                    rm->d_xb, D);
+                ctx->telemetry.gpu_kernel_launch_count++;
+                ctx->telemetry.gpu_matmul_count += 3u;
+                ctx->telemetry.gpu_projection_count += 3u;
+            } else {
+                gpu_linear_async(ctx, rm, lt.q_proj, rm->d_xb, batch, rm->d_hidden, &q8_src, &q8_cols);
+                gpu_linear_async(ctx, rm, lt.k_proj, rm->d_xb, batch, rm->d_k, &q8_src, &q8_cols);
+                gpu_linear_async(ctx, rm, lt.v_proj, rm->d_xb, batch, rm->d_v, &q8_src, &q8_cols);
+            }
 
             k_add_bias_split_qgate<<<dim3((Q + 255u) / 256u, batch), 256, 0, ctx->stream>>>(
                 rm->d_hidden, lt.q_bias, rm->d_q, rm->d_gate, batch, H, hd,
@@ -2142,40 +3780,139 @@ int resident_run_layers_async(RuntimeContext *ctx, ResidentModelGpu *rm,
             }
             const std::uint32_t rope_threads = qwn_min_u32(128u, lt.rope_dim >> 1);
             if (rope_threads > 0u) {
-                k_rope_batch<<<dim3(H, batch), rope_threads, 0, ctx->stream>>>(
-                    rm->d_q, rm->rope_cos, rm->rope_sin, start_pos, batch, H,
-                    hd, lt.rope_dim, rm->rope_half, rm->max_ctx, rm->rope_theta);
-                k_rope_batch<<<dim3(HK, batch), rope_threads, 0, ctx->stream>>>(
-                    rm->d_k, rm->rope_cos, rm->rope_sin, start_pos, batch, HK,
-                    hd, lt.rope_dim, rm->rope_half, rm->max_ctx, rm->rope_theta);
+                k_rope_qk_batch<<<dim3(H + HK, batch), rope_threads, 0, ctx->stream>>>(
+                    rm->d_q, rm->d_k, rm->rope_cos, rm->rope_sin, start_pos, d_pos,
+                    batch, H, HK, hd, lt.rope_dim, rm->rope_half, rm->max_ctx, rm->rope_theta);
             }
             k_kv_append_fp16<<<dim3((KV + 255u) / 256u, batch), 256, 0, ctx->stream>>>(
-                rm->d_k, rm->d_v, lt.kv_k_cache, lt.kv_v_cache, start_pos, batch, KV);
+                rm->d_k, rm->d_v, lt.kv_k_cache, lt.kv_v_cache, start_pos, d_pos, batch, KV);
             k_attention_fp16_online<<<dim3(H, batch), 256, 0, ctx->stream>>>(
                 rm->d_q, lt.kv_k_cache, lt.kv_v_cache, rm->d_gate, rm->d_ctx,
-                start_pos, batch, H, HK, hd, rsqrtf(static_cast<float>(hd)), has_gate);
+                start_pos, d_pos, batch, H, HK, hd, rsqrtf(static_cast<float>(hd)), has_gate);
             q8_src = nullptr;
             gpu_linear_async(ctx, rm, lt.o_proj, rm->d_ctx, batch, rm->d_xb, &q8_src, &q8_cols);
-            k_vec_add_bias<<<dim3((D + 255u) / 256u, batch), 256, 0, ctx->stream>>>(
-                rm->d_x, rm->d_xb, lt.o_bias, batch, D);
+            k_vec_add_bias_rmsnorm<<<batch, 256, 0, ctx->stream>>>(
+                rm->d_x, rm->d_xb, lt.o_bias, lt.post_norm, batch, D, rm->rms_eps);
             ctx->telemetry.kv_cache_kernel_count += 2u * batch;
-            ctx->telemetry.gpu_kernel_launch_count += 6u;
+            ctx->telemetry.gpu_kernel_launch_count += 5u;
         }
 
-        const std::uint32_t I = lt.ffn_out;
         q8_src = nullptr;
-        k_rmsnorm<<<batch, 256, 0, ctx->stream>>>(
-            rm->d_x, lt.post_norm, rm->d_xb, batch, D, rm->rms_eps);
-        gpu_linear_async(ctx, rm, lt.gate_proj, rm->d_xb, batch, rm->d_gate, &q8_src, &q8_cols);
-        gpu_linear_async(ctx, rm, lt.up_proj, rm->d_xb, batch, rm->d_up, &q8_src, &q8_cols);
-        const std::uint32_t ffn_elems = batch * I;
-        k_swiglu<<<(ffn_elems + 255u) / 256u, 256, 0, ctx->stream>>>(
-            rm->d_gate, rm->d_up, rm->d_hidden, ffn_elems);
-        q8_src = nullptr;
-        gpu_linear_async(ctx, rm, lt.down_proj, rm->d_hidden, batch, rm->d_xb, &q8_src, &q8_cols);
-        k_vec_add_bias<<<dim3((D + 255u) / 256u, batch), 256, 0, ctx->stream>>>(
-            rm->d_x, rm->d_xb, nullptr, batch, D);
-        ctx->telemetry.gpu_kernel_launch_count += 3u;
+        q8_cols = 0u;
+
+        if (lt.is_moe && lt.moe_expert_count > 0u) {
+            const std::uint32_t K_topk = lt.moe_topk;
+            const std::uint32_t MI = lt.moe_intermediate;
+            const std::uint32_t scale_stride = (rm->padded_k + 31u) >> 5;
+            gpu_linear_async(ctx, rm, lt.moe_router, rm->d_xb, batch, rm->d_moe_logits, &q8_src, &q8_cols);
+            k_moe_topk_softmax<<<batch, 1, 0, ctx->stream>>>(
+                rm->d_moe_logits, batch, lt.moe_expert_count, K_topk,
+                lt.moe_norm_topk, rm->d_moe_ids, rm->d_moe_weights);
+            ctx->telemetry.gpu_kernel_launch_count++;
+
+            if (rm->use_dp4a_q8 && lt.moe_dtype == QWN_CUDA_TENSOR_Q8_0_34) {
+                ensure_q8_1_quantized_async(ctx, rm, rm->d_xb, batch, D, &q8_src, &q8_cols);
+                k_moe_gate_up_swiglu_q8_0_q8_1_dp4a<<<dim3((MI + 3u) / 4u, K_topk, batch), 128, 0, ctx->stream>>>(
+                    static_cast<const std::uint8_t *>(lt.moe_gate_slab),
+                    static_cast<const std::uint8_t *>(lt.moe_up_slab),
+                    lt.moe_gu_expert_bytes, lt.moe_gu_row_bytes,
+                    rm->d_q8, rm->d_q8_blk_scales, rm->d_moe_ids, rm->d_moe_hidden,
+                    batch, K_topk, MI, D, rm->padded_k, scale_stride);
+                const std::uint32_t mi_blocks = (MI + 31u) >> 5;
+                k_q8_1_quantize_blocks<<<dim3((mi_blocks + 3u) / 4u, batch * K_topk, 1), 128, 0, ctx->stream>>>(
+                    rm->d_moe_hidden, rm->d_moe_q8, rm->d_moe_q8_blk_scales,
+                    batch * K_topk, MI, rm->padded_k, scale_stride);
+                k_moe_down_combine_q8_0_q8_1_dp4a<<<dim3((D + 3u) / 4u, batch, 1), 128, 0, ctx->stream>>>(
+                    static_cast<const std::uint8_t *>(lt.moe_down_slab),
+                    lt.moe_down_expert_bytes, lt.moe_down_row_bytes,
+                    rm->d_moe_q8, rm->d_moe_q8_blk_scales,
+                    rm->d_moe_ids, rm->d_moe_weights, rm->d_x,
+                    batch, K_topk, D, MI, rm->padded_k, scale_stride);
+                ctx->telemetry.gpu_kernel_launch_count += 3u;
+            } else if (batch >= 4u && lt.moe_expert_count <= 256u &&
+                       lt.moe_dtype == QWN_CUDA_TENSOR_Q8_0_34 &&
+                       lt.moe_down_dtype == QWN_CUDA_TENSOR_Q8_0_34 &&
+                       rm->d_moe_exp_offsets && rm->d_moe_out_tmp) {
+                k_moe_build_expert_groups<<<1, 256, 0, ctx->stream>>>(
+                    rm->d_moe_ids, batch, K_topk, lt.moe_expert_count,
+                    rm->d_moe_exp_offsets, rm->d_moe_sorted_tok, rm->d_moe_sorted_slot);
+                k_moe_gate_up_swiglu_grouped_f32<<<dim3((MI + 3u) / 4u, lt.moe_expert_count, 1), 128, 0, ctx->stream>>>(
+                    static_cast<const std::uint8_t *>(lt.moe_gate_slab),
+                    static_cast<const std::uint8_t *>(lt.moe_up_slab),
+                    lt.moe_gu_expert_bytes, lt.moe_gu_row_bytes,
+                    rm->d_xb, rm->d_moe_exp_offsets, rm->d_moe_sorted_tok, rm->d_moe_sorted_slot,
+                    rm->d_moe_hidden, MI, D);
+                k_moe_down_grouped_f32<<<dim3((D + 3u) / 4u, lt.moe_expert_count, 1), 128, 0, ctx->stream>>>(
+                    static_cast<const std::uint8_t *>(lt.moe_down_slab),
+                    lt.moe_down_expert_bytes, lt.moe_down_row_bytes,
+                    rm->d_moe_hidden, rm->d_moe_weights,
+                    rm->d_moe_exp_offsets, rm->d_moe_sorted_slot, rm->d_moe_out_tmp,
+                    D, MI);
+                k_moe_reduce_slots<<<dim3((D + 255u) / 256u, batch, 1), 256, 0, ctx->stream>>>(
+                    rm->d_moe_out_tmp, rm->d_moe_ids, rm->d_x, batch, K_topk, D);
+                ctx->telemetry.gpu_kernel_launch_count += 4u;
+            } else {
+                k_moe_gate_up_swiglu_q8_0_f32<<<dim3((MI + 3u) / 4u, K_topk, batch), 128, 0, ctx->stream>>>(
+                    static_cast<const std::uint8_t *>(lt.moe_gate_slab),
+                    static_cast<const std::uint8_t *>(lt.moe_up_slab),
+                    lt.moe_gu_expert_bytes, lt.moe_gu_row_bytes,
+                    rm->d_xb, rm->d_moe_ids, rm->d_moe_hidden,
+                    batch, K_topk, MI, D);
+                k_moe_down_combine_q8_0_f32<<<dim3((D + 3u) / 4u, batch, 1), 128, 0, ctx->stream>>>(
+                    static_cast<const std::uint8_t *>(lt.moe_down_slab),
+                    lt.moe_down_expert_bytes, lt.moe_down_row_bytes,
+                    rm->d_moe_hidden, rm->d_moe_ids, rm->d_moe_weights, rm->d_x,
+                    batch, K_topk, D, MI);
+                ctx->telemetry.gpu_kernel_launch_count += 2u;
+            }
+            ctx->telemetry.gpu_matmul_count += 3u * K_topk;
+            ctx->telemetry.gpu_projection_count += 3u * K_topk;
+        }
+        if (lt.has_shared_ffn) {
+            const std::uint32_t I = lt.ffn_out;
+            if (batch == 1u &&
+                lt.gate_proj.dtype == QWN_CUDA_TENSOR_Q8_0_34 &&
+                lt.up_proj.dtype == QWN_CUDA_TENSOR_Q8_0_34 &&
+                lt.gate_proj.rows == lt.up_proj.rows &&
+                lt.gate_proj.cols == lt.up_proj.cols) {
+                if (rm->use_dp4a_q8) {
+                    ensure_q8_1_quantized_async(ctx, rm, rm->d_xb, 1u, D, &q8_src, &q8_cols);
+                    q8_0_gate_up_swiglu_q8_1_dp4a<<<dim3((I + 3u) / 4u, 1, 1), 128, 0, ctx->stream>>>(
+                        static_cast<const std::uint8_t *>(lt.gate_proj.device),
+                        static_cast<const std::uint8_t *>(lt.up_proj.device),
+                        rm->d_q8, rm->d_q8_blk_scales, rm->d_hidden,
+                        I, D, lt.gate_proj.row_bytes, lt.up_proj.row_bytes);
+                } else {
+                    q8_0_gate_up_swiglu_f32<<<dim3((I + 3u) / 4u, 1, 1), 128, 0, ctx->stream>>>(
+                        static_cast<const std::uint8_t *>(lt.gate_proj.device),
+                        static_cast<const std::uint8_t *>(lt.up_proj.device),
+                        rm->d_xb, rm->d_hidden,
+                        I, D, lt.gate_proj.row_bytes, lt.up_proj.row_bytes);
+                }
+                ctx->telemetry.gpu_kernel_launch_count++;
+                ctx->telemetry.gpu_matmul_count += 2u;
+                ctx->telemetry.gpu_projection_count += 2u;
+            } else {
+                gpu_linear_async(ctx, rm, lt.gate_proj, rm->d_xb, batch, rm->d_gate, &q8_src, &q8_cols);
+                gpu_linear_async(ctx, rm, lt.up_proj, rm->d_xb, batch, rm->d_up, &q8_src, &q8_cols);
+                const std::uint32_t ffn_elems = batch * I;
+                k_swiglu<<<(ffn_elems + 255u) / 256u, 256, 0, ctx->stream>>>(
+                    rm->d_gate, rm->d_up, rm->d_hidden, ffn_elems);
+                ctx->telemetry.gpu_kernel_launch_count++;
+            }
+            q8_src = nullptr;
+            q8_cols = 0u;
+            gpu_linear_async(ctx, rm, lt.down_proj, rm->d_hidden, batch, rm->d_xb, &q8_src, &q8_cols);
+            if (!lt.is_moe && (l + 1u < stop)) {
+                k_vec_add_bias_rmsnorm<<<batch, 256, 0, ctx->stream>>>(
+                    rm->d_x, rm->d_xb, nullptr, rm->layer_gpu[l + 1u].input_norm, batch, D, rm->rms_eps);
+                norm_fused_in = true;
+            } else {
+                k_vec_add_bias<<<dim3((D + 255u) / 256u, batch), 256, 0, ctx->stream>>>(
+                    rm->d_x, rm->d_xb, nullptr, batch, D);
+            }
+            ctx->telemetry.gpu_kernel_launch_count++;
+        }
     }
     return QWN_CUDA_STATUS_OK;
 }
@@ -2212,7 +3949,9 @@ extern "C" QWN_CUDA_ABI_API int qwn_cuda_abi_query(QwnCudaAbiInfo *info) {
                             QWN_CUDA_CAP_Q8_0_GEMV |
                             QWN_CUDA_CAP_Q4_0_GEMV |
                             QWN_CUDA_CAP_F32_GEMV |
-                            QWN_CUDA_CAP_RESIDENT_FORWARD;
+                            QWN_CUDA_CAP_RESIDENT_FORWARD |
+                            QWN_CUDA_CAP_CUDA_GRAPH |
+                            QWN_CUDA_CAP_RESIDENT_MOE;
     info->max_devices = 16;
     info->max_resident_tensors = QWN_CUDA_MAX_RESIDENT_TENSORS;
     info->hypervsq2_block_bytes = QWN_CUDA_HYPERVSQ2_BLOCK_BYTES;
@@ -2748,6 +4487,10 @@ extern "C" QWN_CUDA_ABI_API int qwn_cuda_abi_resident_create(
     std::uint32_t max_kv = HK * desc->head_dim;
     std::uint32_t max_i = desc->intermediate;
     std::uint32_t max_k_in = D;
+    std::uint32_t any_moe = 0u;
+    std::uint32_t max_moe_e = 0u;
+    std::uint32_t max_moe_k = 0u;
+    std::uint32_t max_moe_i = 0u;
     for (std::uint32_t l = 0; l < desc->layers; l++) {
         const QwnCudaResidentLayerDesc &ld = desc->layer_descs[l];
         if (!ld.input_norm_f32 || !ld.post_norm_f32) return QWN_CUDA_STATUS_INVALID_ARGUMENT;
@@ -2776,22 +4519,70 @@ extern "C" QWN_CUDA_ABI_API int qwn_cuda_abi_resident_create(
             max_kv = std::max(max_kv, ld.k_out);
             need_bytes += static_cast<std::uint64_t>(desc->max_ctx) * ld.k_out * 2u * sizeof(std::uint16_t);
         }
-        const QwnCudaTensorUpload *fws[3] = {&ld.gate_proj, &ld.up_proj, &ld.down_proj};
-        for (const auto *w : fws) {
-            if (compute_tensor_layout(*w, false, b, rb) != QWN_CUDA_STATUS_OK) return QWN_CUDA_STATUS_UNSUPPORTED;
-            need_bytes += b;
-            max_k_in = std::max(max_k_in, w->cols);
+        const bool has_shared = (ld.gate_proj.host_data != nullptr &&
+                                 ld.up_proj.host_data != nullptr &&
+                                 ld.down_proj.host_data != nullptr);
+        if (has_shared) {
+            const QwnCudaTensorUpload *fws[3] = {&ld.gate_proj, &ld.up_proj, &ld.down_proj};
+            for (const auto *w : fws) {
+                if (compute_tensor_layout(*w, false, b, rb) != QWN_CUDA_STATUS_OK) return QWN_CUDA_STATUS_UNSUPPORTED;
+                need_bytes += b;
+                max_k_in = std::max(max_k_in, w->cols);
+            }
+            max_i = std::max(max_i, ld.ffn_out);
         }
-        max_i = std::max(max_i, ld.ffn_out);
+        if (ld.is_moe) {
+            if (ld.moe_expert_count == 0u || ld.moe_topk == 0u || ld.moe_topk > 16u ||
+                ld.moe_intermediate == 0u || !ld.moe_gate_projs || !ld.moe_up_projs ||
+                !ld.moe_down_projs || !ld.moe_router.host_data) {
+                return QWN_CUDA_STATUS_INVALID_ARGUMENT;
+            }
+            if (compute_tensor_layout(ld.moe_router, false, b, rb) != QWN_CUDA_STATUS_OK)
+                return QWN_CUDA_STATUS_UNSUPPORTED;
+            need_bytes += b;
+            max_k_in = std::max(max_k_in, ld.moe_router.cols);
+            const std::uint32_t dt0 = ld.moe_gate_projs[0].dtype;
+            const std::uint32_t dtd0 = ld.moe_down_projs[0].dtype;
+            if (dt0 != QWN_CUDA_TENSOR_Q8_0_34 || dtd0 != QWN_CUDA_TENSOR_Q8_0_34)
+                return QWN_CUDA_STATUS_UNSUPPORTED;
+            for (std::uint32_t e = 0; e < ld.moe_expert_count; e++) {
+                const QwnCudaTensorUpload *ews[3] = {
+                    &ld.moe_gate_projs[e], &ld.moe_up_projs[e], &ld.moe_down_projs[e]
+                };
+                if (ld.moe_gate_projs[e].dtype != dt0 || ld.moe_up_projs[e].dtype != dt0 ||
+                    ld.moe_down_projs[e].dtype != dtd0)
+                    return QWN_CUDA_STATUS_UNSUPPORTED;
+                for (const auto *w : ews) {
+                    if (compute_tensor_layout(*w, false, b, rb) != QWN_CUDA_STATUS_OK)
+                        return QWN_CUDA_STATUS_UNSUPPORTED;
+                    need_bytes += b;
+                    max_k_in = std::max(max_k_in, w->cols);
+                }
+            }
+            any_moe = 1u;
+            max_moe_e = std::max(max_moe_e, ld.moe_expert_count);
+            max_moe_k = std::max(max_moe_k, ld.moe_topk);
+            max_moe_i = std::max(max_moe_i, ld.moe_intermediate);
+        } else if (!has_shared) {
+            return QWN_CUDA_STATUS_INVALID_ARGUMENT;
+        }
     }
-    const std::uint32_t max_hidden_w = std::max({max_i, max_q_proj, desc->ssm_inner});
+    const std::uint32_t max_hidden_w = std::max({max_i, max_q_proj, desc->ssm_inner, max_moe_i});
     const std::uint32_t vdim = desc->ssm_groups * desc->ssm_state;
     const std::uint32_t padded_k = (max_k_in + 255u) & ~255u;
+    const std::uint32_t scale_stride = (padded_k + 31u) >> 5;
+    const std::uint64_t moe_scratch = any_moe ? (
+        static_cast<std::uint64_t>(BMAX) * (
+            max_moe_e * sizeof(float) +
+            max_moe_k * (sizeof(int32_t) + sizeof(float)) +
+            max_moe_k * max_moe_i * sizeof(float) +
+            max_moe_k * (padded_k + scale_stride * sizeof(float)))) : 0ull;
     const std::uint64_t scratch_bytes =
         static_cast<std::uint64_t>(BMAX) * sizeof(float) * (
             2u * D + max_hidden_w + max_q + std::max(max_i, max_q) + max_i +
             2u * std::max(max_kv, desc->ssm_groups) + std::max(max_q, vdim) + 4u) +
-        static_cast<std::uint64_t>(BMAX) * padded_k +
+        static_cast<std::uint64_t>(BMAX) * (padded_k + scale_stride * sizeof(float)) +
+        moe_scratch +
         static_cast<std::uint64_t>(desc->vocab) * sizeof(float) + (8u << 20);
     need_bytes += scratch_bytes;
 
@@ -2823,6 +4614,16 @@ extern "C" QWN_CUDA_ABI_API int qwn_cuda_abi_resident_create(
     rm->rope_theta = desc->rope_theta;
     rm->lm_head_tied = desc->lm_head_tied;
     rm->padded_k = padded_k;
+    rm->has_moe = any_moe;
+    rm->max_moe_experts = max_moe_e;
+    rm->max_moe_topk = max_moe_k;
+    rm->max_moe_inter = max_moe_i;
+    const char *env_dp4a = std::getenv("QWN_CUDA_DP4A");
+    rm->use_dp4a_q8 = (env_dp4a && env_dp4a[0] == '1');
+    const char *env_no_wmma = std::getenv("QWN_CUDA_NO_WMMA");
+    rm->use_wmma_prefill = !(env_no_wmma && env_no_wmma[0] == '1');
+    const char *env_no_graph = std::getenv("QWN_CUDA_NO_GRAPH");
+    rm->use_cuda_graph = !(env_no_graph && env_no_graph[0] == '1');
     rm->layer_gpu.resize(desc->layers);
 
     const std::uint32_t lm_dt = desc->lm_head.dtype;
@@ -2854,6 +4655,10 @@ extern "C" QWN_CUDA_ABI_API int qwn_cuda_abi_resident_create(
         const QwnCudaResidentLayerDesc &src = desc->layer_descs[l];
         ResidentLayerGpu &dst = rm->layer_gpu[l];
         dst.is_ssm = src.is_ssm;
+        dst.is_moe = src.is_moe;
+        dst.has_shared_ffn = (src.gate_proj.host_data != nullptr &&
+                              src.up_proj.host_data != nullptr &&
+                              src.down_proj.host_data != nullptr);
         dst.q_out = src.q_out;
         dst.q_proj_out = src.q_proj_out ? src.q_proj_out : src.q_out;
         dst.q_gate_out = src.q_gate_out;
@@ -2866,9 +4671,59 @@ extern "C" QWN_CUDA_ABI_API int qwn_cuda_abi_resident_create(
         rc = upload_f32_async(ctx, rm, src.input_norm_f32, D, dst.input_norm);
         if (rc == QWN_CUDA_STATUS_OK) rc = upload_f32_async(ctx, rm, src.post_norm_f32, D, dst.post_norm);
         if (rc == QWN_CUDA_STATUS_OK && src.o_bias_f32) rc = upload_f32_async(ctx, rm, src.o_bias_f32, D, dst.o_bias);
-        if (rc == QWN_CUDA_STATUS_OK) rc = upload_tensor_async(ctx, rm, src.gate_proj, false, dst.gate_proj);
-        if (rc == QWN_CUDA_STATUS_OK) rc = upload_tensor_async(ctx, rm, src.up_proj, false, dst.up_proj);
-        if (rc == QWN_CUDA_STATUS_OK) rc = upload_tensor_async(ctx, rm, src.down_proj, false, dst.down_proj);
+        if (dst.has_shared_ffn) {
+            if (rc == QWN_CUDA_STATUS_OK) rc = upload_tensor_async(ctx, rm, src.gate_proj, false, dst.gate_proj);
+            if (rc == QWN_CUDA_STATUS_OK) rc = upload_tensor_async(ctx, rm, src.up_proj, false, dst.up_proj);
+            if (rc == QWN_CUDA_STATUS_OK) rc = upload_tensor_async(ctx, rm, src.down_proj, false, dst.down_proj);
+        }
+        if (src.is_moe && rc == QWN_CUDA_STATUS_OK) {
+            dst.moe_expert_count = src.moe_expert_count;
+            dst.moe_topk = src.moe_topk;
+            dst.moe_norm_topk = src.moe_norm_topk;
+            dst.moe_intermediate = src.moe_intermediate;
+            dst.moe_dtype = src.moe_gate_projs[0].dtype;
+            dst.moe_down_dtype = src.moe_down_projs[0].dtype;
+            rc = upload_tensor_async(ctx, rm, src.moe_router, false, dst.moe_router);
+            if (rc == QWN_CUDA_STATUS_OK) {
+                std::uint64_t gb = 0, grb = 0, ub = 0, urb = 0, db = 0, drb = 0;
+                compute_tensor_layout(src.moe_gate_projs[0], false, gb, grb);
+                compute_tensor_layout(src.moe_up_projs[0], false, ub, urb);
+                compute_tensor_layout(src.moe_down_projs[0], false, db, drb);
+                dst.moe_gu_row_bytes = grb;
+                dst.moe_gu_expert_bytes = gb;
+                dst.moe_down_row_bytes = drb;
+                dst.moe_down_expert_bytes = db;
+                const std::uint64_t tot_g = gb * src.moe_expert_count;
+                const std::uint64_t tot_u = ub * src.moe_expert_count;
+                const std::uint64_t tot_d = db * src.moe_expert_count;
+                if (cudaMalloc(&dst.moe_gate_slab, static_cast<std::size_t>(tot_g)) != cudaSuccess ||
+                    cudaMalloc(&dst.moe_up_slab, static_cast<std::size_t>(tot_u)) != cudaSuccess ||
+                    cudaMalloc(&dst.moe_down_slab, static_cast<std::size_t>(tot_d)) != cudaSuccess) {
+                    rc = QWN_CUDA_STATUS_OUT_OF_MEMORY;
+                } else {
+                    for (std::uint32_t e = 0; e < src.moe_expert_count && rc == QWN_CUDA_STATUS_OK; e++) {
+                        if (cudaMemcpyAsync(static_cast<std::uint8_t *>(dst.moe_gate_slab) + e * gb,
+                                            src.moe_gate_projs[e].host_data, static_cast<std::size_t>(gb),
+                                            cudaMemcpyHostToDevice, ctx->stream) != cudaSuccess ||
+                            cudaMemcpyAsync(static_cast<std::uint8_t *>(dst.moe_up_slab) + e * ub,
+                                            src.moe_up_projs[e].host_data, static_cast<std::size_t>(ub),
+                                            cudaMemcpyHostToDevice, ctx->stream) != cudaSuccess ||
+                            cudaMemcpyAsync(static_cast<std::uint8_t *>(dst.moe_down_slab) + e * db,
+                                            src.moe_down_projs[e].host_data, static_cast<std::size_t>(db),
+                                            cudaMemcpyHostToDevice, ctx->stream) != cudaSuccess) {
+                            rc = QWN_CUDA_STATUS_RUNTIME_ERROR;
+                        }
+                    }
+                    if (rc == QWN_CUDA_STATUS_OK) {
+                        const std::uint64_t slab_bytes = tot_g + tot_u + tot_d;
+                        rm->allocated_bytes += slab_bytes;
+                        ctx->resident_bytes += slab_bytes;
+                        ctx->telemetry.gpu_upload_count += 3u * src.moe_expert_count;
+                        ctx->telemetry.gpu_upload_bytes += slab_bytes;
+                    }
+                }
+            }
+        }
 
         if (src.is_ssm) {
             if (rc == QWN_CUDA_STATUS_OK) rc = upload_f32_async(ctx, rm, src.ssm_a_f32, desc->ssm_groups, dst.ssm_a);
@@ -2923,6 +4778,7 @@ extern "C" QWN_CUDA_ABI_API int qwn_cuda_abi_resident_create(
     const std::uint32_t max_stage_blocks = 256u;
     if (rc == QWN_CUDA_STATUS_OK) {
         if (cudaMalloc(reinterpret_cast<void **>(&rm->d_tokens), static_cast<std::size_t>(BMAX) * sizeof(int32_t)) != cudaSuccess ||
+            cudaMalloc(reinterpret_cast<void **>(&rm->d_pos), sizeof(std::uint32_t)) != cudaSuccess ||
             cudaMalloc(reinterpret_cast<void **>(&rm->d_x), static_cast<std::size_t>(BMAX) * D * sizeof(float)) != cudaSuccess ||
             cudaMalloc(reinterpret_cast<void **>(&rm->d_xb), static_cast<std::size_t>(BMAX) * D * sizeof(float)) != cudaSuccess ||
             cudaMalloc(reinterpret_cast<void **>(&rm->d_hidden), static_cast<std::size_t>(BMAX) * max_hidden_w * sizeof(float)) != cudaSuccess ||
@@ -2934,15 +4790,30 @@ extern "C" QWN_CUDA_ABI_API int qwn_cuda_abi_resident_create(
             cudaMalloc(reinterpret_cast<void **>(&rm->d_ctx), static_cast<std::size_t>(BMAX) * std::max({1u, max_q, vdim}) * sizeof(float)) != cudaSuccess ||
             cudaMalloc(reinterpret_cast<void **>(&rm->d_q8), static_cast<std::size_t>(BMAX) * padded_k) != cudaSuccess ||
             cudaMalloc(reinterpret_cast<void **>(&rm->d_q8_scale), static_cast<std::size_t>(BMAX) * sizeof(float)) != cudaSuccess ||
+            cudaMalloc(reinterpret_cast<void **>(&rm->d_q8_blk_scales), static_cast<std::size_t>(BMAX) * scale_stride * sizeof(float)) != cudaSuccess ||
             cudaMalloc(reinterpret_cast<void **>(&rm->d_logits), static_cast<std::size_t>(desc->vocab) * sizeof(float)) != cudaSuccess ||
             cudaMalloc(reinterpret_cast<void **>(&rm->d_stage_val), max_stage_blocks * sizeof(float)) != cudaSuccess ||
             cudaMalloc(reinterpret_cast<void **>(&rm->d_stage_idx), max_stage_blocks * sizeof(int32_t)) != cudaSuccess ||
             cudaMalloc(reinterpret_cast<void **>(&rm->d_token_out), sizeof(int32_t)) != cudaSuccess ||
             cudaMalloc(reinterpret_cast<void **>(&rm->d_conf_out), sizeof(float)) != cudaSuccess ||
             cudaMallocHost(reinterpret_cast<void **>(&rm->h_tokens_pin), static_cast<std::size_t>(BMAX) * sizeof(int32_t)) != cudaSuccess ||
+            cudaMallocHost(reinterpret_cast<void **>(&rm->h_pos_pin), sizeof(std::uint32_t)) != cudaSuccess ||
             cudaMallocHost(reinterpret_cast<void **>(&rm->h_token_out_pin), sizeof(int32_t)) != cudaSuccess ||
             cudaMallocHost(reinterpret_cast<void **>(&rm->h_conf_out_pin), sizeof(float)) != cudaSuccess)
             rc = QWN_CUDA_STATUS_OUT_OF_MEMORY;
+        if (rc == QWN_CUDA_STATUS_OK && any_moe) {
+            if (cudaMalloc(reinterpret_cast<void **>(&rm->d_moe_logits), static_cast<std::size_t>(BMAX) * max_moe_e * sizeof(float)) != cudaSuccess ||
+                cudaMalloc(reinterpret_cast<void **>(&rm->d_moe_ids), static_cast<std::size_t>(BMAX) * max_moe_k * sizeof(std::int32_t)) != cudaSuccess ||
+                cudaMalloc(reinterpret_cast<void **>(&rm->d_moe_weights), static_cast<std::size_t>(BMAX) * max_moe_k * sizeof(float)) != cudaSuccess ||
+                cudaMalloc(reinterpret_cast<void **>(&rm->d_moe_hidden), static_cast<std::size_t>(BMAX) * max_moe_k * max_moe_i * sizeof(float)) != cudaSuccess ||
+                cudaMalloc(reinterpret_cast<void **>(&rm->d_moe_q8), static_cast<std::size_t>(BMAX) * max_moe_k * padded_k) != cudaSuccess ||
+                cudaMalloc(reinterpret_cast<void **>(&rm->d_moe_q8_blk_scales), static_cast<std::size_t>(BMAX) * max_moe_k * scale_stride * sizeof(float)) != cudaSuccess ||
+                cudaMalloc(reinterpret_cast<void **>(&rm->d_moe_exp_offsets), (static_cast<std::size_t>(max_moe_e) + 1u) * sizeof(std::int32_t)) != cudaSuccess ||
+                cudaMalloc(reinterpret_cast<void **>(&rm->d_moe_sorted_tok), static_cast<std::size_t>(BMAX) * max_moe_k * sizeof(std::int32_t)) != cudaSuccess ||
+                cudaMalloc(reinterpret_cast<void **>(&rm->d_moe_sorted_slot), static_cast<std::size_t>(BMAX) * max_moe_k * sizeof(std::int32_t)) != cudaSuccess ||
+                cudaMalloc(reinterpret_cast<void **>(&rm->d_moe_out_tmp), static_cast<std::size_t>(BMAX) * max_moe_k * D * sizeof(float)) != cudaSuccess)
+                rc = QWN_CUDA_STATUS_OUT_OF_MEMORY;
+        }
     }
 
     if (rc == QWN_CUDA_STATUS_OK && cudaStreamSynchronize(ctx->stream) != cudaSuccess) {
@@ -3013,22 +4884,37 @@ extern "C" QWN_CUDA_ABI_API int qwn_cuda_abi_resident_prefill(
     if (cudaSetDevice(ctx->device) != cudaSuccess) return QWN_CUDA_STATUS_RUNTIME_ERROR;
     const std::uint32_t D = rm->hidden;
     const std::uint32_t chunk_cap = rm->max_prefill_batch;
+    int32_t *d_all_tokens = nullptr;
+    if (count > chunk_cap) {
+        const std::size_t all_bytes = static_cast<std::size_t>(count) * sizeof(int32_t);
+        if (cudaMalloc(reinterpret_cast<void **>(&d_all_tokens), all_bytes) != cudaSuccess ||
+            cudaMemcpy(d_all_tokens, tokens, all_bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+            if (d_all_tokens) cudaFree(d_all_tokens);
+            set_cuda_error("prefill bulk token upload", cudaGetLastError());
+            return QWN_CUDA_STATUS_RUNTIME_ERROR;
+        }
+    }
 
     for (std::uint32_t off = 0u; off < count; off += chunk_cap) {
         const std::uint32_t n = qwn_min_u32(chunk_cap, count - off);
-        std::memcpy(rm->h_tokens_pin, tokens + off, static_cast<std::size_t>(n) * sizeof(int32_t));
-        if (cudaMemcpyAsync(rm->d_tokens, rm->h_tokens_pin,
-                            static_cast<std::size_t>(n) * sizeof(int32_t),
-                            cudaMemcpyHostToDevice, ctx->stream) != cudaSuccess) {
-            set_cuda_error("prefill token upload", cudaGetLastError());
-            return QWN_CUDA_STATUS_RUNTIME_ERROR;
+        const int32_t *chunk_dev_tokens = rm->d_tokens;
+        if (d_all_tokens) {
+            chunk_dev_tokens = d_all_tokens + off;
+        } else {
+            std::memcpy(rm->h_tokens_pin, tokens + off, static_cast<std::size_t>(n) * sizeof(int32_t));
+            if (cudaMemcpyAsync(rm->d_tokens, rm->h_tokens_pin,
+                                static_cast<std::size_t>(n) * sizeof(int32_t),
+                                cudaMemcpyHostToDevice, ctx->stream) != cudaSuccess) {
+                set_cuda_error("prefill token upload", cudaGetLastError());
+                return QWN_CUDA_STATUS_RUNTIME_ERROR;
+            }
         }
         k_embed_lookup<<<dim3((D + 255u) / 256u, n), 256, 0, ctx->stream>>>(
             static_cast<const std::uint8_t *>(rm->embed.device), rm->embed.dtype,
-            rm->embed.row_bytes, D, rm->d_tokens, n, rm->d_x);
+            rm->embed.row_bytes, D, chunk_dev_tokens, n, rm->d_x);
         ctx->telemetry.gpu_kernel_launch_count++;
 
-        resident_run_layers_async(ctx, rm, n, rm->position, 0u, max_layers);
+        resident_run_layers_async(ctx, rm, n, rm->position, nullptr, 0u, max_layers);
         rm->position += n;
 
         const bool is_last_chunk = (off + n == count);
@@ -3062,9 +4948,11 @@ extern "C" QWN_CUDA_ABI_API int qwn_cuda_abi_resident_prefill(
     }
     if (cudaGetLastError() != cudaSuccess ||
         cudaStreamSynchronize(ctx->stream) != cudaSuccess) {
+        if (d_all_tokens) cudaFree(d_all_tokens);
         set_cuda_error("GPU-resident prefill sync", cudaGetLastError());
         return QWN_CUDA_STATUS_RUNTIME_ERROR;
     }
+    if (d_all_tokens) cudaFree(d_all_tokens);
     if (out_next_token) *out_next_token = *rm->h_token_out_pin;
     if (compute_logits && host_logits && ctx->host_output_capacity >=
         static_cast<std::size_t>(rm->vocab) * sizeof(float)) {
@@ -3089,6 +4977,109 @@ static int resident_step_common(RuntimeContext *ctx, ResidentModelGpu *rm,
     const std::uint32_t run_layers = max_layers < rm->layers ? max_layers : rm->layers;
     const std::uint32_t pos = rm->position;
 
+    const bool fast_graph_eligible =
+        rm->use_cuda_graph &&
+        checkpoint1 < 0 && checkpoint2 < 0 && !out_confidence &&
+        run_layers > 0u &&
+        (!want_logits || (host_logits != nullptr &&
+                          ensure_host_staging(ctx, 0, static_cast<std::size_t>(rm->vocab) * sizeof(float)) == QWN_CUDA_STATUS_OK));
+
+    if (fast_graph_eligible) {
+        *rm->h_tokens_pin = token;
+        *rm->h_pos_pin = pos;
+        cudaGraphExec_t &cached_exec = want_logits ? rm->graph_logits : rm->graph_greedy;
+        std::uint32_t &cached_layers = want_logits ? rm->graph_logits_layers : rm->graph_greedy_layers;
+        if (cached_exec && (cached_layers != run_layers ||
+            (want_logits && rm->graph_logits_host_ptr != ctx->host_output))) {
+            cudaGraphExecDestroy(cached_exec);
+            cached_exec = nullptr;
+            cached_layers = 0u;
+        }
+        if (!cached_exec) {
+            const std::uint64_t m0 = ctx->telemetry.gpu_matmul_count;
+            const std::uint64_t l0 = ctx->telemetry.gpu_kernel_launch_count;
+            const std::uint64_t k0 = ctx->telemetry.kv_cache_kernel_count;
+            cudaGraph_t graph = nullptr;
+            if (cudaStreamBeginCapture(ctx->stream, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
+                cudaMemcpyAsync(rm->d_tokens, rm->h_tokens_pin, sizeof(int32_t),
+                                cudaMemcpyHostToDevice, ctx->stream);
+                cudaMemcpyAsync(rm->d_pos, rm->h_pos_pin, sizeof(std::uint32_t),
+                                cudaMemcpyHostToDevice, ctx->stream);
+                k_embed_lookup<<<dim3((D + 255u) / 256u, 1), 256, 0, ctx->stream>>>(
+                    static_cast<const std::uint8_t *>(rm->embed.device), rm->embed.dtype,
+                    rm->embed.row_bytes, D, rm->d_tokens, 1u, rm->d_x);
+                ctx->telemetry.gpu_kernel_launch_count++;
+                resident_run_layers_async(ctx, rm, 1u, 0u, rm->d_pos, 0u, run_layers);
+                k_rmsnorm<<<1, 256, 0, ctx->stream>>>(rm->d_x, rm->final_norm, rm->d_xb, 1u, D, rm->rms_eps);
+                gpu_linear_async(ctx, rm, rm->lm_head, rm->d_xb, 1u, rm->d_logits);
+                ctx->telemetry.gpu_kernel_launch_count++;
+                if (out_next_token) {
+                    const std::uint32_t st_blocks = qwn_min_u32(256u, (rm->vocab + 255u) / 256u);
+                    k_argmax_stage1<<<st_blocks, 256, 0, ctx->stream>>>(
+                        rm->d_logits, rm->vocab, rm->d_stage_val, rm->d_stage_idx);
+                    k_argmax_stage2<<<1, 256, 0, ctx->stream>>>(
+                        rm->d_stage_val, rm->d_stage_idx, st_blocks, rm->d_token_out);
+                    cudaMemcpyAsync(rm->h_token_out_pin, rm->d_token_out, sizeof(int32_t),
+                                    cudaMemcpyDeviceToHost, ctx->stream);
+                    ctx->telemetry.gpu_kernel_launch_count += 2u;
+                }
+                if (want_logits) {
+                    cudaMemcpyAsync(ctx->host_output, rm->d_logits,
+                                    static_cast<std::size_t>(rm->vocab) * sizeof(float),
+                                    cudaMemcpyDeviceToHost, ctx->stream);
+                }
+                if (cudaStreamEndCapture(ctx->stream, &graph) == cudaSuccess && graph != nullptr) {
+                    if (cudaGraphInstantiate(&cached_exec, graph, 0) == cudaSuccess) {
+                        cached_layers = run_layers;
+                        if (want_logits) rm->graph_logits_host_ptr = ctx->host_output;
+                        rm->per_token_matmuls = ctx->telemetry.gpu_matmul_count - m0;
+                        rm->per_token_launches = ctx->telemetry.gpu_kernel_launch_count - l0;
+                        rm->per_token_kv_kernels = ctx->telemetry.kv_cache_kernel_count - k0;
+                    }
+                    cudaGraphDestroy(graph);
+                }
+            }
+            if (!cached_exec) {
+                rm->use_cuda_graph = false;
+                cudaGetLastError();
+            } else {
+                if (cudaGraphLaunch(cached_exec, ctx->stream) != cudaSuccess ||
+                    cudaStreamSynchronize(ctx->stream) != cudaSuccess) {
+                    set_cuda_error("GPU-resident graph first launch sync", cudaGetLastError());
+                    return QWN_CUDA_STATUS_RUNTIME_ERROR;
+                }
+                rm->position++;
+                if (out_next_token) *out_next_token = *rm->h_token_out_pin;
+                if (out_exit_layer) *out_exit_layer = static_cast<int32_t>(run_layers - 1u);
+                if (want_logits && host_logits) {
+                    std::memcpy(host_logits, ctx->host_output,
+                                static_cast<std::size_t>(rm->vocab) * sizeof(float));
+                }
+                sync_resident_telemetry(ctx, rm, telemetry);
+                return QWN_CUDA_STATUS_OK;
+            }
+        } else {
+            if (cudaGraphLaunch(cached_exec, ctx->stream) != cudaSuccess ||
+                cudaStreamSynchronize(ctx->stream) != cudaSuccess) {
+                set_cuda_error("GPU-resident graph launch sync", cudaGetLastError());
+                return QWN_CUDA_STATUS_RUNTIME_ERROR;
+            }
+            ctx->telemetry.gpu_matmul_count += rm->per_token_matmuls;
+            ctx->telemetry.gpu_projection_count += rm->per_token_matmuls;
+            ctx->telemetry.gpu_kernel_launch_count += rm->per_token_launches;
+            ctx->telemetry.kv_cache_kernel_count += rm->per_token_kv_kernels;
+            rm->position++;
+            if (out_next_token) *out_next_token = *rm->h_token_out_pin;
+            if (out_exit_layer) *out_exit_layer = static_cast<int32_t>(run_layers - 1u);
+            if (want_logits && host_logits) {
+                std::memcpy(host_logits, ctx->host_output,
+                            static_cast<std::size_t>(rm->vocab) * sizeof(float));
+            }
+            sync_resident_telemetry(ctx, rm, telemetry);
+            return QWN_CUDA_STATUS_OK;
+        }
+    }
+
     *rm->h_tokens_pin = token;
     cudaMemcpyAsync(rm->d_tokens, rm->h_tokens_pin, sizeof(int32_t),
                     cudaMemcpyHostToDevice, ctx->stream);
@@ -3106,7 +5097,7 @@ static int resident_step_common(RuntimeContext *ctx, ResidentModelGpu *rm,
         const std::int32_t cp = cps[cp_i];
         if (cp >= 0 && static_cast<std::uint32_t>(cp) + 1u < run_layers &&
             static_cast<std::uint32_t>(cp) >= cur_layer) {
-            resident_run_layers_async(ctx, rm, 1u, pos, cur_layer, static_cast<std::uint32_t>(cp) + 1u);
+            resident_run_layers_async(ctx, rm, 1u, pos, nullptr, cur_layer, static_cast<std::uint32_t>(cp) + 1u);
             cur_layer = static_cast<std::uint32_t>(cp) + 1u;
             /* Evaluate early-exit confidence at checkpoint */
             k_rmsnorm<<<1, 256, 0, ctx->stream>>>(rm->d_x, rm->final_norm, rm->d_xb, 1u, D, rm->rms_eps);
@@ -3141,7 +5132,7 @@ static int resident_step_common(RuntimeContext *ctx, ResidentModelGpu *rm,
 
     /* Common fast path: zero host sync from cur_layer through LM head + argmax */
     if (cur_layer < run_layers)
-        resident_run_layers_async(ctx, rm, 1u, pos, cur_layer, run_layers);
+        resident_run_layers_async(ctx, rm, 1u, pos, nullptr, cur_layer, run_layers);
 
     k_rmsnorm<<<1, 256, 0, ctx->stream>>>(rm->d_x, rm->final_norm, rm->d_xb, 1u, D, rm->rms_eps);
     gpu_linear_async(ctx, rm, rm->lm_head, rm->d_xb, 1u, rm->d_logits);
@@ -3227,4 +5218,186 @@ extern "C" QWN_CUDA_ABI_API int qwn_cuda_abi_resident_forward_greedy(
     return resident_step_common(ctx, rm, token, max_layers, checkpoint1, checkpoint2,
                                 think_threshold, think_temp, false, nullptr,
                                 out_next_token, out_exit_layer, out_confidence, telemetry);
+}
+
+static int ensure_spec_buffers(ResidentModelGpu *rm) {
+    if (!rm->spec_buffers_allocated) {
+        const std::size_t vlog_bytes =
+            static_cast<std::size_t>(QWN_CUDA_SPEC_MAX_BATCH) * rm->vocab * sizeof(float);
+        const std::size_t stage_elems =
+            static_cast<std::size_t>(QWN_CUDA_SPEC_MAX_BATCH) * 256u;
+        if (cudaMalloc(reinterpret_cast<void **>(&rm->d_verify_logits), vlog_bytes) != cudaSuccess ||
+            cudaMalloc(reinterpret_cast<void **>(&rm->d_verify_stage_val), stage_elems * sizeof(float)) != cudaSuccess ||
+            cudaMalloc(reinterpret_cast<void **>(&rm->d_verify_stage_idx), stage_elems * sizeof(int32_t)) != cudaSuccess ||
+            cudaMalloc(reinterpret_cast<void **>(&rm->d_verify_tokens_out),
+                       QWN_CUDA_SPEC_MAX_BATCH * sizeof(int32_t)) != cudaSuccess ||
+            cudaMallocHost(reinterpret_cast<void **>(&rm->h_verify_tokens_pin),
+                           QWN_CUDA_SPEC_MAX_BATCH * sizeof(int32_t)) != cudaSuccess) {
+            return QWN_CUDA_STATUS_OUT_OF_MEMORY;
+        }
+        for (ResidentLayerGpu &l : rm->layer_gpu) {
+            if (!l.is_ssm) continue;
+            if ((l.ssm_state_bytes && cudaMalloc(reinterpret_cast<void **>(&l.ssm_state_cp),
+                                                 static_cast<std::size_t>(l.ssm_state_bytes)) != cudaSuccess) ||
+                (l.ssm_conv_bytes && cudaMalloc(reinterpret_cast<void **>(&l.ssm_conv_cp),
+                                                static_cast<std::size_t>(l.ssm_conv_bytes)) != cudaSuccess) ||
+                cudaMalloc(reinterpret_cast<void **>(&l.ssm_qkv_hist),
+                           static_cast<std::size_t>(QWN_CUDA_SPEC_MAX_BATCH) * rm->ssm_inner * sizeof(float)) != cudaSuccess ||
+                cudaMalloc(reinterpret_cast<void **>(&l.ssm_alpha_hist),
+                           static_cast<std::size_t>(QWN_CUDA_SPEC_MAX_BATCH) * rm->ssm_groups * sizeof(float)) != cudaSuccess ||
+                cudaMalloc(reinterpret_cast<void **>(&l.ssm_beta_hist),
+                           static_cast<std::size_t>(QWN_CUDA_SPEC_MAX_BATCH) * rm->ssm_groups * sizeof(float)) != cudaSuccess) {
+                return QWN_CUDA_STATUS_OUT_OF_MEMORY;
+            }
+        }
+        rm->spec_buffers_allocated = true;
+    }
+    return QWN_CUDA_STATUS_OK;
+}
+
+extern "C" QWN_CUDA_ABI_API int qwn_cuda_abi_resident_checkpoint_save(
+    QwnCudaContextHandle *handle, QwnCudaResidentHandle *resident,
+    std::uint32_t *out_position) {
+    RuntimeContext *ctx = context_from(handle);
+    ResidentModelGpu *rm = resident_from(resident);
+    if (!ctx || !rm) return QWN_CUDA_STATUS_INVALID_ARGUMENT;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (cudaSetDevice(ctx->device) != cudaSuccess) return QWN_CUDA_STATUS_RUNTIME_ERROR;
+    int rc = ensure_spec_buffers(rm);
+    if (rc != QWN_CUDA_STATUS_OK) return rc;
+
+    rm->spec_cp_pos = rm->position;
+    rm->spec_cp_valid = true;
+    rm->spec_record_count = 0u;
+    for (const ResidentLayerGpu &l : rm->layer_gpu) {
+        if (!l.is_ssm) continue;
+        if (l.ssm_state && l.ssm_state_cp && l.ssm_state_bytes) {
+            cudaMemcpyAsync(l.ssm_state_cp, l.ssm_state,
+                            static_cast<std::size_t>(l.ssm_state_bytes),
+                            cudaMemcpyDeviceToDevice, ctx->stream);
+        }
+        if (l.ssm_conv_state && l.ssm_conv_cp && l.ssm_conv_bytes) {
+            cudaMemcpyAsync(l.ssm_conv_cp, l.ssm_conv_state,
+                            static_cast<std::size_t>(l.ssm_conv_bytes),
+                            cudaMemcpyDeviceToDevice, ctx->stream);
+        }
+    }
+    if (out_position) *out_position = rm->spec_cp_pos;
+    return QWN_CUDA_STATUS_OK;
+}
+
+extern "C" QWN_CUDA_ABI_API int qwn_cuda_abi_resident_checkpoint_restore(
+    QwnCudaContextHandle *handle, QwnCudaResidentHandle *resident,
+    std::uint32_t keep_tokens) {
+    RuntimeContext *ctx = context_from(handle);
+    ResidentModelGpu *rm = resident_from(resident);
+    if (!ctx || !rm || !rm->spec_cp_valid) return QWN_CUDA_STATUS_INVALID_ARGUMENT;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (cudaSetDevice(ctx->device) != cudaSuccess) return QWN_CUDA_STATUS_RUNTIME_ERROR;
+
+    rm->position = rm->spec_cp_pos + keep_tokens;
+    bool has_ssm = false;
+    for (const ResidentLayerGpu &l : rm->layer_gpu) {
+        if (l.is_ssm) { has_ssm = true; break; }
+    }
+    if (!has_ssm) return QWN_CUDA_STATUS_OK;
+
+    const std::uint32_t inner = rm->ssm_inner;
+    const std::uint32_t sd = rm->ssm_state;
+    const std::uint32_t groups = rm->ssm_groups;
+    const std::uint32_t ck = rm->ssm_conv_kernel;
+    const std::uint32_t vdim = groups * sd;
+    const std::uint32_t qk = (inner - vdim) / 2u;
+    const std::uint32_t q_heads = qk / sd;
+
+    for (const ResidentLayerGpu &l : rm->layer_gpu) {
+        if (!l.is_ssm) continue;
+        if (l.ssm_state && l.ssm_state_cp && l.ssm_state_bytes) {
+            cudaMemcpyAsync(l.ssm_state, l.ssm_state_cp,
+                            static_cast<std::size_t>(l.ssm_state_bytes),
+                            cudaMemcpyDeviceToDevice, ctx->stream);
+        }
+        if (l.ssm_conv_state && l.ssm_conv_cp && l.ssm_conv_bytes) {
+            cudaMemcpyAsync(l.ssm_conv_state, l.ssm_conv_cp,
+                            static_cast<std::size_t>(l.ssm_conv_bytes),
+                            cudaMemcpyDeviceToDevice, ctx->stream);
+        }
+        if (keep_tokens > 0u && keep_tokens <= rm->spec_record_count &&
+            l.ssm_qkv_hist && l.ssm_alpha_hist && l.ssm_beta_hist) {
+            cudaMemcpyAsync(rm->d_hidden, l.ssm_qkv_hist,
+                            static_cast<std::size_t>(keep_tokens) * inner * sizeof(float),
+                            cudaMemcpyDeviceToDevice, ctx->stream);
+            k_gdn_conv_silu_batch<<<(inner + 255u) / 256u, 256, 0, ctx->stream>>>(
+                rm->d_hidden, l.ssm_conv_state, l.ssm_conv, keep_tokens, inner, ck);
+            k_gdn_l2norm_batch<<<dim3(q_heads * 2u, keep_tokens), 128, 0, ctx->stream>>>(
+                rm->d_hidden, keep_tokens, inner, qk, q_heads, sd);
+            k_gdn_recurrent_batch<<<dim3(groups, sd), 128, 0, ctx->stream>>>(
+                rm->d_hidden, l.ssm_state, l.ssm_alpha_hist, l.ssm_beta_hist,
+                l.ssm_a, l.ssm_dt, rm->d_ctx,
+                keep_tokens, inner, qk, groups, q_heads, sd);
+        }
+    }
+    return cudaStreamSynchronize(ctx->stream) == cudaSuccess ? QWN_CUDA_STATUS_OK
+                                                           : QWN_CUDA_STATUS_RUNTIME_ERROR;
+}
+
+extern "C" QWN_CUDA_ABI_API int qwn_cuda_abi_resident_verify_greedy(
+    QwnCudaContextHandle *handle, QwnCudaResidentHandle *resident,
+    const int32_t *tokens, std::uint32_t count, std::uint32_t max_layers,
+    std::int32_t record_ssm_history, std::int32_t *out_next_tokens,
+    QwnCudaTelemetry *telemetry) {
+    RuntimeContext *ctx = context_from(handle);
+    ResidentModelGpu *rm = resident_from(resident);
+    if (!ctx || !rm || !tokens || !out_next_tokens || count == 0u ||
+        count > QWN_CUDA_SPEC_MAX_BATCH || count > rm->max_prefill_batch ||
+        rm->position + count > rm->max_ctx) {
+        return QWN_CUDA_STATUS_INVALID_ARGUMENT;
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (cudaSetDevice(ctx->device) != cudaSuccess) return QWN_CUDA_STATUS_RUNTIME_ERROR;
+    int rc = ensure_spec_buffers(rm);
+    if (rc != QWN_CUDA_STATUS_OK) return rc;
+
+    const std::uint32_t D = rm->hidden;
+    const std::uint32_t run_layers = max_layers < rm->layers ? max_layers : rm->layers;
+    std::memcpy(rm->h_tokens_pin, tokens, static_cast<std::size_t>(count) * sizeof(int32_t));
+    if (cudaMemcpyAsync(rm->d_tokens, rm->h_tokens_pin,
+                        static_cast<std::size_t>(count) * sizeof(int32_t),
+                        cudaMemcpyHostToDevice, ctx->stream) != cudaSuccess) {
+        set_cuda_error("speculative verify token upload", cudaGetLastError());
+        return QWN_CUDA_STATUS_RUNTIME_ERROR;
+    }
+    k_embed_lookup<<<dim3((D + 255u) / 256u, count), 256, 0, ctx->stream>>>(
+        static_cast<const std::uint8_t *>(rm->embed.device), rm->embed.dtype,
+        rm->embed.row_bytes, D, rm->d_tokens, count, rm->d_x);
+    ctx->telemetry.gpu_kernel_launch_count++;
+
+    resident_run_layers_async(ctx, rm, count, rm->position, nullptr, 0u, run_layers,
+                              record_ssm_history != 0);
+    rm->position += count;
+    if (record_ssm_history) rm->spec_record_count = count;
+
+    k_rmsnorm<<<count, 256, 0, ctx->stream>>>(rm->d_x, rm->final_norm, rm->d_xb, count, D, rm->rms_eps);
+    gpu_linear_async(ctx, rm, rm->lm_head, rm->d_xb, count, rm->d_verify_logits);
+    ctx->telemetry.gpu_kernel_launch_count++;
+
+    const std::uint32_t st_blocks = qwn_min_u32(256u, (rm->vocab + 255u) / 256u);
+    k_argmax_stage1_batch<<<dim3(st_blocks, count), 256, 0, ctx->stream>>>(
+        rm->d_verify_logits, rm->vocab, rm->d_verify_stage_val, rm->d_verify_stage_idx, st_blocks);
+    k_argmax_stage2_batch<<<count, 256, 0, ctx->stream>>>(
+        rm->d_verify_stage_val, rm->d_verify_stage_idx, st_blocks, rm->d_verify_tokens_out);
+    ctx->telemetry.gpu_kernel_launch_count += 2u;
+
+    cudaMemcpyAsync(rm->h_verify_tokens_pin, rm->d_verify_tokens_out,
+                    static_cast<std::size_t>(count) * sizeof(int32_t),
+                    cudaMemcpyDeviceToHost, ctx->stream);
+    if (cudaGetLastError() != cudaSuccess ||
+        cudaStreamSynchronize(ctx->stream) != cudaSuccess) {
+        set_cuda_error("speculative verify sync", cudaGetLastError());
+        return QWN_CUDA_STATUS_RUNTIME_ERROR;
+    }
+    std::memcpy(out_next_tokens, rm->h_verify_tokens_pin,
+                static_cast<std::size_t>(count) * sizeof(int32_t));
+    sync_resident_telemetry(ctx, rm, telemetry);
+    return QWN_CUDA_STATUS_OK;
 }

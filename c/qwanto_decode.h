@@ -116,6 +116,9 @@ typedef struct {
     QwnCudaResidentPrefillFn resident_prefill;
     QwnCudaResidentForwardFn resident_forward;
     QwnCudaResidentForwardGreedyFn resident_forward_greedy;
+    QwnCudaResidentCheckpointSaveFn resident_checkpoint_save;
+    QwnCudaResidentCheckpointRestoreFn resident_checkpoint_restore;
+    QwnCudaResidentVerifyGreedyFn resident_verify_greedy;
     QwnCudaAbiInfo capabilities;
     QwnCudaContextHandle context;
     QwnCudaResidentHandle resident;

@@ -849,6 +849,15 @@ static int spec_self_generate(QwnSpecContext *ctx, const int *prompt,
 
     int max_gamma = ctx->gamma > 0 ? ctx->gamma : 8;
     if (max_gamma > 8) max_gamma = 8;
+    const int use_cuda_spec = (target->qwn_cuda.resident_active &&
+                               temperature <= 0.0f &&
+                               target->qwn_cuda.resident_forward_greedy &&
+                               target->qwn_cuda.resident_checkpoint_save &&
+                               target->qwn_cuda.resident_checkpoint_restore &&
+                               target->qwn_cuda.resident_verify_greedy) ? 1 : 0;
+    QwnCudaTelemetry spec_telem;
+    memset(&spec_telem, 0, sizeof(spec_telem));
+    qwn_cuda_abi_header_init(&spec_telem.header, (uint32_t)sizeof(spec_telem));
     while (generated < max_new_tokens) {
         if (qwn_is_stop_token(&target->cfg, cur_tok)) break;
         if (first_token_at == 0.0) first_token_at = spec_now();
@@ -862,7 +871,8 @@ static int spec_self_generate(QwnSpecContext *ctx, const int *prompt,
         int lookahead = spec_adapt_choose(ctx, max_gamma);
         if (lookahead > remaining) lookahead = remaining;
         if (lookahead > ctx_avail) lookahead = ctx_avail;
-        if (target->prefill_capacity >= 2 && lookahead + 1 > target->prefill_capacity)
+        if (!use_cuda_spec && target->prefill_capacity >= 2 &&
+            lookahead + 1 > target->prefill_capacity)
             lookahead = target->prefill_capacity - 1;
 
         int k = 0;
@@ -874,17 +884,29 @@ static int spec_self_generate(QwnSpecContext *ctx, const int *prompt,
 
         if (k <= 0) {
             double step_t0 = spec_now();
-            const float *target_logits = NULL;
-            if (qwn_decoder_forward(target, cur_tok, &target_logits) != 0) return -1;
+            if (use_cuda_spec) {
+                int32_t next_tok = 0;
+                if (target->qwn_cuda.resident_forward_greedy(
+                        &target->qwn_cuda.context, &target->qwn_cuda.resident,
+                        (int32_t)cur_tok, (uint32_t)target->cfg.layers, -1, -1,
+                        1.0f, 1.0f, &next_tok, NULL, NULL, &spec_telem) != QWN_CUDA_STATUS_OK)
+                    return -1;
+                target->position++;
+                target->runtime_metrics.final_lm_head_calls++;
+                cur_tok = (int)next_tok;
+            } else {
+                const float *target_logits = NULL;
+                if (qwn_decoder_forward(target, cur_tok, &target_logits) != 0) return -1;
+                if (temperature <= 0.0f) {
+                    cur_tok = spec_argmax_logits(target_logits, vocab);
+                } else {
+                    spec_softmax(target_logits, ctx->target_probs, vocab, temperature);
+                    cur_tok = spec_sample(ctx, ctx->target_probs, vocab);
+                }
+            }
             spec_adapt_record(ctx, 0, 0, (spec_now() - step_t0) * 1000.0);
             ctx->counters.target_passes++;
             ctx->counters.committed_tokens++;
-            if (temperature <= 0.0f) {
-                cur_tok = spec_argmax_logits(target_logits, vocab);
-            } else {
-                spec_softmax(target_logits, ctx->target_probs, vocab, temperature);
-                cur_tok = spec_sample(ctx, ctx->target_probs, vocab);
-            }
             continue;
         }
 
@@ -895,13 +917,32 @@ static int spec_self_generate(QwnSpecContext *ctx, const int *prompt,
         ctx->counters.proposed_tokens += (uint64_t)k;
 
         uint64_t prefix_hash = qwn_speculative_hash_context(ctx->history, ctx->history_count);
-        qwn_decoder_checkpoint_save(target, &ctx->verify_cp);
-
-        double verify_start = spec_now();
-        if (qwn_decoder_verify_batch(target, batch, batch_n,
-                                     ctx->verify_logits, ctx->verify_replay) != 0)
-            return -1;
-        double verify_ms = (spec_now() - verify_start) * 1000.0;
+        uint32_t gpu_cp_pos = 0;
+        int32_t gpu_verify_next[QWN_SPEC_MAX_GAMMA + 1];
+        double verify_ms = 0.0;
+        if (use_cuda_spec) {
+            if (target->qwn_cuda.resident_checkpoint_save(
+                    &target->qwn_cuda.context, &target->qwn_cuda.resident,
+                    &gpu_cp_pos) != QWN_CUDA_STATUS_OK)
+                return -1;
+            double verify_start = spec_now();
+            if (target->qwn_cuda.resident_verify_greedy(
+                    &target->qwn_cuda.context, &target->qwn_cuda.resident,
+                    (const int32_t *)batch, (uint32_t)batch_n,
+                    (uint32_t)target->cfg.layers, 1,
+                    gpu_verify_next, &spec_telem) != QWN_CUDA_STATUS_OK)
+                return -1;
+            verify_ms = (spec_now() - verify_start) * 1000.0;
+            target->position = (int)gpu_cp_pos + batch_n;
+            target->runtime_metrics.final_lm_head_calls++;
+        } else {
+            qwn_decoder_checkpoint_save(target, &ctx->verify_cp);
+            double verify_start = spec_now();
+            if (qwn_decoder_verify_batch(target, batch, batch_n,
+                                         ctx->verify_logits, ctx->verify_replay) != 0)
+                return -1;
+            verify_ms = (spec_now() - verify_start) * 1000.0;
+        }
         ctx->counters.verification_ms += verify_ms;
         ctx->counters.target_passes++;
 
@@ -909,7 +950,9 @@ static int spec_self_generate(QwnSpecContext *ctx, const int *prompt,
         int hit_stop = 0;
         int next_tok = -1;
         for (int i = 0; i < k; i++) {
-            int target_choice = spec_argmax_logits(ctx->verify_logits + (size_t)i * (size_t)vocab, vocab);
+            int target_choice = use_cuda_spec
+                ? (int)gpu_verify_next[i]
+                : spec_argmax_logits(ctx->verify_logits + (size_t)i * (size_t)vocab, vocab);
             if (target_choice == draft_tokens[i]) {
                 accepted++;
                 ctx->counters.accepted_tokens++;
@@ -938,17 +981,33 @@ static int spec_self_generate(QwnSpecContext *ctx, const int *prompt,
 
         if (hit_stop || accepted < k) {
             double rb_start = spec_now();
-            if (qwn_decoder_checkpoint_restore_prefix(target, &ctx->verify_cp,
-                                                      ctx->verify_replay,
-                                                      accepted + 1) != 0)
-                return -1;
+            if (use_cuda_spec) {
+                if (target->qwn_cuda.resident_checkpoint_restore(
+                        &target->qwn_cuda.context, &target->qwn_cuda.resident,
+                        (uint32_t)(accepted + 1)) != QWN_CUDA_STATUS_OK)
+                    return -1;
+                target->position = (int)gpu_cp_pos + accepted + 1;
+            } else {
+                if (qwn_decoder_checkpoint_restore_prefix(target, &ctx->verify_cp,
+                                                          ctx->verify_replay,
+                                                          accepted + 1) != 0)
+                    return -1;
+            }
             ctx->counters.rollback_ms += (spec_now() - rb_start) * 1000.0;
             if (hit_stop) break;
             cur_tok = next_tok;
         } else {
             ctx->counters.bonus_tokens++;
-            cur_tok = spec_argmax_logits(ctx->verify_logits + (size_t)k * (size_t)vocab, vocab);
+            cur_tok = use_cuda_spec
+                ? (int)gpu_verify_next[k]
+                : spec_argmax_logits(ctx->verify_logits + (size_t)k * (size_t)vocab, vocab);
         }
+    }
+    if (use_cuda_spec) {
+        target->runtime_metrics.cuda_matmul_count = spec_telem.gpu_matmul_count;
+        target->runtime_metrics.gpu_projection_count = spec_telem.gpu_projection_count;
+        target->runtime_metrics.gpu_kernel_launch_count = spec_telem.gpu_kernel_launch_count;
+        target->runtime_metrics.kv_cache_kernel_count = spec_telem.kv_cache_kernel_count;
     }
 
     double finished = spec_now();

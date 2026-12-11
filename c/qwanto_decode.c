@@ -28,8 +28,15 @@
 #include <omp.h>
 #endif
 
-#if defined(__AVX2__)
+#if defined(__AVX2__) || ((defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__)))
 #include <immintrin.h>
+#endif
+
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
+#include <cpuid.h>
+#define QWN_SHANI_COMPILED 1
+#else
+#define QWN_SHANI_COMPILED 0
 #endif
 
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(__AVX2__) && defined(__F16C__) && (defined(__clang__) || defined(__GNUC__))
@@ -332,6 +339,118 @@ static void qwn_sha256_transform(QwnSha256 *ctx, const uint8_t block[64]) {
     ctx->state[4] += e; ctx->state[5] += f; ctx->state[6] += g; ctx->state[7] += h;
 }
 
+#if QWN_SHANI_COMPILED
+static int qwn_cpu_has_shani(void) {
+    static int cached = -1;
+    if (cached >= 0) return cached;
+    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+    if (!__get_cpuid_max(0, NULL) || __get_cpuid_max(0, NULL) < 7) {
+        cached = 0;
+        return 0;
+    }
+    __cpuid_count(1, 0, eax, ebx, ecx, edx);
+    int has_sse41 = ((ecx & (1u << 19)) != 0u) && ((ecx & (1u << 9)) != 0u);
+    __cpuid_count(7, 0, eax, ebx, ecx, edx);
+    cached = (has_sse41 && (ebx & (1u << 29)) != 0u) ? 1 : 0;
+    return cached;
+}
+
+__attribute__((target("sha,sse4.1,ssse3")))
+static void qwn_sha256_transform_shani_blocks(QwnSha256 *ctx, const uint8_t *data, size_t nblocks) {
+    static const uint32_t k[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
+        0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
+        0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,
+        0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,
+        0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,
+        0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u,
+        0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u,
+        0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
+        0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+    };
+    const __m128i bswap = _mm_set_epi64x(0x0c0d0e0f08090a0bLL, 0x0405060700010203LL);
+    __m128i s0 = _mm_loadu_si128((const __m128i *)&ctx->state[0]);
+    __m128i s1 = _mm_loadu_si128((const __m128i *)&ctx->state[4]);
+    __m128i r0 = _mm_shuffle_epi32(s0, 0x1B);
+    __m128i r1 = _mm_shuffle_epi32(s1, 0x1B);
+    __m128i STATE0 = _mm_unpackhi_epi64(r1, r0);
+    __m128i STATE1 = _mm_unpacklo_epi64(r1, r0);
+
+    for (size_t blk = 0; blk < nblocks; blk++) {
+        const uint8_t *bp = data + blk * 64u;
+        const __m128i ABEF_SAVE = STATE0;
+        const __m128i CDGH_SAVE = STATE1;
+
+        __m128i MSG0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(bp + 0)), bswap);
+        __m128i MSG = _mm_add_epi32(MSG0, _mm_loadu_si128((const __m128i *)&k[0]));
+        STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+        STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, _mm_shuffle_epi32(MSG, 0x0E));
+
+        __m128i MSG1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(bp + 16)), bswap);
+        MSG = _mm_add_epi32(MSG1, _mm_loadu_si128((const __m128i *)&k[4]));
+        STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+        STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, _mm_shuffle_epi32(MSG, 0x0E));
+        MSG0 = _mm_sha256msg1_epu32(MSG0, MSG1);
+
+        __m128i MSG2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(bp + 32)), bswap);
+        MSG = _mm_add_epi32(MSG2, _mm_loadu_si128((const __m128i *)&k[8]));
+        STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+        STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, _mm_shuffle_epi32(MSG, 0x0E));
+        MSG1 = _mm_sha256msg1_epu32(MSG1, MSG2);
+
+        __m128i MSG3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(bp + 48)), bswap);
+        MSG = _mm_add_epi32(MSG3, _mm_loadu_si128((const __m128i *)&k[12]));
+        STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+        STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, _mm_shuffle_epi32(MSG, 0x0E));
+
+        for (int ki = 16; ki < 64; ki += 16) {
+            MSG0 = _mm_add_epi32(MSG0, _mm_alignr_epi8(MSG3, MSG2, 4));
+            MSG0 = _mm_sha256msg2_epu32(MSG0, MSG3);
+            MSG = _mm_add_epi32(MSG0, _mm_loadu_si128((const __m128i *)&k[ki]));
+            STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+            STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, _mm_shuffle_epi32(MSG, 0x0E));
+            MSG2 = _mm_sha256msg1_epu32(MSG2, MSG3);
+
+            MSG1 = _mm_add_epi32(MSG1, _mm_alignr_epi8(MSG0, MSG3, 4));
+            MSG1 = _mm_sha256msg2_epu32(MSG1, MSG0);
+            MSG = _mm_add_epi32(MSG1, _mm_loadu_si128((const __m128i *)&k[ki + 4]));
+            STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+            STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, _mm_shuffle_epi32(MSG, 0x0E));
+            MSG3 = _mm_sha256msg1_epu32(MSG3, MSG0);
+
+            MSG2 = _mm_add_epi32(MSG2, _mm_alignr_epi8(MSG1, MSG0, 4));
+            MSG2 = _mm_sha256msg2_epu32(MSG2, MSG1);
+            MSG = _mm_add_epi32(MSG2, _mm_loadu_si128((const __m128i *)&k[ki + 8]));
+            STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+            STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, _mm_shuffle_epi32(MSG, 0x0E));
+            if (ki < 48) MSG0 = _mm_sha256msg1_epu32(MSG0, MSG1);
+
+            MSG3 = _mm_add_epi32(MSG3, _mm_alignr_epi8(MSG2, MSG1, 4));
+            MSG3 = _mm_sha256msg2_epu32(MSG3, MSG2);
+            MSG = _mm_add_epi32(MSG3, _mm_loadu_si128((const __m128i *)&k[ki + 12]));
+            STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+            STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, _mm_shuffle_epi32(MSG, 0x0E));
+            if (ki < 48) MSG1 = _mm_sha256msg1_epu32(MSG1, MSG2);
+        }
+
+        STATE0 = _mm_add_epi32(STATE0, ABEF_SAVE);
+        STATE1 = _mm_add_epi32(STATE1, CDGH_SAVE);
+    }
+
+    r0 = _mm_shuffle_epi32(STATE0, 0x1B);
+    r1 = _mm_shuffle_epi32(STATE1, 0x1B);
+    _mm_storeu_si128((__m128i *)&ctx->state[0], _mm_unpacklo_epi64(r0, r1));
+    _mm_storeu_si128((__m128i *)&ctx->state[4], _mm_unpackhi_epi64(r0, r1));
+}
+#endif
+
 static void qwn_sha256_init(QwnSha256 *ctx) {
     static const uint32_t initial[8] = {
         0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
@@ -343,7 +462,7 @@ static void qwn_sha256_init(QwnSha256 *ctx) {
 }
 
 static void qwn_sha256_update(QwnSha256 *ctx, const uint8_t *data, size_t length) {
-    while (length > 0) {
+    if (ctx->used > 0 && length > 0) {
         size_t take = sizeof(ctx->block) - ctx->used;
         if (take > length) take = length;
         memcpy(ctx->block + ctx->used, data, take);
@@ -355,6 +474,27 @@ static void qwn_sha256_update(QwnSha256 *ctx, const uint8_t *data, size_t length
             qwn_sha256_transform(ctx, ctx->block);
             ctx->used = 0;
         }
+    }
+    if (length >= 64u) {
+        size_t full_blocks = length / 64u;
+        size_t full_bytes = full_blocks * 64u;
+#if QWN_SHANI_COMPILED
+        if (qwn_cpu_has_shani()) {
+            qwn_sha256_transform_shani_blocks(ctx, data, full_blocks);
+        } else
+#endif
+        {
+            for (size_t b = 0; b < full_blocks; b++)
+                qwn_sha256_transform(ctx, data + b * 64u);
+        }
+        ctx->bit_count += (uint64_t)full_bytes * 8u;
+        data += full_bytes;
+        length -= full_bytes;
+    }
+    if (length > 0) {
+        memcpy(ctx->block + ctx->used, data, length);
+        ctx->used += length;
+        ctx->bit_count += (uint64_t)length * 8u;
     }
 }
 
@@ -378,17 +518,59 @@ static void qwn_sha256_final(QwnSha256 *ctx, uint8_t digest[32]) {
 }
 
 int qwn_sha256_file_hex(const char *path, char output[65]) {
-    uint8_t buffer[64 * 1024];
+    const size_t io_buf_bytes = 4u * 1024u * 1024u;
+    uint8_t stack_buf[64 * 1024];
+    uint8_t *buf = (uint8_t *)malloc(io_buf_bytes);
+    size_t buf_cap = buf ? io_buf_bytes : sizeof(stack_buf);
+    if (!buf) buf = stack_buf;
+
     uint8_t digest[32];
     QwnSha256 ctx;
-    FILE *file = fopen(path, "rb");
-    if (!file) return -1;
     qwn_sha256_init(&ctx);
+
+    int ok = 0;
+#ifdef _WIN32
+    HANDLE hFile = INVALID_HANDLE_VALUE;
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, path ? path : "", -1, NULL, 0);
+    if (wlen > 0) {
+        wchar_t *wpath = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
+        if (wpath) {
+            MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, wlen);
+            hFile = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                NULL, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+            free(wpath);
+        }
+    }
+    if (hFile == INVALID_HANDLE_VALUE) {
+        if (buf != stack_buf) free(buf);
+        return -1;
+    }
+    for (;;) {
+        DWORD nr = 0;
+        DWORD want = buf_cap > 0x7fffffffu ? 0x7fffffffu : (DWORD)buf_cap;
+        if (!ReadFile(hFile, buf, want, &nr, NULL)) {
+            ok = -1;
+            break;
+        }
+        if (nr == 0) break;
+        qwn_sha256_update(&ctx, buf, (size_t)nr);
+    }
+    CloseHandle(hFile);
+#else
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        if (buf != stack_buf) free(buf);
+        return -1;
+    }
+    setvbuf(file, NULL, _IOFBF, 1024 * 1024);
     size_t count;
-    while ((count = fread(buffer, 1, sizeof(buffer), file)) > 0)
-        qwn_sha256_update(&ctx, buffer, count);
-    int ok = ferror(file) ? -1 : 0;
+    while ((count = fread(buf, 1, buf_cap, file)) > 0)
+        qwn_sha256_update(&ctx, buf, count);
+    ok = ferror(file) ? -1 : 0;
     fclose(file);
+#endif
+    if (buf != stack_buf) free(buf);
     if (ok != 0) return -1;
     qwn_sha256_final(&ctx, digest);
     for (int i = 0; i < 32; i++) snprintf(output + i * 2, 3, "%02x", digest[i]);
@@ -638,7 +820,7 @@ static void init_cuda_resident(QwnDecoder *d) {
     mdesc.head_dim = (uint32_t)c->head_dim;
     mdesc.vocab = (uint32_t)c->vocab;
     mdesc.max_ctx = (uint32_t)c->max_ctx;
-    mdesc.max_prefill_batch = (uint32_t)(d->prefill_batch > 1 ? d->prefill_batch : 64);
+    mdesc.max_prefill_batch = (uint32_t)(d->prefill_batch > 1 ? d->prefill_batch : 128);
     mdesc.rope_half = (uint32_t)d->rope_cache_half;
     mdesc.ssm_inner = (uint32_t)c->ssm_inner;
     mdesc.ssm_state = (uint32_t)c->ssm_state;
@@ -871,6 +1053,9 @@ static int qwn_cuda_load(QwnDecoder *d, int gpu_id, int required) {
     d->qwn_cuda.resident_prefill = (QwnCudaResidentPrefillFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_resident_prefill");
     d->qwn_cuda.resident_forward = (QwnCudaResidentForwardFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_resident_forward");
     d->qwn_cuda.resident_forward_greedy = (QwnCudaResidentForwardGreedyFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_resident_forward_greedy");
+    d->qwn_cuda.resident_checkpoint_save = (QwnCudaResidentCheckpointSaveFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_resident_checkpoint_save");
+    d->qwn_cuda.resident_checkpoint_restore = (QwnCudaResidentCheckpointRestoreFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_resident_checkpoint_restore");
+    d->qwn_cuda.resident_verify_greedy = (QwnCudaResidentVerifyGreedyFn)qwn_cuda_symbol(handle, "qwn_cuda_abi_resident_verify_greedy");
     if (!d->qwn_cuda.query || !d->qwn_cuda.get_capabilities ||
         !d->qwn_cuda.enumerate_devices || !d->qwn_cuda.context_create ||
         !d->qwn_cuda.context_destroy || !d->qwn_cuda.upload_tensor ||
@@ -1223,8 +1408,15 @@ static int required_tensors(QwnDecoder *d){
     return 0;
 }
 
-#if defined(__AVX2__)
+#if defined(__AVX2__) || ((defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__)))
 #include <immintrin.h>
+#endif
+
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
+#include <cpuid.h>
+#define QWN_SHANI_COMPILED 1
+#else
+#define QWN_SHANI_COMPILED 0
 #endif
 
 /* ---- Per-decoder precomputed RoPE frequency table ---- */
