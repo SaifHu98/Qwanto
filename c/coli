@@ -953,6 +953,8 @@ def cmd_chat(a):
     print(f"  {C.teal}goodbye{C.r} {C.dim}— the hummingbird returns to its nest{C.r} 🐦\n")
 
 def cmd_serve(a):
+    if getattr(a, "enable_web_search", False):
+        os.environ["QWANTO_ENABLE_WEB_SEARCH"] = "1"
     backend = _maybe_prepare_model(a, detect_backend(a.model, a.backend))
     if backend == "source":
         sys.exit("Only validated .qwn containers or supported .gguf models can be served (or pass --auto-pack on a HuggingFace/safetensors directory).")
@@ -966,6 +968,8 @@ def cmd_serve(a):
 
 def cmd_web(a):
     """serve + open the dashboard in the browser once the API answers."""
+    if not getattr(a, "disable_web_search", False):
+        os.environ.setdefault("QWANTO_ENABLE_WEB_SEARCH", "1")
     backend = _maybe_prepare_model(a, detect_backend(a.model, a.backend))
     if backend == "source":
         sys.exit("Only validated .qwn containers or supported .gguf models can be served (or pass --auto-pack on a HuggingFace/safetensors directory).")
@@ -1119,6 +1123,7 @@ def main():
     ps.add_argument("--max-queue",type=int,default=int(os.environ.get("QWANTO_MAX_QUEUE","8")))
     ps.add_argument("--queue-timeout",type=float,default=float(os.environ.get("QWANTO_QUEUE_TIMEOUT","300")))
     ps.add_argument("--kv-slots",type=int,default=int(os.environ.get("QWANTO_KV_SLOTS","1")))
+    ps.add_argument("--enable-web-search",action="store_true",help="allow consent-gated web search")
     pw=sub.add_parser("web", parents=[common], help="serve + open the dashboard in a browser")
     for arg,kw in (("--host",dict(default="127.0.0.1")),("--port",dict(type=int,default=8000)),
                    ("--model-id",dict(default=os.environ.get("QWANTO_MODEL_ID"))),
@@ -1129,6 +1134,7 @@ def main():
                    ("--kv-slots",dict(type=int,default=int(os.environ.get("QWANTO_KV_SLOTS","1"))))):
         pw.add_argument(arg,**kw)
     pw.add_argument("--no-browser",action="store_true",help="don't auto-open the browser")
+    pw.add_argument("--disable-web-search",action="store_true",help="keep web search disabled in Web Studio")
     pb=sub.add_parser("bench", parents=[common]); pb.add_argument("tasks", nargs="*")
     pb.add_argument("--limit",type=int,default=40)
     if sys.platform == "win32":

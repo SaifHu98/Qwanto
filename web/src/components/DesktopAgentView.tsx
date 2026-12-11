@@ -1,13 +1,19 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
 import {
   ArrowUp,
+  Brain,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   CircleStop,
+  CornerLeftUp,
   FileCode2,
+  FileText,
+  Folder,
   FolderOpen,
   GitCompare,
+  LoaderCircle,
   MessageSquare,
   Paperclip,
   PanelRightClose,
@@ -16,13 +22,16 @@ import {
   Plus,
   Search,
   Settings2,
+  ShieldAlert,
   ShieldCheck,
   Square,
+  Terminal,
+  Wrench,
   X,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
-import type { ChatAttachment, ChatMessage, DiscoveredModel } from "@/lib/api"
+import type { AgentStepRecord, ChatAttachment, ChatMessage, DiscoveredModel, ThinkingLevel } from "@/lib/api"
 import type { AgentSession, DesktopGatewayStatus, DesktopToolResult } from "@/lib/desktop"
 import { desktopInvoke, pickChatAttachment, pickWorkspaceFolder } from "@/lib/desktop"
 import type { GatewayConnectionState } from "@/lib/gateway"
@@ -30,12 +39,25 @@ import { cn } from "@/lib/utils"
 import { modelIsSelectable } from "@/lib/gateway"
 import type { AgentProfile } from "@/lib/agent"
 import { capabilitiesNeedApproval, resolveSkillInvocation } from "@/lib/extensions"
+import { stripToolCallMarkup } from "@/lib/desktopAgentLoop"
 import { QwantoMark } from "./QwantoMark"
 import { MarkdownMessage } from "./MarkdownMessage"
 import type { SessionUsage } from "./DesktopSettingsView"
 
 type DesktopSection = "project" | "chats" | "files" | "changes" | "settings"
 type InspectorTab = "diff" | "approvals" | "output" | "file"
+
+export interface PendingDesktopApproval {
+  messageId: string
+  stepId: string
+  toolName: string
+  args: Record<string, unknown>
+  approvalToken: string
+  description: string
+  command?: string | null
+  targetPath?: string | null
+  diffPreview?: string | null
+}
 
 interface DesktopAgentViewProps {
   gateway: DesktopGatewayStatus | null
@@ -54,6 +76,8 @@ interface DesktopAgentViewProps {
   onModeChange: (mode: "plan" | "agent") => void
   profile?: AgentProfile
   onProfileChange?: (profile: AgentProfile) => void
+  thinkingLevel?: ThinkingLevel
+  onThinkingLevelChange?: (level: ThinkingLevel) => void
   messages: ChatMessage[]
   draft: string
   onDraftChange: (value: string) => void
@@ -68,6 +92,106 @@ interface DesktopAgentViewProps {
   onRestartGateway?: () => void
   onResumeSession?: (session: AgentSession) => void
   settingsContent?: ReactNode
+  // Coding agent orchestration callbacks
+  sessionId?: string
+  onSessionIdChange?: (id: string) => void
+  workspace?: string
+  onWorkspaceChange?: (root: string, fileTree: string[]) => void
+  pendingApproval?: PendingDesktopApproval | null
+  onApproveAgentStep?: () => void
+  onRejectAgentStep?: () => void
+}
+
+function DiffCodeView({ diff }: { diff: string }) {
+  if (!diff) {
+    return <pre className="desktop-code-preview large">No diff loaded. Open Changes to inspect the working tree.</pre>
+  }
+  const lines = diff.split("\n")
+  return (
+    <pre className="desktop-code-preview large qwn-diff-view">
+      {lines.map((line, idx) => {
+        const cls = line.startsWith("+") && !line.startsWith("+++")
+          ? "diff-add"
+          : line.startsWith("-") && !line.startsWith("---")
+            ? "diff-del"
+            : line.startsWith("@@") || line.startsWith("diff ")
+              ? "diff-hunk"
+              : ""
+        return (
+          <span key={idx} className={cls ? `diff-line ${cls}` : "diff-line"}>
+            {line}
+            {"\n"}
+          </span>
+        )
+      })}
+    </pre>
+  )
+}
+
+function AgentStepCard({
+  step,
+  onApprove,
+  onReject,
+}: {
+  step: AgentStepRecord
+  onApprove?: () => void
+  onReject?: () => void
+}) {
+  const [expanded, setExpanded] = useState(step.status === "needs_approval")
+  const icon =
+    step.tool === "execute_command"
+      ? <Terminal className="size-3.5" />
+      : step.tool === "read_file" || step.tool === "write_file" || step.tool === "edit_file"
+        ? <FileText className="size-3.5" />
+        : <Wrench className="size-3.5" />
+
+  const target =
+    typeof step.args.path === "string"
+      ? step.args.path
+      : typeof step.args.program === "string"
+        ? `${step.args.program} ${Array.isArray(step.args.args) ? step.args.args.join(" ") : ""}`.trim()
+        : typeof step.args.query === "string"
+          ? step.args.query
+          : ""
+
+  return (
+    <div className={`qwn-agent-step status-${step.status}`}>
+      <button type="button" className="qwn-agent-step-head" onClick={() => setExpanded((v) => !v)}>
+        <span className="qwn-step-title">
+          {step.status === "running" ? <LoaderCircle className="size-3.5 animate-spin" /> : icon}
+          <strong>{step.tool}</strong>
+          {target && <code>{target}</code>}
+        </span>
+        <span className={`qwn-step-badge status-${step.status}`}>
+          {step.status === "needs_approval"
+            ? "Approval Required"
+            : step.status === "running"
+              ? "Running…"
+              : step.status === "done"
+                ? "Completed"
+                : step.status === "denied"
+                  ? "Denied"
+                  : "Error"}
+        </span>
+      </button>
+
+      {step.status === "needs_approval" && (
+        <div className="qwn-step-approval">
+          <p>{step.description || `Approve ${step.tool}?`}</p>
+          {step.commandPreview && <code className="qwn-step-cmd">{step.commandPreview}</code>}
+          {step.diffPreview && <pre className="qwn-step-diff">{step.diffPreview}</pre>}
+          <div className="desktop-approval-actions">
+            {onApprove && <Button size="sm" onClick={onApprove}><Check className="size-3.5" /> Approve &amp; Continue</Button>}
+            {onReject && <Button size="sm" variant="secondary" onClick={onReject}><X className="size-3.5" /> Reject</Button>}
+          </div>
+        </div>
+      )}
+
+      {expanded && step.status !== "needs_approval" && (step.output || step.error) && (
+        <pre className="qwn-step-output">{step.error || step.output}</pre>
+      )}
+    </div>
+  )
 }
 
 export function DesktopAgentView(props: DesktopAgentViewProps) {
@@ -75,7 +199,9 @@ export function DesktopAgentView(props: DesktopAgentViewProps) {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("file")
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [inspectorCollapsed, setInspectorCollapsed] = useState(true)
-  const [workspace, setWorkspace] = useState("")
+  const [localWorkspace, setLocalWorkspace] = useState(props.workspace || "")
+  const workspace = props.workspace ?? localWorkspace
+  const [currentSubdir, setCurrentSubdir] = useState("")
   const [fileOutput, setFileOutput] = useState("")
   const [filePath, setFilePath] = useState("")
   const [fileTree, setFileTree] = useState<string[]>([])
@@ -83,13 +209,19 @@ export function DesktopAgentView(props: DesktopAgentViewProps) {
   const [commandOutput, setCommandOutput] = useState("")
   const [approval, setApproval] = useState<DesktopToolResult | null>(null)
   const [toolError, setToolError] = useState("")
-  const [sessionId] = useState(() => `desktop-${crypto.randomUUID?.() || Date.now()}`)
+  const [internalSessionId, setInternalSessionId] = useState(() => `desktop-${crypto.randomUUID?.() || Date.now()}`)
+  const sessionId = props.sessionId || internalSessionId
   const [savedSessions, setSavedSessions] = useState<AgentSession[]>([])
   const [attachments, setAttachments] = useState<ChatAttachment[]>([])
   const timelineRef = useRef<HTMLDivElement>(null)
 
-  const qwnModels = useMemo(
-    () => props.discoveredModels.filter((candidate) => modelIsSelectable(candidate)),
+  const selectableModels = useMemo(
+    () =>
+      props.discoveredModels.filter(
+        (candidate) =>
+          modelIsSelectable(candidate) ||
+          ((candidate.type === "gguf" || candidate.type === "gguf_bundle") && Boolean(candidate.gguf_runnable)),
+      ),
     [props.discoveredModels],
   )
 
@@ -110,21 +242,45 @@ export function DesktopAgentView(props: DesktopAgentViewProps) {
     }
   }
 
-  const refreshFiles = async (root = workspace) => {
-    const result = await invokeTool("list_directory", root ? { path: root } : {})
-    if (result?.success) setFileTree(result.output.split("\n").filter(Boolean))
+  const refreshFiles = async (root = workspace, subdir = currentSubdir) => {
+    const sep = root.includes("\\") ? "\\" : "/"
+    const target = subdir ? `${root}${root.endsWith(sep) ? "" : sep}${subdir}` : root
+    const result = await invokeTool("list_directory", target ? { path: target } : {})
+    if (result?.success) {
+      const list = result.output.split("\n").filter(Boolean)
+      setFileTree(list)
+      if (!subdir) props.onWorkspaceChange?.(root, list)
+    }
     if (result?.error) setToolError(result.error)
   }
 
+  const relativePathForEntry = (name: string) => (currentSubdir ? `${currentSubdir}/${name}` : name)
+
   const selectFile = async (entry: string) => {
+    const isDir = entry.startsWith("[DIR]")
     const name = entry.replace(/^\[(?:DIR|FILE)\]\s+/, "")
-    if (entry.startsWith("[DIR]")) return
-    setFilePath(name)
-    const result = await invokeTool("read_file", { path: name })
+    if (isDir) {
+      const nextSubdir = relativePathForEntry(name)
+      setCurrentSubdir(nextSubdir)
+      await refreshFiles(workspace, nextSubdir)
+      return
+    }
+    const rel = relativePathForEntry(name)
+    setFilePath(rel)
+    const result = await invokeTool("read_file", { path: rel })
     if (result?.success) {
       setFileOutput(result.output)
       setInspectorTab("file")
     } else if (result?.error) setToolError(result.error)
+  }
+
+  const navigateUpDir = async () => {
+    if (!currentSubdir) return
+    const parts = currentSubdir.split("/").filter(Boolean)
+    parts.pop()
+    const next = parts.join("/")
+    setCurrentSubdir(next)
+    await refreshFiles(workspace, next)
   }
 
   const setWorkspaceRoot = async () => {
@@ -132,9 +288,10 @@ export function DesktopAgentView(props: DesktopAgentViewProps) {
       const selected = await pickWorkspaceFolder()
       if (!selected) return
       const canonical = await desktopInvoke<string>("set_workspace_root", { rootPath: selected })
-      setWorkspace(canonical)
-      await refreshFiles(canonical)
-      setSection("project")
+      setLocalWorkspace(canonical)
+      setCurrentSubdir("")
+      await refreshFiles(canonical, "")
+      setSection("chats")
     } catch (error) {
       setToolError(error instanceof Error ? error.message : "Workspace could not be opened.")
     }
@@ -172,22 +329,24 @@ export function DesktopAgentView(props: DesktopAgentViewProps) {
   }
 
   useEffect(() => {
-    if (section === "files" && workspace) void refreshFiles()
+    if (section === "files" && workspace) void refreshFiles(workspace, currentSubdir)
   }, [section, workspace])
 
   useEffect(() => {
     if (!workspace) return
     void desktopInvoke<AgentSession[]>("list_agent_sessions")
-      .then((sessions) => setSavedSessions(sessions.filter((session) => session.workspace_root === workspace).slice(0, 5)))
+      .then((sessions) => setSavedSessions(sessions.filter((session) => session.workspace_root === workspace).slice(0, 8)))
       .catch(() => setSavedSessions([]))
   }, [workspace, props.messages.length])
 
   useEffect(() => {
     if (!workspace || !props.messages.length) return
     const now = new Date().toISOString()
+    const firstUser = props.messages.find((m) => m.role === "user")?.content || "Local agent session"
+    const title = firstUser.slice(0, 48).replace(/\s+/g, " ").trim() || "Local agent session"
     const session: AgentSession = {
       id: sessionId,
-      title: "Local agent session",
+      title,
       created_at: now,
       updated_at: now,
       workspace_root: workspace,
@@ -199,8 +358,13 @@ export function DesktopAgentView(props: DesktopAgentViewProps) {
   }, [workspace, props.messages, props.model, props.mode, sessionId])
 
   useEffect(() => {
-    if (diffOutput || commandOutput || approval || filePath) setInspectorCollapsed(false)
-  }, [approval, commandOutput, diffOutput, filePath])
+    if (diffOutput || commandOutput || approval || props.pendingApproval || filePath) {
+      setInspectorCollapsed(false)
+    }
+    if (props.pendingApproval) {
+      setInspectorTab("approvals")
+    }
+  }, [approval, props.pendingApproval, commandOutput, diffOutput, filePath])
 
   useEffect(() => {
     const node = timelineRef.current
@@ -212,7 +376,27 @@ export function DesktopAgentView(props: DesktopAgentViewProps) {
     if (!workspace) { setToolError("Open a project before adding an attachment."); return }
     try {
       const stored = await pickChatAttachment()
-      if (stored) setAttachments((current) => [...current, { ...stored, preview_url: stored.preview_data_url }])
+      if (stored) {
+        let extractedText = ""
+        if (!stored.mime.startsWith("image/") && stored.relative_path) {
+          const readRes = await desktopInvoke<DesktopToolResult>("execute_agent_tool", {
+            sessionId,
+            toolName: "read_file",
+            args: { path: stored.relative_path },
+          }).catch(() => null)
+          if (readRes?.success && readRes.output) {
+            extractedText = readRes.output
+          }
+        }
+        setAttachments((current) => [
+          ...current,
+          {
+            ...stored,
+            preview_url: stored.preview_data_url,
+            ...(extractedText ? { extracted_text: extractedText, kind: "text" } : {}),
+          },
+        ])
+      }
     } catch (error) {
       setToolError(error instanceof Error ? error.message : "Attachment could not be stored locally.")
     }
@@ -226,6 +410,31 @@ export function DesktopAgentView(props: DesktopAgentViewProps) {
     props.onSend(attachments)
     setAttachments([])
   }
+
+  const startNewSession = () => {
+    const nextId = `desktop-${crypto.randomUUID?.() || Date.now()}`
+    setInternalSessionId(nextId)
+    props.onSessionIdChange?.(nextId)
+    props.onClear()
+  }
+
+  const activeApprovalForInspector = props.pendingApproval
+    ? {
+        success: false,
+        outcome: "needs_approval",
+        output: "",
+        error: null,
+        truncated: false,
+        approval_token: props.pendingApproval.approvalToken,
+        action_details: {
+          tool_name: props.pendingApproval.toolName,
+          description: props.pendingApproval.description,
+          target_path: props.pendingApproval.targetPath,
+          command: props.pendingApproval.command,
+          diff_preview: props.pendingApproval.diffPreview,
+        },
+      }
+    : approval
 
   return (
     <div className="desktop-agent-shell qwn-studio-shell" data-testid="desktop-agent-shell">
@@ -258,12 +467,56 @@ export function DesktopAgentView(props: DesktopAgentViewProps) {
               ))}
             </nav>
             <section className="desktop-conversation-list">
-              <div className="desktop-section-heading"><span>CONVERSATIONS</span><button className="icon-button" aria-label="New conversation" onClick={props.onClear}><Plus className="size-3.5" /></button></div>
-              <button className="desktop-conversation active"><MessageSquare className="size-3.5" /><span>New local session</span></button>
+              <div className="desktop-section-heading">
+                <span>CONVERSATIONS</span>
+                <button className="icon-button" aria-label="New conversation" onClick={startNewSession}><Plus className="size-3.5" /></button>
+              </div>
+              <button className="desktop-conversation active" onClick={() => setSection("chats")}>
+                <MessageSquare className="size-3.5" />
+                <span>{props.messages.find((m) => m.role === "user")?.content.slice(0, 26) || "New local session"}</span>
+              </button>
+              {savedSessions
+                .filter((s) => s.id !== sessionId)
+                .slice(0, 4)
+                .map((s) => (
+                  <button
+                    key={s.id}
+                    className="desktop-conversation"
+                    onClick={() => {
+                      props.onSessionIdChange?.(s.id)
+                      props.onResumeSession?.(s)
+                      setSection("chats")
+                    }}
+                    title={s.title}
+                  >
+                    <MessageSquare className="size-3.5" />
+                    <span>{s.title}</span>
+                  </button>
+                ))}
             </section>
             {workspace && <section className="desktop-file-tree">
-              <div className="desktop-section-heading"><span>FILES</span><button className="icon-button" aria-label="Refresh files" onClick={() => void refreshFiles()}><Search className="size-3.5" /></button></div>
-              {fileTree.slice(0, 30).map((entry) => <button key={entry} className="desktop-tree-item" onClick={() => void selectFile(entry)}>{entry}</button>)}
+              <div className="desktop-section-heading">
+                <span>{currentSubdir ? currentSubdir : "FILES"}</span>
+                <div style={{ display: "flex", gap: "4px" }}>
+                  {currentSubdir && (
+                    <button className="icon-button" aria-label="Parent folder" onClick={() => void navigateUpDir()}>
+                      <CornerLeftUp className="size-3.5" />
+                    </button>
+                  )}
+                  <button className="icon-button" aria-label="Refresh files" onClick={() => void refreshFiles()}>
+                    <Search className="size-3.5" />
+                  </button>
+                </div>
+              </div>
+              {fileTree.slice(0, 45).map((entry) => {
+                const isDir = entry.startsWith("[DIR]")
+                return (
+                  <button key={entry} className={cn("desktop-tree-item", isDir && "is-dir")} onClick={() => void selectFile(entry)}>
+                    {isDir ? <Folder className="size-3" /> : <FileCode2 className="size-3" />}
+                    <span>{entry.replace(/^\[(?:DIR|FILE)\]\s+/, "")}</span>
+                  </button>
+                )
+              })}
               {!fileTree.length && <span className="desktop-muted">Files appear after the project is opened.</span>}
             </section>}
           </>
@@ -275,9 +528,19 @@ export function DesktopAgentView(props: DesktopAgentViewProps) {
           <div className="desktop-topbar-brand"><QwantoMark size={30} /><span><strong>Qwanto Code</strong><small>Local coding agent</small></span></div>
           <div className="desktop-topbar-model"><label className="desktop-label" htmlFor="desktop-model-select">MODEL</label><select id="desktop-model-select" aria-label="Active validated QWN model" value={props.model} onChange={(event) => props.onSelectModel(event.target.value)} disabled={!props.connected}>
             <option value="">No model selected</option>
-            {qwnModels.map((candidate) => <option key={candidate.path} value={candidate.path}>{candidate.name}</option>)}
+            {selectableModels.map((candidate) => <option key={candidate.path} value={candidate.path}>{candidate.name}</option>)}
           </select></div>
           <label className="desktop-profile-picker"><span className="desktop-label">PROFILE</span><select value={props.profile || "balanced"} onChange={(event) => props.onProfileChange?.(event.target.value as AgentProfile)}><option value="fast">Fast</option><option value="balanced">Balanced</option><option value="deep">Deep</option></select></label>
+          {props.onThinkingLevelChange && (
+            <label className="desktop-profile-picker">
+              <span className="desktop-label">THINK</span>
+              <select aria-label="Desktop thinking mode" value={props.thinkingLevel || "none"} onChange={(e) => props.onThinkingLevelChange?.(e.target.value as ThinkingLevel)}>
+                <option value="none">Off</option>
+                <option value="medium">Medium</option>
+                <option value="high">Deep</option>
+              </select>
+            </label>
+          )}
           <div className="desktop-mode-toggle" role="group" aria-label="Agent mode">
             <button className={props.mode === "plan" ? "active" : ""} onClick={() => props.onModeChange("plan")}>Plan</button>
             <button className={props.mode === "agent" ? "active" : ""} onClick={() => props.onModeChange("agent")}>Agent</button>
@@ -293,21 +556,57 @@ export function DesktopAgentView(props: DesktopAgentViewProps) {
 
         <div className="desktop-workspace qwn-stage">
           <section className="desktop-center-panel qwn-main-surface">
-            {section === "project" && <ProjectPanel workspace={workspace} onOpen={() => void setWorkspaceRoot()} sessions={savedSessions} onResume={props.onResumeSession} />}
+            {section === "project" && <ProjectPanel workspace={workspace} onOpen={() => void setWorkspaceRoot()} sessions={savedSessions} onResume={(s) => { props.onResumeSession?.(s); setSection("chats") }} />}
             {section === "settings" && <div className="desktop-settings-host">{props.settingsContent}</div>}
-            {section === "files" && <FilesPanel entries={fileTree} onSelect={selectFile} onRefresh={() => void refreshFiles()} />}
+            {section === "files" && <FilesPanel entries={fileTree} subdir={currentSubdir} onUp={() => void navigateUpDir()} onSelect={(e) => void selectFile(e)} onRefresh={() => void refreshFiles()} />}
             {section === "changes" && <ChangesPanel diff={diffOutput} onInspect={() => void inspectDiff()} />}
-            {section === "chats" && <ChatPanel {...props} attachments={attachments} onAddAttachment={() => void addAttachment()} onRemoveAttachment={removeAttachment} />}
+            {section === "chats" && (
+              <ChatPanel
+                {...props}
+                workspace={workspace}
+                attachments={attachments}
+                onAddAttachment={() => void addAttachment()}
+                onRemoveAttachment={removeAttachment}
+              />
+            )}
           </section>
 
           {!inspectorCollapsed && <aside className="desktop-inspector qwn-inspector">
             <div className="desktop-inspector-tabs">
-              {(["diff", "approvals", "output", "file"] as InspectorTab[]).map((tab) => <button key={tab} className={inspectorTab === tab ? "active" : ""} onClick={() => setInspectorTab(tab)}>{tab === "diff" ? "Diff" : tab === "approvals" ? "Approvals" : tab === "output" ? "Output" : "File"}</button>)}<button className="icon-button inspector-collapse-button" aria-label="Hide inspector" onClick={() => setInspectorCollapsed(true)}><PanelRightClose className="size-3.5" /></button>
+              {(["diff", "approvals", "output", "file"] as InspectorTab[]).map((tab) => (
+                <button key={tab} className={inspectorTab === tab ? "active" : ""} onClick={() => setInspectorTab(tab)}>
+                  {tab === "diff" ? "Diff" : tab === "approvals" ? "Approvals" : tab === "output" ? "Output" : "File"}
+                  {tab === "approvals" && activeApprovalForInspector && <span className="inspector-badge-dot" />}
+                </button>
+              ))}
+              <button className="icon-button inspector-collapse-button" aria-label="Hide inspector" onClick={() => setInspectorCollapsed(true)}><PanelRightClose className="size-3.5" /></button>
             </div>
-            {inspectorTab === "diff" && <pre className="desktop-code-preview">{diffOutput || "No diff loaded. Open Changes to inspect the working tree."}</pre>}
-            {inspectorTab === "approvals" && <ApprovalPanel approval={approval} onApprove={() => void approveCommand()} onReject={() => setApproval(null)} />}
+            {inspectorTab === "diff" && <DiffCodeView diff={diffOutput} />}
+            {inspectorTab === "approvals" && (
+              <ApprovalPanel
+                approval={activeApprovalForInspector}
+                onApprove={props.pendingApproval ? (props.onApproveAgentStep ?? (() => undefined)) : (() => void approveCommand())}
+                onReject={props.pendingApproval ? (props.onRejectAgentStep ?? (() => undefined)) : (() => setApproval(null))}
+              />
+            )}
             {inspectorTab === "output" && <pre className="desktop-code-preview">{commandOutput || "Command output will appear here."}</pre>}
-            {inspectorTab === "file" && <><div className="desktop-file-title">{filePath || "Selected file"}</div><pre className="desktop-code-preview">{fileOutput || "Select a file from the project tree."}</pre></>}
+            {inspectorTab === "file" && (
+              <>
+                <div className="desktop-file-title">
+                  <span>{filePath || "Selected file"}</span>
+                  {filePath && (
+                    <button
+                      type="button"
+                      className="qwn-insert-ref"
+                      onClick={() => props.onDraftChange(`${props.draft ? props.draft + " " : ""}@${filePath} `)}
+                    >
+                      @ Insert
+                    </button>
+                  )}
+                </div>
+                <pre className="desktop-code-preview">{fileOutput || "Select a file from the project tree."}</pre>
+              </>
+            )}
           </aside>}
           {inspectorCollapsed && <button className="inspector-show-button" aria-label="Show inspector" onClick={() => setInspectorCollapsed(false)}><PanelRightOpen className="size-4" /></button>}
         </div>
@@ -329,22 +628,55 @@ function ProjectPanel({ workspace, onOpen, sessions, onResume }: { workspace: st
   return <div className="desktop-panel-content"><div className="desktop-eyebrow">PROJECT</div><h1>Choose a local project</h1><p className="desktop-muted">The desktop agent can inspect and change files only inside this canonical workspace.</p><div className="desktop-project-form"><Button onClick={onOpen}><FolderOpen className="size-4" /> Browse project folder</Button><span className="desktop-muted">Use the native folder picker; arbitrary paths are not accepted here.</span></div>{workspace && <div className="desktop-success"><Check className="size-4" /> Workspace: {workspace}</div>}{workspace && sessions.length > 0 && onResume && <section className="desktop-resume-card"><div><strong>Resume local checkpoint</strong><p className="desktop-muted">Saved locally in the desktop session store. No source is uploaded.</p></div><Button size="sm" variant="secondary" onClick={() => onResume(sessions[0])}>Resume latest</Button></section>}</div>
 }
 
-function FilesPanel({ entries, onSelect, onRefresh }: { entries: string[]; onSelect: (entry: string) => void; onRefresh: () => void }) {
+function FilesPanel({ entries, subdir, onUp, onSelect, onRefresh }: { entries: string[]; subdir?: string; onUp?: () => void; onSelect: (entry: string) => void; onRefresh: () => void }) {
   const [query, setQuery] = useState("")
   const visibleEntries = entries.filter((entry) => entry.toLowerCase().includes(query.toLowerCase()))
-  return <div className="desktop-panel-content"><div className="desktop-panel-heading"><div><div className="desktop-eyebrow">FILES</div><h1>Project files</h1></div><Button size="sm" variant="secondary" onClick={onRefresh}><Search className="size-3.5" /> Refresh</Button></div><label className="desktop-file-search"><Search className="size-3.5" /><input aria-label="Search project files" value={query} placeholder="Search files" onChange={(event) => setQuery(event.target.value)} /></label><div className="desktop-file-list">{visibleEntries.map((entry) => <button key={entry} onClick={() => onSelect(entry)}>{entry}</button>)}{!entries.length && <p className="desktop-muted">Open a project to load its file tree.</p>}{entries.length > 0 && !visibleEntries.length && <p className="desktop-muted">No files match this search.</p>}</div></div>
+  return (
+    <div className="desktop-panel-content">
+      <div className="desktop-panel-heading">
+        <div>
+          <div className="desktop-eyebrow">FILES {subdir ? `· ${subdir}` : ""}</div>
+          <h1>Project files</h1>
+        </div>
+        <div style={{ display: "flex", gap: "8px" }}>
+          {subdir && onUp && <Button size="sm" variant="ghost" onClick={onUp}><CornerLeftUp className="size-3.5" /> Up</Button>}
+          <Button size="sm" variant="secondary" onClick={onRefresh}><Search className="size-3.5" /> Refresh</Button>
+        </div>
+      </div>
+      <label className="desktop-file-search"><Search className="size-3.5" /><input aria-label="Search project files" value={query} placeholder="Search files" onChange={(event) => setQuery(event.target.value)} /></label>
+      <div className="desktop-file-list">
+        {visibleEntries.map((entry) => <button key={entry} onClick={() => onSelect(entry)}>{entry}</button>)}
+        {!entries.length && <p className="desktop-muted">Open a project to load its file tree.</p>}
+        {entries.length > 0 && !visibleEntries.length && <p className="desktop-muted">No files match this search.</p>}
+      </div>
+    </div>
+  )
 }
 
 function ChangesPanel({ diff, onInspect }: { diff: string; onInspect: () => void }) {
-  return <div className="desktop-panel-content"><div className="desktop-panel-heading"><div><div className="desktop-eyebrow">CHANGES</div><h1>Working tree</h1></div><Button size="sm" variant="secondary" onClick={onInspect}><GitCompare className="size-3.5" /> Inspect diff</Button></div><pre className="desktop-code-preview large">{diff || "No diff loaded."}</pre></div>
+  return <div className="desktop-panel-content"><div className="desktop-panel-heading"><div><div className="desktop-eyebrow">CHANGES</div><h1>Working tree</h1></div><Button size="sm" variant="secondary" onClick={onInspect}><GitCompare className="size-3.5" /> Inspect diff</Button></div><DiffCodeView diff={diff} /></div>
 }
 
 function ApprovalPanel({ approval, onApprove, onReject }: { approval: DesktopToolResult | null; onApprove: () => void; onReject: () => void }) {
   if (!approval) return <div className="desktop-empty-inspector"><ShieldCheck className="size-5" /><p>No pending approvals.</p><span>Writes and commands pause here until you approve them.</span></div>
-  return <div className="desktop-approval-card"><ShieldCheck className="size-5" /><h2>Approval required</h2><p>{approval.action_details?.description || "The desktop agent requested a privileged action."}</p>{approval.action_details?.command && <code>{approval.action_details.command}</code>}<div className="desktop-approval-actions"><Button size="sm" onClick={onApprove}>Approve</Button><Button size="sm" variant="secondary" onClick={onReject}>Reject</Button></div></div>
+  return (
+    <div className="desktop-approval-card">
+      <ShieldAlert className="size-5" style={{ color: "#fbbf24" }} />
+      <h2>Approval required</h2>
+      <p>{approval.action_details?.description || "The desktop agent requested a privileged action."}</p>
+      {approval.action_details?.target_path && <code>Path: {approval.action_details.target_path}</code>}
+      {approval.action_details?.command && <code>{approval.action_details.command}</code>}
+      {approval.action_details?.diff_preview && <DiffCodeView diff={approval.action_details.diff_preview} />}
+      <div className="desktop-approval-actions">
+        <Button size="sm" onClick={onApprove}><Check className="size-3.5" /> Approve</Button>
+        <Button size="sm" variant="secondary" onClick={onReject}><X className="size-3.5" /> Reject</Button>
+      </div>
+    </div>
+  )
 }
 
 type ChatPanelProps = Omit<DesktopAgentViewProps, "onSend"> & {
+  workspace: string
   attachments: ChatAttachment[]
   onAddAttachment: () => void
   onRemoveAttachment: (attachment: ChatAttachment) => void
@@ -380,10 +712,12 @@ function ChatPanel(props: ChatPanelProps) {
     <div className="desktop-session-state">
       <span>{props.mode === "plan" ? "PLAN" : "AGENT"}</span>
       <p>{props.mode === "plan" ? "Read-only planning is active. Approved execution stays off until you switch modes." : "Agent actions stay visible and approval-gated."}</p>
+      {props.workspace && <em className="desktop-workspace-badge">{props.workspace.split(/[\\/]/).pop()}</em>}
     </div>
     <div className="desktop-timeline" data-testid="desktop-timeline">
       {props.messages.map((message, idx) => {
         const isStreamingThis = Boolean(props.loading && message.role === "assistant" && idx === props.messages.length - 1)
+        const displayContent = message.role === "assistant" ? stripToolCallMarkup(message.content) : message.content
         return (
           <article key={message.id} className={cn("desktop-message", message.role)}>
             <div className={cn("desktop-message-avatar", message.role === "assistant" && "desktop-message-avatar-assistant")}>
@@ -392,12 +726,33 @@ function ChatPanel(props: ChatPanelProps) {
             <div className="desktop-message-content">
               <span className="role-label">{message.role === "user" ? "You" : message.role === "assistant" ? "Qwanto Code" : message.role}</span>
               {message.skill && <small className="chat-skill-badge">Active skill: @{message.skill.id} · {message.skill.capabilities.join(", ")}{capabilitiesNeedApproval(message.skill.capabilities) ? " · approval required" : ""}</small>}
-              {message.role === "assistant" ? (
-                <MarkdownMessage content={message.content} streaming={isStreamingThis} />
-              ) : (
-                <p>{message.content}</p>
+              {message.role === "assistant" && message.reasoning && (
+                <details className="qwn-thinking-block" open={isStreamingThis && !displayContent}>
+                  <summary className="qwn-thinking-toggle">
+                    <Brain className="size-3.5" />
+                    <span>{isStreamingThis && !displayContent ? "Reasoning live…" : `Thinking trace (${message.reasoning.length.toLocaleString()} chars)`}</span>
+                  </summary>
+                  <pre className="qwn-thinking-body">{message.reasoning}</pre>
+                </details>
               )}
-              {message.attachments?.map((attachment) => <span className="chat-attachment-note" key={attachment.id}>Local attachment: {attachment.name} · not sent because this runtime does not report file or image input support.</span>)}
+              {message.agentSteps?.map((step) => (
+                <AgentStepCard
+                  key={step.id}
+                  step={step}
+                  onApprove={step.status === "needs_approval" ? props.onApproveAgentStep : undefined}
+                  onReject={step.status === "needs_approval" ? props.onRejectAgentStep : undefined}
+                />
+              ))}
+              {message.role === "assistant" ? (
+                <MarkdownMessage content={displayContent} streaming={isStreamingThis} />
+              ) : (
+                <p>{displayContent}</p>
+              )}
+              {message.attachments?.map((attachment) => (
+                <span className="chat-attachment-note" key={attachment.id}>
+                  Attached: {attachment.name} {attachment.extracted_text ? `(${attachment.extracted_text.length.toLocaleString()} chars included)` : "(local metadata only)"}
+                </span>
+              ))}
             </div>
           </article>
         )

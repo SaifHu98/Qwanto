@@ -1047,6 +1047,74 @@ class ThinkingLevelAndChatFormatTest(unittest.TestCase):
             self.assertEqual(coli_mod.detect_backend(str(tdir), "llama-cpp"), "llama-cpp")
             self.assertEqual(coli_mod.detect_backend(str(hf_dir), "auto"), "source")
 
+    def test_post_attach_and_consent_gated_web_search(self):
+        import base64
+        from unittest.mock import patch
+
+        server = APIServer(("127.0.0.1", 0), None, "empty", max_tokens=16, max_queue=2)
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        old_search_env = os.environ.pop("QWANTO_ENABLE_WEB_SEARCH", None)
+        old_token_env = os.environ.pop("QWANTO_DESKTOP_SEARCH_TOKEN", None)
+        try:
+            # 1. POST /v1/qwanto/attach works over POST and extracts text
+            payload = base64.b64encode(b"def hello():\n    return 42\n").decode("ascii")
+            req = Request(
+                base + "/v1/qwanto/attach",
+                data=json.dumps({"name": "sample.py", "mime": "text/x-python", "data_base64": payload}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(req, timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(body["kind"], "code")
+                self.assertIn("return 42", body["text"])
+
+            # 2. Search stays 403 by default
+            with self.assertRaises(HTTPError) as ctx:
+                urlopen(Request(
+                    base + "/v1/qwanto/search",
+                    data=json.dumps({"query": "qwanto", "consent": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                ), timeout=3)
+            self.assertEqual(ctx.exception.code, 403)
+
+            # 3. Search requires consent=True even when QWANTO_ENABLE_WEB_SEARCH=1
+            os.environ["QWANTO_ENABLE_WEB_SEARCH"] = "1"
+            with self.assertRaises(HTTPError) as ctx2:
+                urlopen(Request(
+                    base + "/v1/qwanto/search",
+                    data=json.dumps({"query": "qwanto", "consent": False}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                ), timeout=3)
+            self.assertEqual(ctx2.exception.code, 403)
+
+            with patch("capabilities.web_search", return_value=[{"title": "Qwanto", "url": "https://example.com", "snippet": "Local runtime"}]):
+                with urlopen(Request(
+                    base + "/v1/qwanto/search",
+                    data=json.dumps({"query": "qwanto", "consent": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                ), timeout=3) as resp:
+                    self.assertEqual(resp.status, 200)
+                    data = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(data["results"][0]["title"], "Qwanto")
+        finally:
+            if old_search_env is not None:
+                os.environ["QWANTO_ENABLE_WEB_SEARCH"] = old_search_env
+            else:
+                os.environ.pop("QWANTO_ENABLE_WEB_SEARCH", None)
+            if old_token_env is not None:
+                os.environ["QWANTO_DESKTOP_SEARCH_TOKEN"] = old_token_env
+            server.scheduler.close()
+            server.shutdown()
+            server.server_close()
+            t.join(timeout=2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2691,8 +2691,19 @@ class APIServer(ThreadingHTTPServer):
             })
         self.runtime_config["context_size"] = self.ctx_size
         self.runtime_config.setdefault("max_tokens", self.max_tokens)
-        if str(self.runtime_config.get("kv_cache_mode", "")) == "fp16":
-            self.kv_cache_quant = "fp16"
+        kv_mode = str(self.runtime_config.get("kv_cache_mode", "") or "").lower()
+        if kv_mode == "fp16":
+            self.kv_cache_quant = "f16" if backend_type == "llama-cpp" else "fp16"
+        elif kv_mode == "q8":
+            self.kv_cache_quant = "q8_0"
+        elif kv_mode in ("turboquant-q4", "qwn-q4-kv", "q4_0"):
+            self.kv_cache_quant = "q4_0"
+        elif kv_mode == "auto":
+            self.kv_cache_quant = "q4_0" if backend_type == "llama-cpp" else "fp16"
+        if "speculative_decoding" in self.runtime_config:
+            self.speculative_decoding = bool(self.runtime_config["speculative_decoding"])
+        if backend_type == "llama-cpp" and not hasattr(self, "flash_attention"):
+            self.flash_attention = True
         if accel:
             if "flash_attention" in accel:
                 self.flash_attention = bool(accel["flash_attention"])
@@ -2967,6 +2978,11 @@ class APIHandler(BaseHTTPRequestHandler):
             path = urlsplit(self.path).path
             if path == "/v1/qwanto/config":
                 resources = getattr(self.server, "resources", {"cpu": 100, "ram": 100, "vram": 100, "disk": 100})
+                caps = dataclasses.asdict(self.server.active_backend.capabilities()) if self.server.active_backend else {}
+                web_search_ready = bool(
+                    os.environ.get("QWANTO_ENABLE_WEB_SEARCH") == "1"
+                    or os.environ.get("QWANTO_DESKTOP_SEARCH_TOKEN")
+                )
                 payload = {
                     "schema_version": GATEWAY_API_VERSION,
                     "model_id": self.server.model_id,
@@ -2977,7 +2993,12 @@ class APIHandler(BaseHTTPRequestHandler):
                     "kv_slots": self.server.kv_slots,
                     "max_tokens": self.server.max_tokens,
                     "resources": resources,
-                    "capabilities": dataclasses.asdict(self.server.active_backend.capabilities()) if self.server.active_backend else {},
+                    "runtime_config": getattr(self.server, "runtime_config", {}),
+                    "web_search_enabled": web_search_ready,
+                    "attachments_enabled": True,
+                    "thinking_levels": ["none", "medium", "high"],
+                    "gguf_runtime_available": bool(_ensure_llama_server(allow_download=False)),
+                    "capabilities": caps,
                     "acquisition": {"converter": True, "downloader": True,
                                     "desktop_sidecar": os.environ.get("QWANTO_DESKTOP_SIDECAR") == "1"}
                 }
@@ -3040,6 +3061,7 @@ class APIHandler(BaseHTTPRequestHandler):
                     except Exception:
                         pass
                 
+                gguf_runnable = bool(_ensure_llama_server(allow_download=False))
                 for p in parent_paths:
                     try:
                         for entry in p.iterdir():
@@ -3053,6 +3075,7 @@ class APIHandler(BaseHTTPRequestHandler):
                                     model = {
                                         "name": entry.name, "path": str(entry), "type": "gguf",
                                         "compatibility_state": "conversion_source",
+                                        "gguf_runnable": gguf_runnable,
                                         "qwn_validation": {"status": "not_applicable", "reason": "GGUF is a conversion input; convert and validate QWN before activation."},
                                         "format": "GGUF source artifact",
                                     }
@@ -3215,59 +3238,6 @@ class APIHandler(BaseHTTPRequestHandler):
                 self.send_json(200, sec_report, request_id)
                 return
 
-            if path == "/v1/qwanto/fetch":
-                body = self.read_json()
-                url = body.get("url") if isinstance(body, dict) else None
-                from capabilities import web_fetch
-                self.send_json(200, web_fetch(url or ""), request_id)
-                return
-
-            if path == "/v1/qwanto/attach":
-                body = self.read_json()
-                if not isinstance(body, dict):
-                    raise APIError(400, "Body must be a JSON object.")
-                name = body.get("name") or "attachment"
-                mime = body.get("mime") or ""
-                data_b64 = body.get("data_base64") or ""
-                import base64
-                try:
-                    payload = base64.b64decode(data_b64, validate=False)
-                except Exception as exc:
-                    raise APIError(400, f"Invalid base64 payload: {exc}")
-                from capabilities import extract_attachment
-                result = extract_attachment(name, payload, mime)
-                self.send_json(200, result, request_id)
-                return
-
-            if path == "/v1/qwanto/transcribe":
-                body = self.read_json()
-                if not isinstance(body, dict):
-                    raise APIError(400, "Body must be a JSON object.")
-                name = body.get("name") or "audio"
-                mime = body.get("mime") or ""
-                data_b64 = body.get("data_base64") or ""
-                import base64
-                try:
-                    payload = base64.b64decode(data_b64, validate=False)
-                except Exception as exc:
-                    raise APIError(400, f"Invalid base64 payload: {exc}")
-                from capabilities import transcribe_audio
-                self.send_json(200, transcribe_audio(name, payload, mime), request_id)
-                return
-
-            if path == "/v1/qwanto/agent":
-                body = self.read_json()
-                if not isinstance(body, dict):
-                    raise APIError(400, "Body must be a JSON object.")
-                request = body.get("request") or body.get("prompt") or ""
-                history = body.get("history") or []
-                from capabilities import run_agent
-                be = self.server.active_backend
-                def executor(payload):
-                    return self._agent_step(payload, be, request, history)
-                result = run_agent(request, history, executor)
-                self.send_json(200, result, request_id)
-                return
             if path == "/v1/qwanto/intelligence/status":
                 mem, skills, fb, ev = _get_intelligence_subsystem()
                 stats = mem.get_stats() if mem else {}
@@ -3458,14 +3428,96 @@ class APIHandler(BaseHTTPRequestHandler):
             print(f"[api] POST {path} (backend={self.server.backend}, model_id={self.server.model_id})", file=sys.stderr)
 
             if path == "/v1/qwanto/search":
-                expected_desktop_token = os.environ.get("QWANTO_DESKTOP_SEARCH_TOKEN")
-                if not expected_desktop_token or self.headers.get("X-Qwanto-Desktop-Approval") != expected_desktop_token:
-                    raise APIError(403, "External search is available only through the approved desktop boundary.", code="desktop_approval_required")
                 body = self.read_json()
-                query = body.get("query") if isinstance(body, dict) else None
+                if not isinstance(body, dict):
+                    raise APIError(400, "Body must be a JSON object.")
+                expected_desktop_token = os.environ.get("QWANTO_DESKTOP_SEARCH_TOKEN")
+                desktop_approved = bool(
+                    expected_desktop_token
+                    and self.headers.get("X-Qwanto-Desktop-Approval") == expected_desktop_token
+                )
+                web_opt_in = bool(
+                    os.environ.get("QWANTO_ENABLE_WEB_SEARCH") == "1"
+                    and body.get("consent") is True
+                )
+                if not desktop_approved and not web_opt_in:
+                    raise APIError(403, "External search is available only through the approved desktop boundary or an explicitly consented web-search gateway.", code="desktop_approval_required")
+                query = body.get("query") or ""
+                max_results = body.get("max_results", 6)
+                try:
+                    max_results = max(1, min(10, int(max_results)))
+                except (TypeError, ValueError):
+                    max_results = 6
                 from capabilities import web_search
-                results = web_search(query or "")
-                self.send_json(200, {"query": query or "", "results": results}, request_id)
+                results = web_search(str(query), max_results=max_results)
+                self.send_json(200, {"query": str(query), "results": results}, request_id)
+                return
+
+            if path == "/v1/qwanto/fetch":
+                body = self.read_json()
+                if not isinstance(body, dict):
+                    raise APIError(400, "Body must be a JSON object.")
+                expected_desktop_token = os.environ.get("QWANTO_DESKTOP_SEARCH_TOKEN")
+                desktop_approved = bool(
+                    expected_desktop_token
+                    and self.headers.get("X-Qwanto-Desktop-Approval") == expected_desktop_token
+                )
+                web_opt_in = bool(
+                    os.environ.get("QWANTO_ENABLE_WEB_SEARCH") == "1"
+                    and body.get("consent") is True
+                )
+                if not desktop_approved and not web_opt_in:
+                    raise APIError(403, "External URL fetch requires explicit web-search opt-in or desktop approval.", code="desktop_approval_required")
+                url = body.get("url") or ""
+                from capabilities import web_fetch
+                self.send_json(200, web_fetch(str(url)), request_id)
+                return
+
+            if path == "/v1/qwanto/attach":
+                body = self.read_json()
+                if not isinstance(body, dict):
+                    raise APIError(400, "Body must be a JSON object.")
+                name = str(body.get("name") or "attachment")
+                mime = str(body.get("mime") or "")
+                data_b64 = str(body.get("data_base64") or "")
+                import base64
+                try:
+                    payload = base64.b64decode(data_b64, validate=False)
+                except Exception as exc:
+                    raise APIError(400, f"Invalid base64 payload: {exc}")
+                from capabilities import extract_attachment
+                result = extract_attachment(name, payload, mime)
+                self.send_json(200, result, request_id)
+                return
+
+            if path == "/v1/qwanto/transcribe":
+                body = self.read_json()
+                if not isinstance(body, dict):
+                    raise APIError(400, "Body must be a JSON object.")
+                name = str(body.get("name") or "audio")
+                mime = str(body.get("mime") or "")
+                data_b64 = str(body.get("data_base64") or "")
+                import base64
+                try:
+                    payload = base64.b64decode(data_b64, validate=False)
+                except Exception as exc:
+                    raise APIError(400, f"Invalid base64 payload: {exc}")
+                from capabilities import transcribe_audio
+                self.send_json(200, transcribe_audio(name, payload, mime), request_id)
+                return
+
+            if path == "/v1/qwanto/agent":
+                body = self.read_json()
+                if not isinstance(body, dict):
+                    raise APIError(400, "Body must be a JSON object.")
+                request = body.get("request") or body.get("prompt") or ""
+                history = body.get("history") or []
+                from capabilities import run_agent
+                be = self.server.active_backend
+                def executor(payload):
+                    return self._agent_step(payload, be, request, history)
+                result = run_agent(request, history, executor)
+                self.send_json(200, result, request_id)
                 return
 
             if path == "/v1/qwanto/github/issues":
@@ -3752,6 +3804,7 @@ class APIHandler(BaseHTTPRequestHandler):
                     runtime_config.setdefault("max_tokens", body.get("max_tokens", self.server.max_tokens))
                     try:
                         self.server.reload_backend(str(p), "llama-cpp", backend_url, ctx_size=target_ctx, runtime_config=runtime_config)
+                        self.server._save_settings()
                     except Exception as e:
                         raise APIError(500, f"Failed to load GGUF model: {e}", "model_path")
                     self.send_json(200, {"status": "success", "model_id": self.server.model_id, "backend": self.server.backend}, request_id)
@@ -3848,6 +3901,7 @@ class APIHandler(BaseHTTPRequestHandler):
                 try:
                     self.server.reload_backend(model_path, backend_type, backend_url, ctx_size=ctx_size,
                                                accel=accel or None, runtime_config=runtime_config)
+                    self.server._save_settings()
                     self.send_json(200, {
                         "status": "success",
                         "model_id": self.server.model_id,
@@ -5144,7 +5198,11 @@ def main():
                         help="Runtime selection (native .qwn via qwnrun or local .gguf via llama-server)")
     parser.add_argument("--ready-file", default=os.environ.get("QWANTO_READY_FILE"),
                         help="Write the structured readiness payload to this path")
+    parser.add_argument("--enable-web-search", action="store_true",
+                        help="Allow consent-gated web search from the Web Studio console")
     args = parser.parse_args()
+    if args.enable_web_search:
+        os.environ["QWANTO_ENABLE_WEB_SEARCH"] = "1"
     
     serve(args.model, args.host, args.port, args.model_id, args.api_key,
           args.cap,args.max_tokens,args.engine,cors_origins=args.cors_origin,

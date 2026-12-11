@@ -1,10 +1,35 @@
 export type ChatRole = "system" | "user" | "assistant"
 
+export type ThinkingLevel = "none" | "medium" | "high"
+
+export interface WebSearchSource {
+  title: string
+  url: string
+  snippet: string
+  timestamp?: string
+}
+
+export interface AgentStepRecord {
+  id: string
+  tool: string
+  args: Record<string, unknown>
+  status: "running" | "needs_approval" | "done" | "denied" | "error"
+  output?: string
+  error?: string | null
+  approvalToken?: string | null
+  diffPreview?: string | null
+  commandPreview?: string | null
+  description?: string
+}
+
 export interface ChatMessage {
   id: string
   role: ChatRole
   content: string
+  reasoning?: string
   attachments?: ChatAttachment[]
+  sources?: WebSearchSource[]
+  agentSteps?: AgentStepRecord[]
   skill?: {
     id: string
     label: string
@@ -17,7 +42,10 @@ export interface ChatAttachment {
   name: string
   mime: string
   size: number
-  relative_path: string
+  relative_path?: string
+  kind?: string
+  extracted_text?: string
+  note?: string
   previewable: boolean
   preview_url?: string
 }
@@ -159,26 +187,35 @@ export interface StreamChatOptions {
   temperature: number
   maxTokens: number
   enableThinking: boolean
+  thinkingLevel?: ThinkingLevel
+  topP?: number
   cacheSlot?: number
   signal: AbortSignal
   onDelta: (text: string) => void
+  onReasoningDelta?: (text: string) => void
 }
 
 export async function streamChat(options: StreamChatOptions): Promise<StreamChatResult> {
+  const effectiveThinking = options.thinkingLevel
+    ? options.thinkingLevel === "high" || (options.thinkingLevel === "medium" && options.enableThinking)
+    : options.enableThinking
+  const payload: Record<string, unknown> = {
+    model: options.model,
+    messages: options.messages.map(({ role, content }) => ({ role, content })),
+    temperature: options.temperature,
+    max_completion_tokens: options.maxTokens,
+    enable_thinking: effectiveThinking,
+    ...(options.thinkingLevel ? { thinking_level: options.thinkingLevel } : {}),
+    ...(options.topP !== undefined ? { top_p: options.topP } : {}),
+    ...(options.cacheSlot === undefined ? {} : { cache_slot: options.cacheSlot }),
+    stream: true,
+    stream_options: { include_usage: true },
+  }
   const response = await fetch(endpoint(options.baseUrl, "chat/completions"), {
     method: "POST",
     headers: headers(options.apiKey),
     signal: options.signal,
-    body: JSON.stringify({
-      model: options.model,
-      messages: options.messages.map(({ role, content }) => ({ role, content })),
-      temperature: options.temperature,
-      max_completion_tokens: options.maxTokens,
-      enable_thinking: options.enableThinking,
-      ...(options.cacheSlot === undefined ? {} : { cache_slot: options.cacheSlot }),
-      stream: true,
-      stream_options: { include_usage: true },
-    }),
+    body: JSON.stringify(payload),
   })
   if (!response.ok) throw new Error(await responseError(response))
   if (!response.body) throw new Error("The server returned an empty stream.")
@@ -188,16 +225,67 @@ export async function streamChat(options: StreamChatOptions): Promise<StreamChat
   let buffer = ""
   let finishReason: string | null = null
   let usage: TokenUsage | null = null
+  let inlineThinking = false
+  let tagCarry = ""
+
+  const routeContentText = (raw: string) => {
+    if (!options.onReasoningDelta) {
+      options.onDelta(raw)
+      return
+    }
+    let text = tagCarry + raw
+    tagCarry = ""
+    while (text.length > 0) {
+      if (inlineThinking) {
+        const endIdx = text.indexOf("</think>")
+        if (endIdx >= 0) {
+          const slice = text.slice(0, endIdx)
+          if (slice) options.onReasoningDelta(slice)
+          inlineThinking = false
+          text = text.slice(endIdx + 8).replace(/^\n+/, "")
+          continue
+        }
+        const partial = text.lastIndexOf("</")
+        if (partial >= 0 && text.length - partial < 8) {
+          const head = text.slice(0, partial)
+          if (head) options.onReasoningDelta(head)
+          tagCarry = text.slice(partial)
+          return
+        }
+        options.onReasoningDelta(text)
+        return
+      }
+      const startIdx = text.indexOf("<think>")
+      if (startIdx >= 0) {
+        const before = text.slice(0, startIdx)
+        if (before) options.onDelta(before)
+        inlineThinking = true
+        text = text.slice(startIdx + 7).replace(/^\n/, "")
+        continue
+      }
+      const partial = text.lastIndexOf("<")
+      if (partial >= 0 && text.length - partial < 7 && "<think>".startsWith(text.slice(partial))) {
+        const before = text.slice(0, partial)
+        if (before) options.onDelta(before)
+        tagCarry = text.slice(partial)
+        return
+      }
+      options.onDelta(text)
+      return
+    }
+  }
 
   const consume = (data: string) => {
     if (data === "[DONE]") return
     const event = JSON.parse(data) as {
-      choices?: Array<{ delta?: { content?: string }; finish_reason?: string | null }>
+      choices?: Array<{ delta?: { content?: string; reasoning_content?: string }; finish_reason?: string | null }>
       usage?: TokenUsage | null
     }
     const choice = event.choices?.[0]
+    const reasoning = choice?.delta?.reasoning_content
+    if (reasoning && options.onReasoningDelta) options.onReasoningDelta(reasoning)
     const text = choice?.delta?.content
-    if (text) options.onDelta(text)
+    if (text) routeContentText(text)
     if (choice?.finish_reason) finishReason = choice.finish_reason
     if (event.usage) usage = event.usage
   }
@@ -209,6 +297,10 @@ export async function streamChat(options: StreamChatOptions): Promise<StreamChat
     buffer = parsed.rest
     parsed.data.forEach(consume)
     if (done) break
+  }
+  if (tagCarry) {
+    if (inlineThinking && options.onReasoningDelta) options.onReasoningDelta(tagCarry)
+    else options.onDelta(tagCarry)
   }
 
   const queueWaitHeader = response.headers.get("x-qwanto-queue-wait-ms")
@@ -236,6 +328,11 @@ export interface QwantoConfig {
   kv_slots: number
   max_tokens: number
   ctx_size?: number
+  runtime_config?: RuntimeConfig
+  web_search_enabled?: boolean
+  attachments_enabled?: boolean
+  thinking_levels?: ThinkingLevel[]
+  gguf_runtime_available?: boolean
   capabilities: {
     streaming: boolean
     tool_calls: boolean
@@ -256,6 +353,7 @@ export interface DiscoveredModel {
   path: string
   type: "native" | "gguf" | "qwn" | string
   compatibility_state?: string
+  gguf_runnable?: boolean
   qwn_validation?: { status: string; reason?: string }
   supported_by_qwnrun?: boolean
   hardware_fit?: { status: string; reason?: string; available_ram_bytes?: number; available_disk_bytes?: number; model_context_size?: number; evaluated_context_size?: number; estimated_kv_cache_bytes?: number; required_ram_bytes?: number }
@@ -900,5 +998,72 @@ export async function verifyModel(baseUrl: string, path: string, apiKey = ""): P
   })
   if (!response.ok) throw new Error(await responseError(response))
   return (await response.json()) as QwnVerificationReport
+}
+
+export interface ExtractedAttachmentResult {
+  name: string
+  bytes: number
+  mime: string
+  kind: "text" | "code" | "pdf" | "docx" | "image" | "binary" | "empty" | string
+  text: string
+  note?: string
+}
+
+export async function extractAttachment(
+  baseUrl: string,
+  apiKey: string,
+  file: { name: string; mime: string; data_base64: string },
+): Promise<ExtractedAttachmentResult> {
+  const response = await fetch(endpoint(baseUrl, "qwanto/attach"), {
+    method: "POST",
+    headers: headers(apiKey),
+    body: JSON.stringify(file),
+  })
+  if (!response.ok) throw new Error(await responseError(response))
+  return (await response.json()) as ExtractedAttachmentResult
+}
+
+export async function webSearchQuery(
+  baseUrl: string,
+  apiKey: string,
+  query: string,
+  consent = true,
+  maxResults = 6,
+): Promise<{ query: string; results: WebSearchSource[] }> {
+  const response = await fetch(endpoint(baseUrl, "qwanto/search"), {
+    method: "POST",
+    headers: headers(apiKey),
+    body: JSON.stringify({ query, consent, max_results: maxResults }),
+  })
+  if (!response.ok) throw new Error(await responseError(response))
+  return (await response.json()) as { query: string; results: WebSearchSource[] }
+}
+
+export async function webFetchUrl(
+  baseUrl: string,
+  apiKey: string,
+  url: string,
+  consent = true,
+): Promise<{ url: string; title?: string; text?: string; json?: unknown; error?: string }> {
+  const response = await fetch(endpoint(baseUrl, "qwanto/fetch"), {
+    method: "POST",
+    headers: headers(apiKey),
+    body: JSON.stringify({ url, consent }),
+  })
+  if (!response.ok) throw new Error(await responseError(response))
+  return (await response.json()) as { url: string; title?: string; text?: string; json?: unknown; error?: string }
+}
+
+export function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const value = typeof reader.result === "string" ? reader.result : ""
+      const idx = value.indexOf(",")
+      resolve(idx >= 0 ? value.slice(idx + 1) : value)
+    }
+    reader.onerror = () => reject(new Error(`Failed to read ${file.name}`))
+    reader.readAsDataURL(file)
+  })
 }
 

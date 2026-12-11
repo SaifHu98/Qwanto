@@ -221,4 +221,32 @@ describe("Error Handling & Resiliency", () => {
 
     await expect(getHealth("http://localhost:8000/v1", "")).rejects.toThrow("504 Gateway Timeout")
   })
+
+  it("streamChat routes both delta.reasoning_content and inline <think> tags cleanly", async () => {
+    const stream = [
+      'data: {"choices":[{"delta":{"reasoning_content":"step1 "}}]}',
+      'data: {"choices":[{"delta":{"content":"<think>step2</think>\\n\\nFinal answer"}}]}',
+      "data: [DONE]",
+      "",
+    ].join("\n\n")
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(stream, { headers: { "content-type": "text/event-stream" } })))
+
+    const reasons: string[] = []
+    const texts: string[] = []
+    await streamChat({
+      baseUrl: "http://localhost:8000/v1",
+      apiKey: "",
+      model: "fixture.qwn",
+      messages: [{ id: "1", role: "user", content: "hi" }],
+      temperature: 0.2,
+      maxTokens: 64,
+      enableThinking: true,
+      thinkingLevel: "high",
+      signal: new AbortController().signal,
+      onDelta: (t) => texts.push(t),
+      onReasoningDelta: (r) => reasons.push(r),
+    })
+    expect(reasons.join("")).toBe("step1 step2")
+    expect(texts.join("")).toBe("Final answer")
+  })
 })
